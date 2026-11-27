@@ -1,8 +1,8 @@
 # dnstwist-rust
 
 Standalone Rust CLI for offline lookalike review of domains you control. It
-provides a bounded offline profile compatible with selected dnstwist edits,
-plus local registration and Certificate Transparency (CT) evidence inspection.
+provides bounded dnstwist-compatible candidate generation and joins local
+registration and Certificate Transparency (CT) observations.
 
 ## Build and run
 
@@ -33,22 +33,48 @@ extended ACL. Treat the state-writing OS account and its host as trusted.
 Generation and inspection use no network or external programs. A verified
 scope confers no authorization over any result.
 
-## Offline profile
+## Offline profiles
 
-`offline-edits-v1` supports omission, repetition, transposition, hyphenation,
-addition, plural, vowel-swap, subdomain, and dictionary edits. Provide an
-optional UTF-8 file of labels with `--dictionary FILE` (64 KiB and 512
-nonempty lines maximum). The tool canonicalizes results to DNS A-labels,
-filters them to the same public or private PSL suffix, deduplicates candidate
-names, and keeps all matching supported edit reasons. It ranks by the
-earliest mode in the profile, then by canonical name.
+- **`offline-edits-v1` (default):** omission, repetition, transposition,
+  hyphenation, addition, plural, vowel-swap, subdomain, and dictionary.
+- **`offline-edits-v2` (opt-in):** adds bitsquatting, cyrillic, homoglyph,
+  insertion, replacement, tld-swap, and various, in that order. Both
+  `generate` and `inspect` accept `--profile offline-edits-v2`. Add
+  `--modes MODE[,MODE...]` to select unique modes by their names above.
+  Omit `--modes` to enable all 16.
 
-The batch cap is 200, with an explicit truncation indicator in JSON and a
-warning on stderr. A hard work-limit error produces no batch. Compatibility
-is measured per mode on reserved fixtures before the cap. Scope verification,
-deterministic ordering, the cap, and output schemas are intentional
-differences from upstream. The profile does not include upstream modes outside
-the nine listed above or active candidate network checks.
+Both profiles accept `--dictionary FILE`, a UTF-8 label list limited to 64 KiB
+and 512 entries. The bundled English, French, and Polish lists are opt-in.
+V2 also accepts `--tld-dictionary FILE` when `tld-swap` or `various` is enabled.
+The file is limited to 16 KiB and 128 entries. Both list types ignore blank
+lines and `//` comments.
+
+```sh
+target/release/dnstwist-rust generate "$DOMAIN" \
+  --profile offline-edits-v2 --modes omission,dictionary,tld-swap \
+  --dictionary dictionaries/english.dict \
+  --tld-dictionary dictionaries/common_tlds.dict --format json
+```
+
+Candidates must have a registrable ancestor and an effective suffix under
+the pinned Public Suffix List (PSL). The enrolled public or private suffix
+is allowed by default. Only `tld-swap` and `various` can emit results under
+an alternate suffix, and only from the selected suffix dictionary. Unknown,
+private, and malformed entries reject the entire file. The bundled common
+suffix list omits upstream's `za`, which has no exact ICANN match in the
+pinned PSL. The bundled abused suffix list is unchanged.
+
+The tool canonicalizes names, excludes the source, and deduplicates
+candidates while keeping every matching reason. It ranks by earliest
+profile mode, then canonical name. Each completed batch returns at most
+200 candidates and warns on stderr if truncated. V2 has a shared limit
+of 65,536 attempted expansions, including intermediate work and duplicate
+proposals. A work-limit error returns no batch.
+
+Compatibility is tested before the cap on reserved Python reference fixtures.
+Scope verification, PSL filtering, ordering, work limits, and output schemas
+can change the final results compared with upstream. Upstream's active
+candidate checks are outside these offline profiles.
 
 `--format list` prints names only. JSON includes version, scope, profile,
 truncation, candidates, and (for `inspect`) evidence arrays. CSV includes the
@@ -95,11 +121,12 @@ cargo clippy --locked --all-targets -- -D warnings
 cargo test --locked --release
 ```
 
-On macOS, `python3.12 tools/benchmark.py` also drives the verified-scope
+On macOS, `python3.12 tools/benchmark.py` also runs the verified-scope
 fixture through the shipping binary with networking denied. To benchmark
-against upstream, add `--upstream /path/to/pinned/dnstwist.py`. The script
-verifies the upstream file checksum and requires matching fixture signatures.
-For regenerating Python reference signatures, use Python 3.12 with
-`idna` 3.7. Python is not required to run the Rust CLI.
+shared v1 modes against upstream, add `--upstream /path/to/pinned/dnstwist.py`.
+The script verifies the upstream checksum and requires matching fixture
+signatures. To regenerate the 16-mode reference signatures, run
+`python3.12 tools/reference.py /path/to/pinned/dnstwist.py --expanded` with
+`idna` 3.7. Python is only needed for the reference and benchmark tools.
 
 See [upstream attribution](UPSTREAM-NOTICE.md) and [license](LICENSE).

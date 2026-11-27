@@ -50,6 +50,19 @@ impl Name {
     }
 }
 
+pub(crate) fn public_suffix(input: &str) -> Option<String> {
+    if input.is_empty() || input.len() > 1024 {
+        return None;
+    }
+    let canonical = idna::domain_to_ascii_strict(input).ok()?;
+    if canonical.split('.').any(str::is_empty) {
+        return None;
+    }
+    let suffix = psl::suffix(canonical.as_bytes())?;
+    (suffix.typ() == Some(psl::Type::Icann) && suffix.as_bytes() == canonical.as_bytes())
+        .then_some(canonical)
+}
+
 #[cfg(test)]
 mod tests {
     use super::Name;

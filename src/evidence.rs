@@ -147,12 +147,12 @@ pub(crate) fn inspect(batch: &Batch, input: impl Read) -> Result<Inspection> {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
-    use crate::engine::{Candidate, Mode, PROFILE};
+    use crate::engine::{Candidate, Mode, Profile};
 
     pub(crate) fn sample_batch() -> Batch {
         Batch {
             scope: "example.com".into(),
-            profile: PROFILE,
+            profile: Profile::V1.label(),
             truncated: false,
             candidates: vec![Candidate {
                 name: "exmple.com".into(),
