@@ -66,18 +66,19 @@ pinned PSL. The bundled abused suffix list is unchanged.
 
 The tool canonicalizes names, excludes the source, and deduplicates
 candidates while keeping every matching reason. It ranks by earliest
-profile mode, then canonical name. Each completed batch returns at most
-200 candidates and warns on stderr if truncated. V2 has a shared limit
-of 65,536 attempted expansions, including intermediate work and duplicate
-proposals. A work-limit error returns no batch.
+profile mode, then canonical name. Both profiles return every eligible
+candidate from a completed run. V2 has a shared limit of 65,536 attempted
+expansions, including intermediate work and duplicate proposals.
+A work-limit error returns no batch.
 
-Compatibility is tested before the cap on reserved Python reference fixtures.
+Compatibility is tested on reserved Python reference fixtures.
 Scope verification, PSL filtering, ordering, work limits, and output schemas
 can change the final results compared with upstream. Upstream's active
 candidate checks are outside these offline profiles.
 
 `--format list` prints names only. JSON includes version, scope, profile,
-truncation, candidates, and (for `inspect`) evidence arrays. CSV includes the
+candidates, and (for `inspect`) evidence arrays. It retains `truncated: false`
+for compatibility with existing readers. CSV includes the
 candidate and reasons, plus one row per matching observation, or a blank
 observation when none matches. CSV prefixes text cells that start with a
 formula marker, including full-width forms.

@@ -42,7 +42,8 @@ pub(crate) fn serialize(
                 version: 1,
                 scope: &batch.scope,
                 profile: batch.profile,
-                truncated: batch.truncated,
+                // Retain the field for readers of the existing JSON schema.
+                truncated: false,
                 candidates: batch
                     .candidates
                     .iter()

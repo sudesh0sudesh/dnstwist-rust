@@ -153,7 +153,6 @@ pub(crate) mod tests {
         Batch {
             scope: "example.com".into(),
             profile: Profile::V1.label(),
-            truncated: false,
             candidates: vec![Candidate {
                 name: "exmple.com".into(),
                 reasons: vec![Mode::Omission],

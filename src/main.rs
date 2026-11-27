@@ -118,22 +118,14 @@ fn main() -> ExitCode {
 }
 
 fn write_result(
-    result: Result<(Vec<u8>, bool)>,
+    result: Result<Vec<u8>>,
     mut stdout: impl Write,
     mut stderr: impl Write,
 ) -> ExitCode {
-    let result = result.and_then(|(bytes, truncated)| {
+    let result = result.and_then(|bytes| {
         stdout
             .write_all(&bytes)
-            .map_err(|_| "could not write output")?;
-        if truncated {
-            let _ = writeln!(
-                stderr,
-                "warning: candidate output truncated to {}",
-                engine::MAX_CANDIDATES
-            );
-        }
-        Ok(())
+            .map_err(|_| "could not write output".into())
     });
     match result {
         Ok(()) => ExitCode::SUCCESS,
@@ -148,7 +140,7 @@ fn run_with_clock(
     cli: Cli,
     clock: impl Fn() -> Result<u64>,
     expanded_work_limit: usize,
-) -> Result<(Vec<u8>, bool)> {
+) -> Result<Vec<u8>> {
     let domain = match &cli.command {
         Command::Scope {
             action: ScopeCommand::Begin { domain } | ScopeCommand::Verify { domain },
@@ -169,26 +161,23 @@ fn run_with_clock(
             action: ScopeCommand::Begin { .. },
         } => {
             let challenge = proof::begin(&store, domain, clock()?)?;
-            Ok((output::json_line(&challenge)?, false))
+            output::json_line(&challenge)
         }
         Command::Scope {
             action: ScopeCommand::Verify { .. },
         } => {
             let receipt = proof::verify(&store, domain, &proof::GoogleDns, &clock)?;
-            Ok((
-                output::json_line(&serde_json::json!({
-                    "domain": receipt.name().as_str(),
-                    "expires_at": receipt.expires_at()
-                }))?,
-                false,
-            ))
+            output::json_line(&serde_json::json!({
+                "domain": receipt.name().as_str(),
+                "expires_at": receipt.expires_at()
+            }))
         }
         Command::Generate {
             options, format, ..
         } => {
             let receipt = store.verified(&domain, &clock)?;
             let batch = generate(&receipt, &options, &clock, expanded_work_limit)?;
-            Ok((output::serialize(&batch, None, format)?, batch.truncated))
+            output::serialize(&batch, None, format)
         }
         Command::Inspect {
             options,
@@ -200,10 +189,7 @@ fn run_with_clock(
             let batch = generate(&receipt, &options, &clock, expanded_work_limit)?;
             receipt.require_live(clock()?)?;
             let inspection = evidence::inspect(&batch, input::regular_file(&evidence)?)?;
-            Ok((
-                output::serialize(&batch, Some(&inspection), format)?,
-                batch.truncated,
-            ))
+            output::serialize(&batch, Some(&inspection), format)
         }
     }
 }
@@ -242,11 +228,8 @@ mod tests {
     use super::*;
     use std::cell::Cell;
 
-    #[test]
-    fn expanded_work_failure_writes_no_partial_output_in_any_format() {
-        let directory = tempfile::tempdir().unwrap();
-        let state = directory.path().join("state");
-        let store = store::Store::open(&state).unwrap();
+    fn enroll_example(state: &Path) -> store::Receipt {
+        let store = store::Store::open(state).unwrap();
         let name = name::Name::registrable("example.com").unwrap();
         let challenge = proof::begin(&store, name.clone(), 100).unwrap();
         proof::verify(
@@ -256,7 +239,85 @@ mod tests {
                     "Answer": [{"name": owner, "type": 16, "data": format!("\"{}\"", challenge.token)}],
                 }))?)
             }, || Ok(101),
-        ).unwrap();
+        ).unwrap()
+    }
+
+    #[test]
+    fn generate_and_inspect_keep_dictionary_candidates_beyond_the_old_cap() {
+        let directory = tempfile::tempdir().unwrap();
+        let state = directory.path().join("state");
+        enroll_example(&state);
+        let dictionary = directory.path().join("words");
+        let words: String = (0..60).map(|index| format!("term{index:03}\n")).collect();
+        std::fs::write(&dictionary, words).unwrap();
+        let evidence = directory.path().join("evidence.json");
+        let observation = serde_json::json!({
+            "domain": "term059example.com", "kind": "ct", "source": "fixture",
+            "observed_at": 20, "status": "observed",
+        });
+        std::fs::write(
+            &evidence,
+            serde_json::to_vec(&serde_json::json!({"version": 1, "rows": [&observation]})).unwrap(),
+        )
+        .unwrap();
+
+        for profile in ["offline-edits-v1", "offline-edits-v2"] {
+            for command in ["generate", "inspect"] {
+                let mut arguments = vec![
+                    "dnstwist-rust",
+                    "--state-dir",
+                    state.to_str().unwrap(),
+                    command,
+                    "example.com",
+                    "--profile",
+                    profile,
+                    "--dictionary",
+                    dictionary.to_str().unwrap(),
+                    "--format",
+                    "json",
+                ];
+                if command == "inspect" {
+                    arguments.extend(["--evidence", evidence.to_str().unwrap()]);
+                }
+                let cli = Cli::try_parse_from(arguments).unwrap();
+                let result = run_with_clock(cli, || Ok(102), engine::EXPANDED_WORK_LIMIT);
+                let mut stdout = Vec::new();
+                let mut stderr = Vec::new();
+                assert_eq!(
+                    write_result(result, &mut stdout, &mut stderr),
+                    ExitCode::SUCCESS
+                );
+                let json: serde_json::Value = serde_json::from_slice(&stdout).unwrap();
+                let candidates = json["candidates"].as_array().unwrap();
+                let dictionary_count = candidates
+                    .iter()
+                    .filter(|candidate| {
+                        candidate["reasons"]
+                            .as_array()
+                            .unwrap()
+                            .iter()
+                            .any(|reason| reason == "dictionary")
+                    })
+                    .count();
+                assert_eq!(dictionary_count, 240, "{command} {profile}");
+                assert_eq!(json["truncated"], false);
+                assert!(stderr.is_empty());
+                if command == "inspect" {
+                    let matched = candidates
+                        .iter()
+                        .find(|candidate| candidate["name"] == observation["domain"])
+                        .unwrap();
+                    assert_eq!(matched["evidence"], serde_json::json!([&observation]));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn expanded_work_failure_writes_no_partial_output_in_any_format() {
+        let directory = tempfile::tempdir().unwrap();
+        let state = directory.path().join("state");
+        enroll_example(&state);
 
         for command in ["generate", "inspect"] {
             for format in ["list", "json", "csv"] {
@@ -296,18 +357,7 @@ mod tests {
         let state = dir.path().join("state");
         let path = dir.path().join("dictionary");
         std::fs::write(&path, b"guide\n").unwrap();
-        let store = store::Store::open(&state).unwrap();
-        let name = name::Name::registrable("example.com").unwrap();
-        let challenge = proof::begin(&store, name.clone(), 100).unwrap();
-        let response = |owner: &str| {
-            Ok(serde_json::to_vec(&serde_json::json!({
-                "Status": 0, "TC": false,
-                "Answer": [{"name": owner, "type": 16, "data": format!("\"{}\"", challenge.token)}],
-            }))?)
-        };
-        let expires = proof::verify(&store, name, &response, || Ok(101))
-            .unwrap()
-            .expires_at();
+        let expires = enroll_example(&state).expires_at();
         for command in [
             Command::Generate {
                 domain: "example.com".into(),

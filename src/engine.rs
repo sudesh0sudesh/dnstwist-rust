@@ -11,7 +11,6 @@ use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Read;
 
-pub(crate) const MAX_CANDIDATES: usize = 200;
 pub(crate) const EXPANDED_WORK_LIMIT: usize = 65_536;
 const MAX_ATTEMPTS: usize = 16_384;
 const MAX_DICT_BYTES: usize = 64 * 1024;
@@ -149,7 +148,6 @@ pub(crate) struct Candidate {
 pub(crate) struct Batch {
     pub(crate) scope: String,
     pub(crate) profile: &'static str,
-    pub(crate) truncated: bool,
     pub(crate) candidates: Vec<Candidate>,
 }
 
@@ -265,12 +263,9 @@ fn ranked_batch(scope: &Name, profile: Profile, names: BTreeMap<Name, BTreeSet<M
             .cmp(&b.reasons[0])
             .then_with(|| a.name.cmp(&b.name))
     });
-    let truncated = candidates.len() > MAX_CANDIDATES;
-    candidates.truncate(MAX_CANDIDATES);
     Batch {
         scope: scope.as_str().to_string(),
         profile: profile.label(),
-        truncated,
         candidates,
     }
 }
@@ -603,12 +598,11 @@ mod tests {
     }
 
     #[test]
-    fn ranking_and_work_limits_are_deterministic() {
+    fn ranking_is_deterministic_for_a_large_result_set() {
         let scope = Name::registrable("example.com").unwrap();
         let dictionary: Vec<_> = (0..100).map(|i| format!("term{i:03}")).collect();
         let full = collect_v1(&scope, &dictionary);
-        assert_eq!(full.candidates.len(), MAX_CANDIDATES);
-        assert!(full.truncated);
+        assert_eq!(full.candidates.len(), 481);
         assert_eq!(full, collect_v1(&scope, &dictionary));
         assert_eq!(full.candidates[0].reasons[0], Mode::Omission);
     }
@@ -792,7 +786,6 @@ mod tests {
             .unwrap()
         };
         let same_suffix = generate(BTreeSet::new());
-        assert!(!same_suffix.truncated);
         assert_eq!(same_suffix.candidates.len(), 1);
         assert_eq!(same_suffix.candidates[0].name, "examplenet.net");
         assert_eq!(same_suffix.candidates[0].reasons, [Mode::Various]);
@@ -844,31 +837,6 @@ mod tests {
             expanded::edits("aab", &alternates, &mut rules).unwrap();
             let actual: Vec<_> = collector.names.keys().map(Name::as_str).collect();
             assert_eq!(actual, expected);
-        }
-    }
-
-    #[test]
-    fn expanded_output_caps_only_a_completed_batch() {
-        let scope = Name::registrable("example.com").unwrap();
-        let alternates = BTreeSet::new();
-        for count in [200, 201] {
-            let mut collector = Collector {
-                scope: &scope,
-                suffix: "com",
-                alternates: &alternates,
-                v1_work: None,
-                names: BTreeMap::new(),
-            };
-            for index in (0..count).rev() {
-                collector
-                    .propose(Mode::Dictionary, "com", &format!("example-{index:03}"))
-                    .unwrap();
-            }
-            let batch = ranked_batch(&scope, Profile::V2, collector.names);
-            assert_eq!(batch.candidates.len(), 200);
-            assert_eq!(batch.truncated, count == 201);
-            assert_eq!(batch.candidates[0].name, "example-000.com");
-            assert_eq!(batch.candidates[199].name, "example-199.com");
         }
     }
 
