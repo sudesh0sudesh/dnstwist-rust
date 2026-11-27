@@ -1,0 +1,6 @@
+example.com
+example.net
+aab-c.test
+xn--caf-dma.test
+xn--strae-oqa.test
+abcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyzabcdefghijk.test
