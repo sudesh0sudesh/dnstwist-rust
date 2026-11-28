@@ -5,7 +5,6 @@ use crate::{
     Result,
     input::bounded,
     name::{Name, public_suffix},
-    store::Receipt,
 };
 use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet};
@@ -19,7 +18,7 @@ const MAX_SUFFIX_BYTES: usize = 16 * 1024;
 const MAX_SUFFIX_ENTRIES: usize = 128;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, clap::ValueEnum)]
-pub(crate) enum Profile {
+pub enum Profile {
     #[default]
     #[value(name = "offline-edits-v1")]
     V1,
@@ -45,7 +44,7 @@ impl Profile {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize)]
 #[serde(rename_all = "kebab-case")]
-pub(crate) enum Mode {
+pub enum Mode {
     #[serde(rename = "*original")]
     Original,
     Omission,
@@ -85,6 +84,26 @@ const MODES: [Mode; 16] = [
     Mode::Various,
 ];
 
+const PYTHON_ORDER: [Mode; 17] = [
+    Mode::Original,
+    Mode::Addition,
+    Mode::Bitsquatting,
+    Mode::Cyrillic,
+    Mode::Homoglyph,
+    Mode::Hyphenation,
+    Mode::Insertion,
+    Mode::Omission,
+    Mode::Plural,
+    Mode::Repetition,
+    Mode::Replacement,
+    Mode::Subdomain,
+    Mode::Transposition,
+    Mode::VowelSwap,
+    Mode::Dictionary,
+    Mode::TldSwap,
+    Mode::Various,
+];
+
 impl Mode {
     pub(crate) fn label(self) -> &'static str {
         match self {
@@ -111,13 +130,17 @@ impl Mode {
     pub(crate) fn alternate_suffix(self) -> bool {
         matches!(self, Self::TldSwap | Self::Various)
     }
+
+    pub(crate) fn python_primary(reasons: &[Self]) -> Option<Self> {
+        PYTHON_ORDER.into_iter().find(|mode| reasons.contains(mode))
+    }
 }
 
 #[derive(Clone)]
-pub(crate) struct ModeSelection(Vec<Mode>);
+pub struct ModeSelection(Vec<Mode>);
 
 impl ModeSelection {
-    pub(crate) fn as_slice(&self) -> &[Mode] {
+    pub fn as_slice(&self) -> &[Mode] {
         &self.0
     }
 }
@@ -126,7 +149,7 @@ impl std::str::FromStr for ModeSelection {
     type Err = &'static str;
 
     fn from_str(value: &str) -> std::result::Result<Self, Self::Err> {
-        let mut modes = BTreeSet::new();
+        let mut modes = Vec::new();
         for part in value.split(',') {
             let mode = MODES
                 .iter()
@@ -134,26 +157,27 @@ impl std::str::FromStr for ModeSelection {
                 .chain([Mode::Original])
                 .find(|mode| mode.label().eq_ignore_ascii_case(part.trim()))
                 .ok_or("unknown or empty candidate mode")?;
-            if !modes.insert(mode) {
+            if modes.contains(&mode) {
                 return Err("duplicate candidate mode");
             }
+            modes.push(mode);
         }
-        Ok(Self(modes.into_iter().collect()))
+        Ok(Self(modes))
     }
 }
 
 #[derive(Debug, Serialize, PartialEq, Eq)]
-pub(crate) struct Candidate {
-    pub(crate) name: String,
-    pub(crate) reasons: Vec<Mode>,
+pub struct Candidate {
+    pub name: String,
+    pub reasons: Vec<Mode>,
 }
 
 #[derive(Debug, Serialize, PartialEq, Eq)]
-pub(crate) struct Batch {
-    pub(crate) scope: String,
-    pub(crate) target: Option<String>,
-    pub(crate) profile: &'static str,
-    pub(crate) candidates: Vec<Candidate>,
+pub struct Batch {
+    pub scope: String,
+    pub target: Option<String>,
+    pub profile: &'static str,
+    pub candidates: Vec<Candidate>,
 }
 
 impl Batch {
@@ -192,6 +216,26 @@ pub(crate) fn read_dictionary(reader: impl Read) -> Result<Vec<String>> {
     Ok(dictionary.into_iter().collect())
 }
 
+pub(crate) fn read_python_dictionary(reader: impl Read) -> Result<Vec<String>> {
+    let bytes = bounded(reader, MAX_DICT_BYTES, "dictionary")?;
+    let text = std::str::from_utf8(&bytes).map_err(|_| "dictionary must be UTF-8")?;
+    let entries: BTreeSet<_> = text
+        .lines()
+        .filter(|entry| {
+            !entry.is_empty()
+                && entry.len() <= 63
+                && entry
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
+        })
+        .map(str::to_ascii_lowercase)
+        .collect();
+    if entries.len() > MAX_DICT_ENTRIES {
+        return Err("dictionary exceeds the entry limit".into());
+    }
+    Ok(entries.into_iter().collect())
+}
+
 pub(crate) fn read_suffixes(reader: impl Read) -> Result<BTreeSet<String>> {
     let bytes = bounded(reader, MAX_SUFFIX_BYTES, "suffix dictionary")?;
     let text = std::str::from_utf8(&bytes).map_err(|_| "suffix dictionary must be UTF-8")?;
@@ -210,23 +254,22 @@ pub(crate) fn read_suffixes(reader: impl Read) -> Result<BTreeSet<String>> {
     Ok(suffixes)
 }
 
-pub(crate) fn generate(
-    receipt: &Receipt,
+pub(crate) struct GenerationLimits {
+    pub(crate) attempts: usize,
+    pub(crate) allow_source: bool,
+}
+
+pub(crate) fn generate_for_scope(
+    scope: &Name,
     target: &Name,
     dictionary: &[String],
     profile: Profile,
     modes: &[Mode],
     alternates: &BTreeSet<String>,
-    work_limit: usize,
+    limits: GenerationLimits,
 ) -> Result<Batch> {
     collect(
-        receipt.name(),
-        target,
-        dictionary,
-        profile,
-        modes,
-        alternates,
-        work_limit,
+        scope, target, dictionary, profile, modes, alternates, limits,
     )
 }
 
@@ -237,7 +280,7 @@ fn collect(
     profile: Profile,
     modes: &[Mode],
     alternates: &BTreeSet<String>,
-    work_limit: usize,
+    limits: GenerationLimits,
 ) -> Result<Batch> {
     let subdomain = if target == scope {
         ""
@@ -246,7 +289,7 @@ fn collect(
             .as_str()
             .strip_suffix(scope.as_str())
             .and_then(|prefix| prefix.strip_suffix('.'))
-            .ok_or("target is outside the verified scope")?
+            .ok_or("target is outside its registrable scope")?
     };
     let suffix = scope.suffix().ok_or("scope suffix is unavailable")?;
     let label = scope
@@ -260,10 +303,11 @@ fn collect(
         target,
         suffix,
         alternates,
+        allow_source: limits.allow_source,
         v1_work: (profile == Profile::V1).then_some(Work(MAX_ATTEMPTS)),
         names: BTreeMap::new(),
     };
-    let work = (profile == Profile::V2).then_some(Work(work_limit));
+    let work = (profile == Profile::V2).then_some(Work(limits.attempts));
     let mut rules = Rules::new(
         modes,
         suffix,
@@ -310,6 +354,7 @@ struct Collector<'a> {
     target: &'a Name,
     suffix: &'a str,
     alternates: &'a BTreeSet<String>,
+    allow_source: bool,
     v1_work: Option<Work>,
     names: BTreeMap<Name, BTreeSet<Mode>>,
 }
@@ -320,7 +365,7 @@ impl Collector<'_> {
             work.charge()?;
         }
         if let Ok(candidate) = Name::parse(&format!("{variant}.{suffix}"))
-            && &candidate != self.target
+            && (self.allow_source || &candidate != self.target)
             && let Some(effective) = eligible_suffix(&candidate)
             // A `various` literal can retain extra labels from the source suffix.
             && (mode == Mode::Various || effective == suffix)
@@ -501,6 +546,11 @@ mod tests {
     use super::*;
     use sha2::{Digest, Sha256};
 
+    const STANDARD_LIMITS: GenerationLimits = GenerationLimits {
+        attempts: EXPANDED_WORK_LIMIT,
+        allow_source: false,
+    };
+
     const MODES: [Mode; 9] = [
         Mode::Omission,
         Mode::Repetition,
@@ -631,6 +681,91 @@ mod tests {
         assert_eq!(expected.next(), None);
     }
 
+    #[test]
+    #[ignore = "requires the pinned Python reference installed in a local environment"]
+    fn compare_installed_python_on_requested_domains() {
+        let interpreter = std::env::var_os("DNSTWIST_REFERENCE_PYTHON").unwrap();
+        let domains = match std::env::var("DNSTWIST_REFERENCE_DOMAINS") {
+            Ok(domains) => domains,
+            Err(std::env::VarError::NotPresent) => {
+                include_str!("../tests/fixtures/reference-domains.txt").to_owned()
+            }
+            Err(error) => panic!("invalid DNSTWIST_REFERENCE_DOMAINS: {error}"),
+        };
+        assert!(
+            domains.split_whitespace().next().is_some(),
+            "no reference domains"
+        );
+        let oracle = r#"
+import hashlib
+import pathlib
+import socket
+import sys
+import dnstwist
+
+checksum = hashlib.sha256(pathlib.Path(dnstwist.__file__).read_bytes()).hexdigest()
+assert checksum == "18829fce703a79339ab858bb5c7d8042233c78466f724b4ab6eb6776784ee6ad"
+assert dnstwist.idna.__version__ == "3.7"
+def forbidden(*args, **kwargs):
+    raise AssertionError("network access attempted by offline oracle")
+socket.socket = socket.getaddrinfo = socket.create_connection = forbidden
+fuzzer = dnstwist.Fuzzer(sys.argv[1], tld_dictionary=["com"] if not sys.argv[1].endswith(".com") else [])
+fuzzer.generate()
+print(dnstwist.Format(fuzzer.permutations()).json())
+"#;
+        for domain in domains.split_whitespace() {
+            let scope = Name::registrable(domain).unwrap();
+            let alternates = if scope.suffix() == Some("com") {
+                BTreeSet::new()
+            } else {
+                BTreeSet::from(["com".into()])
+            };
+            let output = std::process::Command::new(&interpreter)
+                .args(["-c", oracle, domain])
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success(),
+                "{}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            let expected: Vec<serde_json::Value> = serde_json::from_slice(&output.stdout).unwrap();
+            let mut batch = collect(
+                &scope,
+                &scope,
+                &[],
+                Profile::V2,
+                Profile::V2.modes(),
+                &alternates,
+                STANDARD_LIMITS,
+            )
+            .unwrap();
+            batch.include_original(&scope);
+            let report =
+                crate::serialize_python_report(&batch, None, crate::Format::Json, false).unwrap();
+            let actual: Vec<serde_json::Value> = serde_json::from_slice(&report).unwrap();
+            let names = |rows: &[serde_json::Value]| -> BTreeSet<String> {
+                rows.iter()
+                    .map(|row| row["domain"].as_str().unwrap().to_owned())
+                    .collect()
+            };
+            let python = names(&expected);
+            let rust = names(&actual);
+            let mismatches = rust.symmetric_difference(&python).count();
+            let ordered_match = actual == expected;
+            println!(
+                "{domain}: Python {}, Rust {}, name differences {mismatches}, ordered rows match {ordered_match}",
+                python.len(),
+                rust.len()
+            );
+            assert_eq!(mismatches, 0, "{domain} candidate identity");
+            assert!(
+                ordered_match,
+                "{domain} report ordering or fuzzer attribution"
+            );
+        }
+    }
+
     fn collect_v1(scope: &Name, words: &[String]) -> Batch {
         collect(
             scope,
@@ -639,7 +774,7 @@ mod tests {
             Profile::V1,
             Profile::V1.modes(),
             &BTreeSet::new(),
-            EXPANDED_WORK_LIMIT,
+            STANDARD_LIMITS,
         )
         .unwrap()
     }
@@ -697,6 +832,7 @@ mod tests {
             target: &scope,
             suffix: "com",
             alternates: &BTreeSet::new(),
+            allow_source: false,
             v1_work: Some(Work(3)),
             names: BTreeMap::new(),
         };
@@ -808,6 +944,7 @@ mod tests {
             target: &scope,
             suffix: "github.io",
             alternates: &alternates,
+            allow_source: false,
             v1_work: None,
             names: BTreeMap::new(),
         };
@@ -847,7 +984,7 @@ mod tests {
                 Profile::V2,
                 &modes,
                 &suffixes,
-                EXPANDED_WORK_LIMIT,
+                STANDARD_LIMITS,
             )
             .unwrap()
         };
@@ -889,6 +1026,7 @@ mod tests {
                 target: &scope,
                 suffix,
                 alternates: &alternates,
+                allow_source: false,
                 v1_work: None,
                 names: BTreeMap::new(),
             };
@@ -914,6 +1052,7 @@ mod tests {
             target: &scope,
             suffix: "com",
             alternates: &alternates,
+            allow_source: false,
             v1_work: None,
             names: BTreeMap::new(),
         };

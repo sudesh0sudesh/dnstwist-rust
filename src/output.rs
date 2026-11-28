@@ -1,3 +1,5 @@
+pub(crate) mod python;
+
 use crate::{
     Format, Result,
     engine::{Batch, Candidate},
@@ -28,16 +30,34 @@ struct JsonCandidate<'a> {
     evidence: Option<&'a [Observation]>,
     #[serde(skip_serializing_if = "Option::is_none")]
     upstream: Option<&'a Map<String, Value>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    records: Option<&'a Map<String, Value>>,
 }
 
-pub(crate) fn serialize(
+pub fn serialize(
     batch: &Batch,
     inspection: Option<&Inspection>,
     upstream: Option<&UpstreamReport>,
     format: Format,
 ) -> Result<Vec<u8>> {
+    serialize_details(
+        batch,
+        inspection,
+        upstream.map(|report| ("upstream", report)),
+        format,
+    )
+}
+
+pub(crate) fn serialize_details(
+    batch: &Batch,
+    inspection: Option<&Inspection>,
+    metadata: Option<(&'static str, &UpstreamReport)>,
+    format: Format,
+) -> Result<Vec<u8>> {
     match format {
-        Format::Cli => Ok(terminal_output(batch, inspection, upstream)?.into_bytes()),
+        Format::Cli => Ok(
+            terminal_output(batch, inspection, metadata.map(|(_, report)| report))?.into_bytes(),
+        ),
         Format::List => {
             let mut bytes = Vec::new();
             for candidate in &batch.candidates {
@@ -60,13 +80,18 @@ pub(crate) fn serialize(
                     .map(|candidate| JsonCandidate {
                         candidate,
                         evidence: inspection.map(|items| observations(items, &candidate.name)),
-                        upstream: upstream.and_then(|report| report.get(&candidate.name)),
+                        upstream: metadata
+                            .filter(|(label, _)| *label == "upstream")
+                            .and_then(|(_, report)| report.get(&candidate.name)),
+                        records: metadata
+                            .filter(|(label, _)| *label == "records")
+                            .and_then(|(_, report)| report.get(&candidate.name)),
                     })
                     .collect(),
             };
             json_line(&result)
         }
-        Format::Csv => csv_output(batch, inspection, upstream),
+        Format::Csv => csv_output(batch, inspection, metadata),
     }
 }
 
@@ -152,7 +177,7 @@ fn reasons(candidate: &Candidate, separator: &str) -> String {
 fn csv_output(
     batch: &Batch,
     inspection: Option<&Inspection>,
-    upstream: Option<&UpstreamReport>,
+    metadata: Option<(&'static str, &UpstreamReport)>,
 ) -> Result<Vec<u8>> {
     let mut writer = csv::Writer::from_writer(Vec::new());
     let header = [
@@ -163,14 +188,14 @@ fn csv_output(
         "observed_at",
         "source",
     ];
-    writer.write_record(header.into_iter().chain(upstream.map(|_| "upstream")))?;
+    writer.write_record(header.into_iter().chain(metadata.map(|(label, _)| label)))?;
     for candidate in &batch.candidates {
         let reasons = reasons(candidate, ";");
         let name = safe_cell(&candidate.name);
         let reasons = safe_cell(&reasons);
         let rows = inspection.map_or(&[][..], |items| observations(items, &candidate.name));
-        let details = upstream
-            .and_then(|report| report.get(&candidate.name))
+        let details = metadata
+            .and_then(|(_, report)| report.get(&candidate.name))
             .map(serde_json::to_string)
             .transpose()?
             .unwrap_or_default();
@@ -186,7 +211,7 @@ fn csv_output(
                 observed_at.as_deref().unwrap_or_default(),
                 source.as_deref().unwrap_or_default(),
             ];
-            let details = upstream.map(|_| if index == 0 { details.as_str() } else { "" });
+            let details = metadata.map(|_| if index == 0 { details.as_str() } else { "" });
             writer.write_record(cells.into_iter().chain(details))?;
         }
     }

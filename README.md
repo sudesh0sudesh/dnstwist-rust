@@ -1,8 +1,9 @@
 # dnstwist-rust
 
-Standalone Rust CLI for offline lookalike review of domains you control. It
-provides bounded dnstwist-compatible candidate generation and joins local
-registration and Certificate Transparency (CT) observations.
+Standalone Rust CLI for domain lookalike review. It provides
+bounded dnstwist-compatible candidate generation, joins local registration
+and Certificate Transparency (CT) observations, and offers an opt-in live
+candidate scan.
 
 ## Build and run
 
@@ -12,33 +13,23 @@ Requires macOS or Linux and Rust 1.89 or later.
 cargo build --release --locked
 ```
 
-Set `DOMAIN` to a registrable domain you control. Start enrollment, create the
-TXT record printed by the tool, and verify it before expiry:
+Set `DOMAIN` to a registrable domain to review:
 
 ```sh
-target/release/dnstwist-rust scope begin "$DOMAIN"
-target/release/dnstwist-rust scope verify "$DOMAIN"
 target/release/dnstwist-rust generate "$DOMAIN" --format json
 target/release/dnstwist-rust inspect "$DOMAIN" --evidence observations.json
+target/release/dnstwist-rust scan "$DOMAIN" --modes omission,repetition --format json
 ```
 
-`generate` and `inspect` accept a DNS hostname or HTTP(S) URL. They use
-the URL's hostname and look up the verification receipt for its registrable
-domain. Candidate rules retain the hostname's subdomain, and the v2
+`generate`, `inspect`, and `scan` accept a DNS hostname or HTTP(S) URL. They
+use the URL's hostname and its registrable domain. Candidate rules retain
+the hostname's subdomain, and the v2
 `various` mode also generates the upstream forms that merge it into the
 edited label. JSON includes a `target` field when the hostname differs
-from the verified `scope`.
-
-`scope begin` prints the TXT owner, token, and expiration (Unix seconds).
-The challenge lasts 15 minutes. `scope verify` requests only that TXT owner
-at the fixed Google DNS-over-HTTPS endpoint. The receipt is valid locally for
-30 days and records control observed at verification time.
-
-The default state directory is `~/.dnstwist-rust`; `--state-dir` selects another
-private directory. The directory and state files must be owner-only, with no
-extended ACL. Treat the state-writing OS account and its host as trusted.
-Generation and inspection use no network or external programs. A verified
-scope confers no authorization over any result.
+from the registrable `scope`. Generation, inspection, and snapshot comparison
+run offline. `scan`, `scope lookup`, and `scope snapshot` make live requests.
+The former `--state-dir` option is accepted for CLI compatibility but has no
+effect. DNS TXT verification is no longer required.
 
 ## Offline profiles
 
@@ -68,7 +59,7 @@ target/release/dnstwist-rust generate "$DOMAIN" \
 ```
 
 Candidates must have a registrable ancestor and an effective suffix under
-the pinned Public Suffix List (PSL). The enrolled public or private suffix
+the pinned Public Suffix List (PSL). The target's public or private suffix
 is allowed by default. Only `tld-swap` and `various` can emit results under
 an alternate suffix, and only from the selected suffix dictionary. Unknown,
 private, and malformed entries reject the entire file. The bundled common
@@ -82,6 +73,35 @@ Both profiles return every eligible
 candidate from a completed run. V2 has a shared limit of 65,536 attempted
 expansions, including intermediate work and duplicate proposals.
 A work-limit error returns no batch.
+
+### Python-compatible reports
+
+Add `--python-compatible` to `generate` or `inspect` for Python-style
+reports. It defaults to v2 and terminal output. The default mode selection
+includes the original row. Explicitly selected modes can report a candidate
+equal to the original under the mode that produces it.
+
+```sh
+target/release/dnstwist-rust generate "$DOMAIN" --python-compatible --format json
+target/release/dnstwist-rust inspect "$DOMAIN" --python-compatible \
+  --upstream-report saved-python-scan.json --format csv --all
+```
+
+Compatible JSON and CSV export one `fuzzer` and `domain` per row plus
+the saved scanner fields. If you select `--modes`, the first matching ordinary
+mode in your list supplies the fuzzer label. `tld-swap` and `various` follow
+ordinary modes in that order. Without `--modes`, Python's default mode
+precedence applies. Rows are ordered by fuzzer and hostname. A fully
+enriched group with the same fuzzer uses the first DNS A address plus
+hostname as the secondary key. Compatible output shows the first DNS record
+of each type by default. `--all` includes every supplied record.
+`--registered` and `--unregistered` use timestamped local evidence when
+provided, or the RDAP result in a native `--records` file. When importing
+a saved Python report in compatibility mode, they can also use Python's
+scanner-field filter. Native JSON and CSV export the timestamped
+observations.
+Compatible dictionary input preserves literal ASCII Punycode labels. The
+suffix allowlist and work limits apply in both modes.
 
 Compatibility is tested on reserved Python reference fixtures, including
 nested hostnames and IDNs.
@@ -146,12 +166,154 @@ have timestamped observations. Imported scanner fields appear in an
 `upstream` object in JSON and in an `upstream` column on the first CSV row
 for each matching candidate. `--format cli` shows them in the final column.
 
+Add `--geoip-db FILE` to enrich these rows with the English country name
+for their first IPv4 record, using a local GeoIP2 or GeoLite2 MMDB under
+64 MiB.
+
 ```sh
 target/release/dnstwist-rust inspect "$DOMAIN" \
   --profile offline-edits-v2 \
   --upstream-report saved-python-scan.json \
   --evidence observations.json --registered -o report.json
 ```
+
+## Candidate-wide scan
+
+`scan` is an opt-in live check of generated candidates. It uses the 16-mode profile by default,
+and returns native JSON unless you select another format. It queries A, AAAA,
+NS, and MX records for each candidate. Use `--nameservers` for up to four
+DNS or DoH resolvers and `--threads` for 1–32 workers (default 8). A scan is
+limited to 4,096 candidates; use `--modes` to narrow a larger set.
+
+```sh
+target/release/dnstwist-rust scan "$DOMAIN" \
+  --modes omission,repetition,transposition \
+  --banners --mxcheck --registration --format json -o scan.json
+target/release/dnstwist-rust scan "$DOMAIN" \
+  --modes omission,repetition --lsh ssdeep --format csv
+```
+
+`--banners` reads an HTTP `Server` header from the candidate's public address
+and an SMTP greeting from its first MX host. `--mxcheck` makes an SMTP
+`EHLO`/`MAIL FROM`/`RCPT TO` exchange with that MX host; it sends no message.
+An `mx_spy` value means the exchange accepted the test recipient, which does
+not establish that a mailbox exists or that the domain is being abused.
+`--registration` (alias `--whois`) reads registrar and creation data from
+registry RDAP when available. `--geoip-db FILE` adds a country for the first
+IPv4 address. `--registered` keeps candidates with positive DNS records;
+`--unregistered` keeps only NXDOMAIN responses. Timeouts and other uncertain
+DNS outcomes match neither filter.
+
+`--lsh ssdeep|tlsh` compares fetched candidate HTML to the original page.
+`--lsh-url URL` overrides the reference page. `--phash` renders saved HTML
+in the offline Docker renderer and compares screenshots; `--phash-url URL`
+overrides its reference. `--screenshots DIR` writes candidate PNGs to an
+existing directory when `--phash` is enabled. Candidate pages use the
+original URL path and query; `--useragent` sets their User-Agent. Web
+requests pin to public DNS addresses, use only HTTP(S) standard ports,
+and do not follow redirects. The offline renderer does not load remote
+assets or execute page scripts, so visual scores can differ from a live
+browser. The Docker renderer image described below is required for pHash.
+
+The candidate scan is a set of signals for review. DNS records, banners,
+SMTP replies, page similarity, and registration data do not by themselves
+establish malicious use. `--python-compatible`
+exports Python-style fields and ordering for the available observations.
+
+## Local similarity and public records
+
+Compare saved snapshots with `compare --algorithm ssdeep|tlsh|phash
+REFERENCE CANDIDATE`. Use HTML files for ssdeep and TLSH and PNG
+screenshots for pHash. Output is a JSON score from 0 to 100. A null score
+means a digest could not be calculated, for example for a low-entropy
+TLSH input. Each HTML file is limited to 4 MiB. Each PNG file is limited
+to 16 MiB with a 64 MiB decode allocation limit.
+
+```sh
+target/release/dnstwist-rust compare --algorithm tlsh reference.html snapshot.html
+target/release/dnstwist-rust compare --algorithm phash reference.png snapshot.png
+target/release/dnstwist-rust scope lookup "$DOMAIN" \
+  --registration --mx-check --banners > scope-records.json
+target/release/dnstwist-rust inspect "$DOMAIN" --include-original --records scope-records.json
+target/release/dnstwist-rust scope snapshot "$DOMAIN" --path / --output snapshot.html
+docker build -t dnstwist-renderer:1 - < Dockerfile.renderer
+target/release/dnstwist-rust render snapshot.html --output screenshot.png
+target/release/dnstwist-rust render saved-page.html --scripts --output rendered.png
+target/release/dnstwist-rust scope snapshot "$DOMAIN" --screenshot --output current.png
+target/release/dnstwist-rust scope snapshot "$DOMAIN" --screenshot --scripts \
+  --asset /assets/main.css --asset '/assets/main.js?v=2' --output bundled.png
+target/release/dnstwist-rust scope snapshot "$DOMAIN" --screenshot \
+  --asset /assets/main.css --follow-css-imports --output styled.png
+```
+
+`scope lookup` queries Google Public DNS for A, AAAA, NS and MX records
+of one registrable domain. `--registration` additionally
+reads registrar and creation-time data from the HTTPS registry RDAP service
+listed by IANA. The JSON response includes the DNS response codes and
+observation time. DNS results include records owned by the queried name.
+An RDAP `not_found` response means the registry has no matching domain
+object. A private-suffix tenant can exist without a registry record.
+
+Native reports preserve the structured RDAP data. Compatible reports
+export the registrar and creation date under the upstream field names.
+DNS-only rows have unknown registration status. An RDAP `not_found`
+result for a private-suffix tenant also has unknown registration status.
+
+`--nameservers` takes up to four comma-separated resolver IPs or
+HTTPS URLs with a `/dns-query` path. The tool tries the resolvers in
+order and keeps one resolver's record sets together. Standard DNS tries
+TCP if a UDP reply is truncated. Connection routing retains the fixed Google
+resolver. For routing, the tool can use a public
+address at the end of a CNAME chain in the DNS answer. HTTPS still validates
+the certificate against the requested hostname.
+
+`--mx-check` reports whether MX records are advertised, absent, or
+explicitly disabled through null MX, and flags malformed null MX sets.
+`--http-banner` reads the HTTPS status and `Server` header at the
+requested hostname. `--smtp-banner` reads the first greeting on port 25
+at the requested hostname's own public address. HTTPS uses certificate
+validation and direct connections. SMTP checks stop after reading the
+greeting and report its source IP. An SMTP greeting is unauthenticated
+and can identify a shared server. The MX check works from DNS and does
+not contact the exchanges. `--banners` (`-b`) enables both banner checks.
+
+`scope snapshot` saves an HTML response over HTTPS from the requested
+hostname. Use `--path` to set the path and query, and `--useragent` to
+set the request header. The command pins its connection to a public IP
+returned by Google DNS, validates TLS for the scope, and limits the
+decoded HTML to 4 MiB. It rejects redirects and writes a new file.
+
+`render` converts a saved UTF-8 HTML file into a 1366×768 PNG. Add
+`--screenshot` to `scope snapshot` to capture and render the requested
+page in one step. Both commands use the renderer image through the local
+Docker socket. Chromium renders in a container with networking disabled
+and no host mounts. The screenshot includes static markup, inline styles,
+and stylesheets, images, fonts and media packaged as data URLs. Add
+`--scripts` to run inline scripts and scripts in data URLs in the isolated
+page. This flag also works with `scope snapshot --screenshot`.
+
+Repeat `--asset PATH` with `scope snapshot --screenshot` to capture up to
+eight assets of 512 KiB each from the requested HTTPS hostname, using the
+same pinned address and certificate checks as the page. Supply paths
+and optional queries exactly as the HTML references them. Rust packages
+matching UTF-8 stylesheets and scripts, and PNG, JPEG, WebP or GIF image
+sources as data URLs before rendering. Each supplied asset must match a
+supported HTML reference. Add `--follow-css-imports` to bundle leading
+`@import` rules from listed stylesheets. Rust resolves relative imports
+against their stylesheet URL and fetches up to eight on the same
+HTTPS origin, with at most four levels of nesting. Imported stylesheets
+must be UTF-8 and pass the same TLS, size and redirect checks as
+other assets. Cross-origin imports stay outside the bundle. The browser
+loads embedded assets only. Page scripts run without network access.
+
+Repeat `inspect --records FILE` to join up to 64 native `scope lookup`
+reports in one offline inspection. Reports apply to exact candidate
+matches. The latest lookup wins for each domain. Conflicting reports at
+the latest timestamp are rejected. Use `--include-original` to include
+the requested domain itself. Native output keeps the lookup time, DNS
+response codes and check results under `records`. Python-compatible
+output exports the available DNS, registration and banner fields.
+`--geoip-db` works with either report source.
 
 ## Python feature comparison
 
@@ -160,15 +322,16 @@ The table compares the port with the [pinned Python implementation](https://gith
 | Feature | Rust support |
 | --- | --- |
 | All 16 candidate modes | V2 implements every mode. V1 remains the nine-mode default. |
-| Host and URL inputs, subdomains, original row | Both profiles accept hosts and HTTP(S) URLs under a verified scope. V2 adds the upstream subdomain combinations. The original row is opt-in. |
-| Dictionary and suffix inputs | Bounded Unicode wordlists and PSL-validated suffixes. Python handles literal Punycode dictionary entries differently. |
+| Host and URL inputs, subdomains, original row | Both profiles accept hosts and HTTP(S) URLs. V2 adds the upstream subdomain combinations. |
+| Dictionary and suffix inputs | Bounded wordlists and PSL-validated suffixes. Compatibility mode uses the Python CLI's literal Punycode wordlist behavior. |
 | Candidate validity, deduplication and order | Rust canonicalizes names, applies PSL and work limits, and preserves all matching reasons in profile order. Python's IDNA encoder and suffix parsing can yield different candidates. |
-| List, terminal, JSON, CSV and file output | All four format types and exclusive file export are available. Terminal columns and machine-readable schemas are Rust-specific. |
-| Registration filters | Rust uses explicit timestamped local observations. Python uses the presence of scanner results. |
-| DNS A, AAAA, NS, MX and record selection | Rust imports the records present in a saved report. Live DNS scanning and custom scanner resolvers are Python features. |
-| WHOIS, GeoIP, HTTP and SMTP banners, and MX check | Rust imports saved fields. Live lookup, banner collection and SMTP probing are Python features. |
-| ssdeep, TLSH, visual similarity and screenshots | Rust imports saved scores. Page fetching, screenshot capture, and similarity calculation are Python features. |
-| Programmatic API and live scanner controls | Python exposes a module API and scanner options. Rust ships a standalone CLI. |
+| List, terminal, JSON, CSV and file output | All four formats and exclusive file export are available. Python-compatible reports are opt-in. |
+| Registration filters | Rust uses timestamped local observations, or Python's scanner-field filter in compatibility mode with a saved report. |
+| DNS A, AAAA, NS, MX and record selection | `scan` queries candidates; `scope lookup` targets one domain. `--all` works in compatible reports. |
+| Registration data and GeoIP | `scan --registration` uses registry RDAP for candidates and accepts a local GeoIP database. Python uses WHOIS. |
+| HTTP and SMTP banners and MX check | `scan` reads candidate HTTP and MX SMTP banners and tests recipient acceptance. The scope lookup retains its HTTPS banner and DNS-only MX check. |
+| ssdeep, TLSH, visual similarity and screenshots | `scan` scores fetched candidate HTML and can render static offline screenshots. Python's live browser can load remote assets and run page scripts. |
+| Programmatic API | Rust exposes candidate generation, evidence import, report serialization, similarity, and GeoIP in its library. Python exposes its own module API. |
 
 ## Verification
 
@@ -178,12 +341,24 @@ cargo clippy --locked --all-targets -- -D warnings
 cargo test --locked --release
 ```
 
-On macOS, `python3.12 tools/benchmark.py` also runs the verified-scope
+On macOS, `python3.12 tools/benchmark.py` also runs an offline CLI
 fixture through the shipping binary with networking denied. To benchmark
 shared v1 modes against upstream, add `--upstream /path/to/pinned/dnstwist.py`.
 The script verifies the upstream checksum and requires matching fixture
 signatures. To regenerate the 16-mode reference signatures, run
 `python3.12 tools/reference.py /path/to/pinned/dnstwist.py --expanded` with
 `idna` 3.7. Python is only needed for the reference and benchmark tools.
+
+The installed-reference test compares candidate names and the entire ordered
+Python-style report without network access. It uses the six domains in
+[`reference-domains.txt`](tests/fixtures/reference-domains.txt), including
+`github.com` and `microsoft.com`. Set `DNSTWIST_REFERENCE_DOMAINS` to a
+space-separated list to run a different set. Use a Python environment with
+the pinned dnstwist revision and `idna==3.7`.
+
+```sh
+DNSTWIST_REFERENCE_PYTHON=/path/to/venv/bin/python \
+  cargo test --locked --lib compare_installed_python_on_requested_domains -- --ignored --nocapture
+```
 
 See [upstream attribution](UPSTREAM-NOTICE.md) and [license](LICENSE).
