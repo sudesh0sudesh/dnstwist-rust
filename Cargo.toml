@@ -28,5 +28,8 @@ tempfile = "3"
 ureq = { version = "3.1", default-features = false, features = ["rustls", "gzip"] }
 url = "2.5"
 
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
 [dev-dependencies]
 sha2 = "0.10"

@@ -66,9 +66,12 @@ impl ScanOptions {
         !(self.banners || self.mxcheck || self.lsh.is_some() || self.phash || self.registration)
     }
 
-    pub(crate) fn validate_threads(&self) -> Result<()> {
+    pub(crate) fn validate_limits(&self) -> Result<()> {
         if !(1..=32).contains(&self.threads) {
             return Err("--threads must be between 1 and 32".into());
+        }
+        if self.nameservers.len() > 4 {
+            return Err("at most four nameservers may be supplied".into());
         }
         Ok(())
     }
@@ -120,10 +123,7 @@ pub(crate) fn run(
         )
         .into());
     }
-    options.validate_threads()?;
-    if options.nameservers.len() > 4 {
-        return Err("at most four nameservers may be supplied".into());
-    }
+    options.validate_limits()?;
     if options.useragent.as_ref().is_some_and(|value| {
         value.is_empty() || value.len() > 512 || value.contains(char::is_control)
     }) {
@@ -329,7 +329,7 @@ fn scan_one(
     let mut fields = Map::new();
     let dns_responded = !resolved.records.is_empty();
     let dns_complete = complete_dns_answers(&resolved.records, python_compatible);
-    let status = dns_status(&resolved.records, dns_complete);
+    let status = dns_status(&resolved.records);
     for (kind, key) in [
         ("A", "dns_a"),
         ("AAAA", "dns_aaaa"),
@@ -487,11 +487,15 @@ fn complete_dns_answers(records: &BTreeMap<String, DnsRecords>, python_compatibl
     records.len() == if mx_expected { 4 } else { 3 } && records.values().all(DnsRecords::definitive)
 }
 
-fn dns_status(records: &BTreeMap<String, DnsRecords>, complete: bool) -> DnsStatus {
-    if complete && records.values().all(DnsRecords::names_nonexistent) {
-        DnsStatus::NotFound
-    } else if records.values().any(|row| !row.records.is_empty()) {
+fn dns_status(records: &BTreeMap<String, DnsRecords>) -> DnsStatus {
+    if records.values().any(|row| !row.records.is_empty()) {
         DnsStatus::Registered
+    } else if records.values().any(DnsRecords::names_nonexistent)
+        && !records
+            .values()
+            .any(|row| row.alias || (row.rcode == 0 && row.definitive()))
+    {
+        DnsStatus::NotFound
     } else {
         DnsStatus::Unknown
     }
@@ -717,9 +721,7 @@ mod tests {
 
     #[test]
     fn only_definite_dns_results_drive_registration_filters() {
-        let status = |records: BTreeMap<String, DnsRecords>| {
-            dns_status(&records, complete_dns_answers(&records, false))
-        };
+        let status = |records: BTreeMap<String, DnsRecords>| dns_status(&records);
         let row = |rcode, entries: &[&str]| DnsRecords {
             rcode,
             records: entries.iter().map(|value| (*value).to_owned()).collect(),
@@ -728,6 +730,20 @@ mod tests {
         assert!(matches!(
             status(BTreeMap::from([("A".into(), row(3, &[]))])),
             DnsStatus::NotFound
+        ));
+        let after_timeout = BTreeMap::from([
+            ("AAAA".into(), row(3, &[])),
+            ("NS".into(), row(3, &[])),
+            ("MX".into(), row(3, &[])),
+        ]);
+        assert!(!complete_dns_answers(&after_timeout, false));
+        assert!(matches!(status(after_timeout), DnsStatus::NotFound));
+        assert!(matches!(
+            status(BTreeMap::from([
+                ("AAAA".into(), row(3, &[])),
+                ("NS".into(), row(0, &[]))
+            ])),
+            DnsStatus::Unknown
         ));
         assert!(matches!(
             status(BTreeMap::from([("A".into(), row(0, &["203.0.113.1"]))])),

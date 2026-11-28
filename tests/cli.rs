@@ -191,6 +191,49 @@ fn empty_dns_scan_does_not_require_a_web_url_or_resolver() {
 }
 
 #[test]
+fn omission_of_a_one_character_label_preserves_a_multilabel_suffix() {
+    let output = Command::new(env!("CARGO_BIN_EXE_dnstwist-rust"))
+        .args([
+            "generate",
+            "a.co.uk",
+            "--python-compatible",
+            "--modes",
+            "omission",
+            "--format",
+            "list",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(output.stdout, b"co.uk\n");
+}
+
+#[test]
+fn compatible_offline_list_enforces_the_resolver_count_limit() {
+    let output = Command::new(env!("CARGO_BIN_EXE_dnstwist-rust"))
+        .args([
+            "scan",
+            "example.test",
+            "--python-compatible",
+            "--modes",
+            "omission",
+            "--format",
+            "list",
+            "--nameservers",
+            "192.0.2.1,192.0.2.2,192.0.2.3,192.0.2.4,192.0.2.5",
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(2));
+    assert!(output.stdout.is_empty());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("at most four nameservers"));
+}
+
+#[test]
 fn dns_only_scan_accepts_the_full_generated_batch() {
     let run = |extra: &[&str]| {
         Command::new(env!("CARGO_BIN_EXE_dnstwist-rust"))

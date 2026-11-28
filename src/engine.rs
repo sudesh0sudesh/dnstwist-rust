@@ -400,7 +400,12 @@ impl Collector<'_> {
         if let Some(work) = &mut self.v1_work {
             work.charge()?;
         }
-        if let Ok(candidate) = Name::parse(&format!("{variant}.{suffix}"))
+        let candidate = if variant.is_empty() {
+            Name::parse(suffix)
+        } else {
+            Name::parse(&format!("{variant}.{suffix}"))
+        };
+        if let Ok(candidate) = candidate
             && (self.allow_source || &candidate != self.target)
             && (matches!(self.suffix_policy, SuffixPolicy::Python)
                 || eligible_suffix(&candidate).is_some_and(|effective| {

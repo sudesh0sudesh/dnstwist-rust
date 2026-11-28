@@ -348,6 +348,7 @@ dependencies = [
  "html-escape",
  "idna",
  "image",
+ "libc",
  "lol_html",
  "maxminddb",
  "psl",

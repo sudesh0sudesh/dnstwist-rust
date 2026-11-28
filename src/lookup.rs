@@ -10,6 +10,7 @@ use crate::{
     name::Name,
     render::assets,
 };
+use hickory_proto::rr::Name as DnsName;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use std::collections::{BTreeMap, BTreeSet, btree_map::Entry};
@@ -75,7 +76,7 @@ struct DnsRecords {
     #[serde(skip)]
     alias: bool,
     #[serde(skip)]
-    referral: bool,
+    unresolved: bool,
 }
 
 impl DnsRecords {
@@ -84,7 +85,7 @@ impl DnsRecords {
     }
 
     fn definitive(&self) -> bool {
-        matches!(self.rcode, 0 | 3) && !self.referral
+        matches!(self.rcode, 0 | 3) && !self.unresolved
     }
 }
 
@@ -97,13 +98,14 @@ fn dns_response(body: &[u8]) -> Result<DnsResponse> {
 }
 
 fn dns_records(response: &DnsResponse, scope: &Name, kind: u16) -> Result<DnsRecords> {
-    dns_records_at(response, scope, scope, kind, DnsProjection::Scope)
+    let owner = dns_owner(scope.as_str())?;
+    dns_records_at(response, &owner, &owner, kind, DnsProjection::Scope)
 }
 
 fn dns_records_at(
     response: &DnsResponse,
-    scope: &Name,
-    owner: &Name,
+    scope: &DnsName,
+    owner: &DnsName,
     kind: u16,
     projection: DnsProjection,
 ) -> Result<DnsRecords> {
@@ -118,15 +120,22 @@ fn dns_records_at(
     }
     Ok(DnsRecords {
         rcode: response.status,
-        referral: response.status == 0
+        unresolved: response.status == 0
             && records.is_empty()
-            && authority_is_referral(response.authority.iter().map(|record| record.kind)),
+            && unresolved_empty_answer(
+                owner != scope,
+                response
+                    .authority
+                    .iter()
+                    .filter(|answer| dns_owner(&answer.name).is_ok_and(|zone| zone.zone_of(owner)))
+                    .map(|answer| answer.kind),
+            ),
         records,
         alias: owner != scope,
     })
 }
 
-fn authority_is_referral(types: impl Iterator<Item = u16>) -> bool {
+fn unresolved_empty_answer(alias: bool, types: impl Iterator<Item = u16>) -> bool {
     let mut has_ns = false;
     for kind in types {
         match kind {
@@ -135,7 +144,7 @@ fn authority_is_referral(types: impl Iterator<Item = u16>) -> bool {
             _ => {}
         }
     }
-    has_ns
+    alias || has_ns
 }
 
 fn normalize_record(kind: u16, record: &str) -> Result<String> {
@@ -154,7 +163,7 @@ impl DnsProjection {
             let Self::Candidate { preserve_case } = self else {
                 return Ok(Name::parse(host)?.as_str().to_owned());
             };
-            let host = hickory_proto::rr::Name::from_ascii(host)?;
+            let host = DnsName::from_ascii(host)?;
             let host = if preserve_case {
                 host
             } else {
@@ -381,21 +390,24 @@ fn check_mx(records: &DnsRecords) -> MxCheck {
     }
 }
 
+fn dns_owner(name: &str) -> Result<DnsName> {
+    let mut owner = DnsName::from_ascii(name)?;
+    owner.set_fqdn(true);
+    Ok(owner)
+}
+
 impl Answer {
-    fn belongs_to(&self, owner: &Name) -> bool {
-        self.name
-            .strip_suffix('.')
-            .unwrap_or(&self.name)
-            .eq_ignore_ascii_case(owner.as_str())
+    fn belongs_to(&self, owner: &DnsName) -> bool {
+        dns_owner(&self.name).is_ok_and(|name| &name == owner)
     }
 }
 
 fn json_canonical_owner(
     response: &DnsResponse,
-    scope: &Name,
+    scope: &DnsName,
     kind: u16,
     routing: bool,
-) -> Result<Name> {
+) -> Result<DnsName> {
     let mut owner = scope.clone();
     let mut seen = BTreeSet::new();
     for _ in 0..=16 {
@@ -410,11 +422,11 @@ fn json_canonical_owner(
         let Some(alias) = aliases.next() else {
             return Ok(owner);
         };
-        let target = Name::parse(&alias.data)?;
+        let target = dns_owner(&alias.data)?;
         if records
             .clone()
             .any(|answer| answer.kind == kind || (routing && matches!(answer.kind, 1 | 28)))
-            || aliases.any(|answer| Name::parse(&answer.data).ok().as_ref() != Some(&target))
+            || aliases.any(|answer| dns_owner(&answer.data).ok().as_ref() != Some(&target))
         {
             return Err("conflicting DNS CNAME records".into());
         }
@@ -427,7 +439,8 @@ fn routed_public_address(response: &DnsResponse, scope: &Name, kind: u16) -> Opt
     if response.status != 0 {
         return None;
     }
-    let owner = json_canonical_owner(response, scope, kind, true).ok()?;
+    let scope = dns_owner(scope.as_str()).ok()?;
+    let owner = json_canonical_owner(response, &scope, kind, true).ok()?;
     response
         .answers
         .iter()
@@ -497,15 +510,22 @@ fn query_candidate_record(
 
 fn first_dns_answer(attempts: impl Iterator<Item = Result<DnsRecords>>) -> Result<DnsRecords> {
     let mut failure = None;
+    let mut unresolved_alias = None;
     for answer in attempts.flatten() {
         if answer.definitive() {
-            return Ok(answer);
-        }
-        if failure.is_none() || answer.rcode == 2 {
+            // A second resolver's NXDOMAIN cannot erase the first resolver's alias.
+            if !answer.names_nonexistent() || unresolved_alias.is_none() {
+                return Ok(answer);
+            }
+        } else if answer.alias {
+            unresolved_alias = Some(answer);
+        } else if failure.is_none() || answer.rcode == 2 {
             failure = Some(answer);
         }
     }
-    failure.ok_or_else(|| "no configured resolver returned a DNS response".into())
+    unresolved_alias
+        .or(failure)
+        .ok_or_else(|| "no configured resolver returned a DNS response".into())
 }
 
 fn google_response(agent: &ureq::Agent, scope: &Name, kind: &str) -> Result<DnsResponse> {
@@ -582,6 +602,7 @@ fn candidate_dns(
         preserve_case: python_compatible,
     };
     if endpoints.is_empty() {
+        let scope = dns_owner(name.as_str())?;
         let mut address = None;
         let records = collect_candidate_dns(python_compatible, |label, kind| {
             let response = google_response(agent, name, label)?;
@@ -589,11 +610,11 @@ fn candidate_dns(
                 address = routed_public_address(&response, name, kind);
             }
             let owner = if matches!(response.status, 0 | 3) {
-                json_canonical_owner(&response, name, kind, false)?
+                json_canonical_owner(&response, &scope, kind, false)?
             } else {
-                name.clone()
+                scope.clone()
             };
-            dns_records_at(&response, name, &owner, kind, projection)
+            dns_records_at(&response, &scope, &owner, kind, projection)
         });
         return Ok(ResolvedDns {
             resolver: DNS_URL.to_owned(),
@@ -1035,15 +1056,16 @@ mod tests {
         for rcode in [0, 3] {
             let fixture = format!(
                 r#"{{"Status":{rcode},"TC":false,"Answer":[
-                {{"name":"example.test.","type":5,"data":"end.example.test."}},
-                {{"name":"end.example.test.","type":1,"data":"192.0.2.1"}}
+                {{"name":"example.test.","type":5,"data":"backend."}},
+                {{"name":"backend.","type":1,"data":"192.0.2.1"}}
             ]}}"#
             );
             let response = dns_response(fixture.as_bytes()).unwrap();
-            let owner = json_canonical_owner(&response, &scope, 1, false).unwrap();
+            let queried = dns_owner(scope.as_str()).unwrap();
+            let owner = json_canonical_owner(&response, &queried, 1, false).unwrap();
             let answer = dns_records_at(
                 &response,
-                &scope,
+                &queried,
                 &owner,
                 1,
                 DnsProjection::Candidate {

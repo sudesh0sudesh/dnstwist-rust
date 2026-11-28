@@ -477,7 +477,7 @@ fn run_with_scan(
             ..
         } => {
             if report.is_python_list() {
-                scan.validate_threads().map_err(|error| {
+                scan.validate_limits().map_err(|error| {
                     Cli::command().error(ErrorKind::InvalidValue, error.to_string())
                 })?;
             }

@@ -192,7 +192,9 @@ It queries A, AAAA, NS, and MX records. DNS-only scans use the same
 candidate set as offline generation and use the system resolvers from
 `/etc/resolv.conf` by default. If the file has no usable resolvers or
 cannot be read, specify them with `--nameservers`. This option accepts up
-to four DNS or DoH resolvers. Use `--threads` for 1–32 workers (default 8). Scans with
+to four DNS or DoH resolvers. For a link-local IPv6 resolver, include its
+interface name or index, for example `fe80::1%en0`. Use `--threads` for
+1–32 workers (default 8). Scans with
 live enrichment have a 4,096-candidate limit.
 Native scans query A first. Python-compatible scans query NS first and
 query MX only when NS returns records. Both follow aliases in DNS replies

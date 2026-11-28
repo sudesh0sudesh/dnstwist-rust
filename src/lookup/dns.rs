@@ -1,4 +1,4 @@
-use super::{DNS_LIMIT, DnsProjection, DnsRecords, authority_is_referral};
+use super::{DNS_LIMIT, DnsProjection, DnsRecords, unresolved_empty_answer};
 use crate::{Result, input::bounded, name::Name};
 use hickory_proto::{
     op::{Message, MessageType, OpCode, Query},
@@ -7,12 +7,13 @@ use hickory_proto::{
 use std::collections::BTreeSet;
 use std::fmt;
 use std::io::{Read, Write};
-use std::net::{IpAddr, SocketAddr, TcpStream, UdpSocket};
+use std::net::{IpAddr, Ipv6Addr, SocketAddr, SocketAddrV6, TcpStream, UdpSocket};
 use std::str::FromStr;
 use std::time::{Duration, Instant};
 use url::{Host, Url};
 
 const TIMEOUT: Duration = Duration::from_secs(3);
+const DNS_PORT: u16 = 53;
 
 fn read_nameservers(input: &str) -> Vec<Endpoint> {
     let mut addresses = BTreeSet::new();
@@ -48,7 +49,7 @@ fn configured_nameservers(input: std::io::Result<String>) -> Result<Vec<Endpoint
 
 #[derive(Clone)]
 pub(super) enum Endpoint {
-    Dns(IpAddr),
+    Dns(SocketAddr),
     Https(Url),
 }
 
@@ -63,8 +64,8 @@ impl FromStr for Endpoint {
         {
             return Err("invalid nameserver address");
         }
-        if let Ok(address) = input.parse::<IpAddr>() {
-            if address.is_unspecified() || address.is_multicast() {
+        if let Some(address) = resolver_address(input)? {
+            if address.ip().is_unspecified() || address.ip().is_multicast() {
                 return Err("nameserver must be a unicast address");
             }
             return Ok(Self::Dns(address));
@@ -85,10 +86,44 @@ impl FromStr for Endpoint {
     }
 }
 
+fn resolver_address(input: &str) -> std::result::Result<Option<SocketAddr>, &'static str> {
+    if let Ok(address) = input.parse::<IpAddr>() {
+        return Ok(Some(SocketAddr::new(address, DNS_PORT)));
+    }
+    if let Some((address, scope)) = input.split_once('%')
+        && let Ok(address) = address.parse::<Ipv6Addr>()
+    {
+        let index = scope.parse::<u32>().ok().or_else(|| interface_index(scope));
+        let index = index
+            .filter(|index| *index != 0)
+            .ok_or("invalid IPv6 nameserver scope")?;
+        return Ok(Some(SocketAddrV6::new(address, DNS_PORT, 0, index).into()));
+    }
+    Ok(None)
+}
+
+fn interface_index(name: &str) -> Option<u32> {
+    #[cfg(unix)]
+    {
+        let name = std::ffi::CString::new(name).ok()?;
+        // SAFETY: the C string is NUL-terminated and lives through the call.
+        let index = unsafe { libc::if_nametoindex(name.as_ptr()) };
+        (index != 0).then_some(index)
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = name;
+        None
+    }
+}
+
 impl fmt::Display for Endpoint {
     fn fmt(&self, output: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Dns(address) => address.fmt(output),
+            Self::Dns(SocketAddr::V6(address)) if address.scope_id() != 0 => {
+                write!(output, "{}%{}", address.ip(), address.scope_id())
+            }
+            Self::Dns(address) => address.ip().fmt(output),
             Self::Https(url) => url.fmt(output),
         }
     }
@@ -115,9 +150,7 @@ impl Endpoint {
         let query = message(scope, kind, id)?;
         let bytes = query.to_vec()?;
         let reply = match self {
-            Self::Dns(address) => {
-                udp_query(SocketAddr::new(*address, 53), &bytes, &query, before_retry)?
-            }
+            Self::Dns(address) => udp_query(*address, &bytes, &query, before_retry)?,
             Self::Https(url) => {
                 let mut response = agent
                     .post(url.as_str())
@@ -216,13 +249,16 @@ fn records(
     }
     Ok(DnsRecords {
         rcode,
-        referral: rcode == 0
+        unresolved: rcode == 0
             && records.is_empty()
-            && authority_is_referral(
+            && unresolved_empty_answer(
+                owner != queried,
                 reply
                     .name_servers()
                     .iter()
-                    .filter(|answer| answer.dns_class() == DNSClass::IN)
+                    .filter(|answer| {
+                        answer.dns_class() == DNSClass::IN && answer.name().zone_of(owner)
+                    })
                     .map(|answer| answer.record_type().into()),
             ),
         records,
@@ -287,6 +323,75 @@ mod tests {
     const COMPATIBLE: DnsProjection = DnsProjection::Candidate {
         preserve_case: true,
     };
+
+    #[test]
+    fn a_cname_without_target_evidence_allows_resolver_failover() {
+        use hickory_proto::rr::rdata::{CNAME, SOA};
+
+        let scope = Name::parse("alias.example.test").unwrap();
+        let query = message(&scope, 1, 7).unwrap();
+        let mut reply = query.clone();
+        reply
+            .set_message_type(MessageType::Response)
+            .add_answer(Record::from_rdata(
+                query.query().unwrap().name().clone(),
+                30,
+                RData::CNAME(CNAME(DnsName::from_ascii("end.example.test.").unwrap())),
+            ));
+        let unresolved = || records(reply.clone(), &query, 1, COMPATIBLE).unwrap();
+        assert!(!unresolved().definitive());
+        let negative = || DnsRecords {
+            rcode: 3,
+            ..Default::default()
+        };
+        let answer =
+            super::super::first_dns_answer([Ok(unresolved()), Ok(negative())].into_iter()).unwrap();
+        assert!(answer.alias);
+        assert!(!answer.names_nonexistent());
+        let working = DnsRecords {
+            records: ["192.0.2.1".into()].into(),
+            ..Default::default()
+        };
+        let answer = super::super::first_dns_answer(
+            [Ok(unresolved()), Ok(negative()), Ok(working)].into_iter(),
+        )
+        .unwrap();
+        assert!(answer.records.contains("192.0.2.1"));
+        let zone = DnsName::from_ascii("example.test.").unwrap();
+        let soa = RData::SOA(SOA::new(zone.clone(), zone.clone(), 1, 60, 60, 60, 60));
+        reply.add_name_server(Record::from_rdata(zone, 30, soa));
+        assert!(records(reply, &query, 1, COMPATIBLE).unwrap().definitive());
+    }
+
+    #[test]
+    fn nameserver_config_preserves_scoped_ipv6_addresses() {
+        let endpoints =
+            read_nameservers("nameserver fe80::1%3\nnameserver fe80::1%4\nnameserver fe80::1%3\n");
+        let addresses = endpoints
+            .iter()
+            .map(ToString::to_string)
+            .collect::<Vec<_>>();
+        assert_eq!(addresses, ["fe80::1%3", "fe80::1%4"]);
+        assert_eq!(
+            "fe80::1%3".parse::<Endpoint>().unwrap().to_string(),
+            "fe80::1%3"
+        );
+        assert!("fe80::1%0".parse::<Endpoint>().is_err());
+        for (enabled, name) in [
+            (cfg!(target_os = "linux"), "lo"),
+            (cfg!(target_os = "macos"), "lo0"),
+        ] {
+            if enabled {
+                let Endpoint::Dns(SocketAddr::V6(address)) =
+                    format!("fe80::1%{name}").parse().unwrap()
+                else {
+                    panic!("expected a scoped IPv6 resolver");
+                };
+                assert_ne!(address.scope_id(), 0);
+                assert_eq!(address.port(), DNS_PORT);
+            }
+        }
+    }
 
     #[test]
     fn candidate_ns_accepts_single_label_targets_and_preserves_wire_case() {
