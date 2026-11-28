@@ -189,6 +189,13 @@ pub fn inspect(batch: &Batch, input: impl Read) -> Result<Inspection> {
 }
 
 pub fn import_upstream(batch: &Batch, input: impl Read) -> Result<UpstreamReport> {
+    import_upstream_with_membership(batch, input).map(|(report, _)| report)
+}
+
+pub(crate) fn import_upstream_with_membership(
+    batch: &Batch,
+    input: impl Read,
+) -> Result<(UpstreamReport, BTreeSet<String>)> {
     let bytes = bounded(input, MAX_BYTES, "upstream report")?;
     let rows: Vec<UpstreamRow> =
         serde_json::from_slice(&bytes).map_err(|_| "invalid upstream report JSON or schema")?;
@@ -223,15 +230,18 @@ pub fn import_upstream(batch: &Batch, input: impl Read) -> Result<UpstreamReport
             }
             details.insert(key, value);
         }
-        if !details.is_empty()
-            && candidates.contains(domain.as_str())
-            && let Some(previous) = report.insert(domain.as_str().to_owned(), details)
+        if !candidates.contains(domain.as_str()) {
+            continue;
+        }
+        if let Some(previous) = report.insert(domain.as_str().to_owned(), details)
             && report[domain.as_str()] != previous
         {
             return Err("conflicting upstream report rows for one domain".into());
         }
     }
-    Ok(report)
+    let matched = report.keys().cloned().collect();
+    report.retain(|_, details| !details.is_empty());
+    Ok((report, matched))
 }
 
 fn candidate_names(batch: &Batch) -> BTreeSet<&str> {
@@ -256,6 +266,20 @@ pub(crate) mod tests {
                 name: "exmple.com".into(),
                 reasons: vec![Mode::Omission],
             }],
+        }
+    }
+
+    #[test]
+    fn conflicting_saved_rows_include_rows_without_observations() {
+        let empty = r#"{"domain":"EXMPLE.COM","fuzzer":"omission"}"#;
+        let positive = r#"{"domain":"exmple.com","dns_a":["192.0.2.1"]}"#;
+        for (a, b) in [(empty, positive), (positive, empty)] {
+            let input = format!("[{a},{b}]");
+            assert!(import_upstream(&sample_batch(), input.as_bytes()).is_err());
+        }
+        for row in [empty, positive] {
+            let input = format!("[{row},{row}]");
+            assert!(import_upstream(&sample_batch(), input.as_bytes()).is_ok());
         }
     }
 

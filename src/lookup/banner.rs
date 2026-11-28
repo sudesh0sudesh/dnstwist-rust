@@ -1,4 +1,4 @@
-use std::io::{Read, Result as IoResult};
+use std::io::{BufReader, ErrorKind, Read, Result as IoResult, Write};
 use std::net::{IpAddr, SocketAddr, TcpStream};
 use std::time::{Duration, Instant};
 use ureq::config::Config;
@@ -223,20 +223,14 @@ pub(super) fn smtp(address: Option<IpAddr>) -> Banner {
 }
 
 pub(super) fn accepts_recipient(address: IpAddr, original: &str, candidate: &str) -> bool {
-    let Ok(mut stream) = TcpStream::connect_timeout(&SocketAddr::new(address, 25), TIMEOUT) else {
+    let Ok(stream) = SmtpConnection::connect(address) else {
         return false;
     };
-    let _ = stream.set_read_timeout(Some(TIMEOUT));
-    let _ = stream.set_write_timeout(Some(TIMEOUT));
-    smtp_exchange(&mut stream, original, candidate)
+    smtp_exchange(stream, original, candidate)
 }
 
-fn smtp_exchange(stream: &mut TcpStream, original: &str, candidate: &str) -> bool {
-    use std::io::{BufReader, Write};
-    let Ok(read_stream) = stream.try_clone() else {
-        return false;
-    };
-    let mut reader = BufReader::new(read_stream);
+fn smtp_exchange(stream: impl Read + Write, original: &str, candidate: &str) -> bool {
+    let mut reader = BufReader::new(stream);
     if smtp_reply(&mut reader) != Some(220) {
         return false;
     }
@@ -245,7 +239,7 @@ fn smtp_exchange(stream: &mut TcpStream, original: &str, candidate: &str) -> boo
         format!("MAIL FROM:<randombob1986@{original}>\r\n"),
         format!("RCPT TO:<randomalice1986@{candidate}>\r\n"),
     ] {
-        if stream.write_all(command.as_bytes()).is_err()
+        if reader.get_mut().write_all(command.as_bytes()).is_err()
             || !smtp_reply(&mut reader).is_some_and(|code| (200..300).contains(&code))
         {
             return false;
@@ -272,14 +266,48 @@ fn smtp_reply(reader: &mut impl std::io::BufRead) -> Option<u16> {
     None
 }
 
+struct SmtpConnection {
+    stream: TcpStream,
+    deadline: Instant,
+}
+
+impl SmtpConnection {
+    fn connect(address: IpAddr) -> IoResult<Self> {
+        let deadline = Instant::now() + TIMEOUT;
+        let stream = TcpStream::connect_timeout(&SocketAddr::new(address, 25), TIMEOUT)?;
+        Ok(Self { stream, deadline })
+    }
+
+    fn remaining(&self) -> IoResult<Duration> {
+        let remaining = self.deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            return Err(ErrorKind::TimedOut.into());
+        }
+        Ok(remaining)
+    }
+}
+
+impl Read for SmtpConnection {
+    fn read(&mut self, buffer: &mut [u8]) -> IoResult<usize> {
+        self.stream.set_read_timeout(Some(self.remaining()?))?;
+        self.stream.read(buffer)
+    }
+}
+
+impl Write for SmtpConnection {
+    fn write(&mut self, buffer: &[u8]) -> IoResult<usize> {
+        self.stream.set_write_timeout(Some(self.remaining()?))?;
+        self.stream.write(buffer)
+    }
+
+    fn flush(&mut self) -> IoResult<()> {
+        self.stream.flush()
+    }
+}
+
 fn smtp_greeting(address: IpAddr) -> IoResult<Banner> {
-    let mut stream = TcpStream::connect_timeout(&SocketAddr::new(address, 25), TIMEOUT)?;
-    let deadline = Instant::now() + TIMEOUT;
-    let greeting = read_greeting(|buffer| {
-        let remaining = deadline.saturating_duration_since(Instant::now());
-        stream.set_read_timeout(Some(remaining))?;
-        stream.read(buffer)
-    })?;
+    let mut stream = SmtpConnection::connect(address)?;
+    let greeting = read_greeting(|buffer| stream.read(buffer))?;
     Ok(match greeting {
         Banner::Response { code, text, .. } => Banner::Response {
             code,

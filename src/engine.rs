@@ -249,14 +249,45 @@ pub(crate) fn read_suffixes(reader: impl Read) -> Result<BTreeSet<String>> {
         if index >= MAX_SUFFIX_ENTRIES {
             return Err("suffix dictionary exceeds the entry limit".into());
         }
-        suffixes.insert(public_suffix(entry).ok_or("invalid public suffix dictionary entry")?);
+        if let Some(suffix) = public_suffix(entry)? {
+            suffixes.insert(suffix);
+        }
     }
     Ok(suffixes)
+}
+
+pub(crate) fn read_python_suffixes(reader: impl Read) -> Result<BTreeSet<String>> {
+    let bytes = bounded(reader, MAX_SUFFIX_BYTES, "suffix dictionary")?;
+    let text = std::str::from_utf8(&bytes).map_err(|_| "suffix dictionary must be UTF-8")?;
+    let suffixes: BTreeSet<_> = text
+        .lines()
+        .filter(|entry| {
+            entry.split('.').count() <= 2
+                && entry.split('.').all(|label| {
+                    (2..=63).contains(&label.len())
+                        && label
+                            .bytes()
+                            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
+                })
+        })
+        .map(str::to_ascii_lowercase)
+        .collect();
+    if suffixes.len() > MAX_SUFFIX_ENTRIES {
+        return Err("suffix dictionary exceeds the entry limit".into());
+    }
+    Ok(suffixes)
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum SuffixPolicy {
+    Python,
+    PublicSuffixList,
 }
 
 pub(crate) struct GenerationLimits {
     pub(crate) attempts: usize,
     pub(crate) allow_source: bool,
+    pub(crate) suffix_policy: SuffixPolicy,
 }
 
 pub(crate) fn generate_for_scope(
@@ -291,7 +322,10 @@ fn collect(
             .and_then(|prefix| prefix.strip_suffix('.'))
             .ok_or("target is outside its registrable scope")?
     };
-    let suffix = scope.suffix().ok_or("scope suffix is unavailable")?;
+    let suffix = match limits.suffix_policy {
+        SuffixPolicy::Python => scope.python_suffix(),
+        SuffixPolicy::PublicSuffixList => scope.suffix().ok_or("scope suffix is unavailable")?,
+    };
     let label = scope
         .as_str()
         .strip_suffix(suffix)
@@ -304,6 +338,7 @@ fn collect(
         suffix,
         alternates,
         allow_source: limits.allow_source,
+        suffix_policy: limits.suffix_policy,
         v1_work: (profile == Profile::V1).then_some(Work(MAX_ATTEMPTS)),
         names: BTreeMap::new(),
     };
@@ -355,6 +390,7 @@ struct Collector<'a> {
     suffix: &'a str,
     alternates: &'a BTreeSet<String>,
     allow_source: bool,
+    suffix_policy: SuffixPolicy,
     v1_work: Option<Work>,
     names: BTreeMap<Name, BTreeSet<Mode>>,
 }
@@ -366,11 +402,13 @@ impl Collector<'_> {
         }
         if let Ok(candidate) = Name::parse(&format!("{variant}.{suffix}"))
             && (self.allow_source || &candidate != self.target)
-            && let Some(effective) = eligible_suffix(&candidate)
-            // A `various` literal can retain extra labels from the source suffix.
-            && (mode == Mode::Various || effective == suffix)
-            && (effective == self.suffix
-                || (mode.alternate_suffix() && self.alternates.contains(effective)))
+            && (matches!(self.suffix_policy, SuffixPolicy::Python)
+                || eligible_suffix(&candidate).is_some_and(|effective| {
+                    // A `various` literal can retain extra labels from the source suffix.
+                    (mode == Mode::Various || effective == suffix)
+                        && (effective == self.suffix
+                            || (mode.alternate_suffix() && self.alternates.contains(effective)))
+                }))
         {
             self.names.entry(candidate).or_default().insert(mode);
         }
@@ -549,6 +587,7 @@ mod tests {
     const STANDARD_LIMITS: GenerationLimits = GenerationLimits {
         attempts: EXPANDED_WORK_LIMIT,
         allow_source: false,
+        suffix_policy: SuffixPolicy::PublicSuffixList,
     };
 
     const MODES: [Mode; 9] = [
@@ -704,24 +743,24 @@ import sys
 import dnstwist
 
 checksum = hashlib.sha256(pathlib.Path(dnstwist.__file__).read_bytes()).hexdigest()
-assert checksum == "18829fce703a79339ab858bb5c7d8042233c78466f724b4ab6eb6776784ee6ad"
-assert dnstwist.idna.__version__ == "3.7"
+if checksum != "18829fce703a79339ab858bb5c7d8042233c78466f724b4ab6eb6776784ee6ad":
+    raise SystemExit("upstream source checksum does not match the pin")
+if dnstwist.idna.__version__ != "3.7":
+    raise SystemExit("reference requires idna==3.7")
 def forbidden(*args, **kwargs):
     raise AssertionError("network access attempted by offline oracle")
 socket.socket = socket.getaddrinfo = socket.create_connection = forbidden
-fuzzer = dnstwist.Fuzzer(sys.argv[1], tld_dictionary=["com"] if not sys.argv[1].endswith(".com") else [])
+fuzzer = dnstwist.Fuzzer(sys.argv[1], tld_dictionary=sys.argv[2:])
 fuzzer.generate()
 print(dnstwist.Format(fuzzer.permutations()).json())
 "#;
         for domain in domains.split_whitespace() {
-            let scope = Name::registrable(domain).unwrap();
-            let alternates = if scope.suffix() == Some("com") {
-                BTreeSet::new()
-            } else {
-                BTreeSet::from(["com".into()])
-            };
+            let target = Name::from_target(domain).unwrap();
+            let scope = target.python_scope().unwrap();
+            let alternates = BTreeSet::<String>::new();
             let output = std::process::Command::new(&interpreter)
-                .args(["-c", oracle, domain])
+                .args(["-c", oracle, target.as_str()])
+                .args(&alternates)
                 .output()
                 .unwrap();
             assert!(
@@ -732,15 +771,18 @@ print(dnstwist.Format(fuzzer.permutations()).json())
             let expected: Vec<serde_json::Value> = serde_json::from_slice(&output.stdout).unwrap();
             let mut batch = collect(
                 &scope,
-                &scope,
+                &target,
                 &[],
                 Profile::V2,
                 Profile::V2.modes(),
                 &alternates,
-                STANDARD_LIMITS,
+                GenerationLimits {
+                    suffix_policy: SuffixPolicy::Python,
+                    ..STANDARD_LIMITS
+                },
             )
             .unwrap();
-            batch.include_original(&scope);
+            batch.include_original(&target);
             let report =
                 crate::serialize_python_report(&batch, None, crate::Format::Json, false).unwrap();
             let actual: Vec<serde_json::Value> = serde_json::from_slice(&report).unwrap();
@@ -833,6 +875,7 @@ print(dnstwist.Format(fuzzer.permutations()).json())
             suffix: "com",
             alternates: &BTreeSet::new(),
             allow_source: false,
+            suffix_policy: SuffixPolicy::PublicSuffixList,
             v1_work: Some(Work(3)),
             names: BTreeMap::new(),
         };
@@ -908,7 +951,16 @@ print(dnstwist.Format(fuzzer.permutations()).json())
         let abused = include_str!("../dictionaries/abused_tlds.dict");
         assert_eq!(read_suffixes(common.as_bytes()).unwrap().len(), 98);
         assert_eq!(read_suffixes(abused.as_bytes()).unwrap().len(), 22);
-        assert!(read_suffixes(format!("{common}\nza\n").as_bytes()).is_err());
+        assert!(
+            !read_suffixes(common.as_bytes()).unwrap().contains("za"),
+            "the live list uses only exact ICANN suffixes"
+        );
+        assert_eq!(read_python_suffixes(common.as_bytes()).unwrap().len(), 99);
+        assert!(
+            read_python_suffixes(common.as_bytes())
+                .unwrap()
+                .contains("za")
+        );
         assert_eq!(
             read_suffixes(b"// header\r\n COM \r\ncom\r\nco.uk\r\n".as_slice()).unwrap(),
             ["co.uk".to_owned(), "com".to_owned()].into()
@@ -945,6 +997,7 @@ print(dnstwist.Format(fuzzer.permutations()).json())
             suffix: "github.io",
             alternates: &alternates,
             allow_source: false,
+            suffix_policy: SuffixPolicy::PublicSuffixList,
             v1_work: None,
             names: BTreeMap::new(),
         };
@@ -1027,6 +1080,7 @@ print(dnstwist.Format(fuzzer.permutations()).json())
                 suffix,
                 alternates: &alternates,
                 allow_source: false,
+                suffix_policy: SuffixPolicy::PublicSuffixList,
                 v1_work: None,
                 names: BTreeMap::new(),
             };
@@ -1053,6 +1107,7 @@ print(dnstwist.Format(fuzzer.permutations()).json())
             suffix: "com",
             alternates: &alternates,
             allow_source: false,
+            suffix_policy: SuffixPolicy::PublicSuffixList,
             v1_work: None,
             names: BTreeMap::new(),
         };

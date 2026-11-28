@@ -21,12 +21,11 @@ target/release/dnstwist-rust inspect "$DOMAIN" --evidence observations.json
 target/release/dnstwist-rust scan "$DOMAIN" --modes omission,repetition --format json
 ```
 
-`generate`, `inspect`, and `scan` accept a DNS hostname or HTTP(S) URL. They
-use the URL's hostname and its registrable domain. Candidate rules retain
-the hostname's subdomain, and the v2
-`various` mode also generates the upstream forms that merge it into the
-edited label. JSON includes a `target` field when the hostname differs
-from the registrable `scope`. Generation, inspection, and snapshot comparison
+`generate`, `inspect`, and `scan` accept a DNS hostname or HTTP(S) URL.
+Candidate rules retain the hostname's subdomain. The v2 `various` mode
+also generates the upstream forms that merge it into the edited label.
+JSON reports the edited label and suffix as `scope` and includes `target`
+when the full hostname differs. Generation, inspection, and snapshot comparison
 run offline. `scan`, `scope lookup`, and `scope snapshot` make live requests.
 The former `--state-dir` option is accepted for CLI compatibility but has no
 effect. DNS TXT verification is no longer required.
@@ -58,13 +57,14 @@ target/release/dnstwist-rust generate "$DOMAIN" \
   --tld-dictionary dictionaries/common_tlds.dict --format json
 ```
 
-Candidates must have a registrable ancestor and an effective suffix under
-the pinned Public Suffix List (PSL). The target's public or private suffix
-is allowed by default. Only `tld-swap` and `various` can emit results under
-an alternate suffix, and only from the selected suffix dictionary. Unknown,
-private, and malformed entries reject the entire file. The bundled common
-suffix list omits upstream's `za`, which has no exact ICANN match in the
-pinned PSL. The bundled abused suffix list is unchanged.
+Offline generation, DNS-only scans, and Python-compatible lists use the
+pinned Python reference's default suffix split and suffix dictionary syntax.
+They include valid DNS names emitted by the rules, including the built-in
+suffix changes in `various`. Scans with live enrichment use the
+Public Suffix List (PSL) to locate the label to edit. Their suffix dictionary
+selects exact ICANN entries, and candidates need a registrable ancestor under
+the allowed effective suffix. Unknown single-label entries such as `za`
+in the common list do not add a suffix to these scans.
 
 The tool canonicalizes names and deduplicates candidates while keeping
 every matching reason. An explicitly included original appears first.
@@ -80,6 +80,9 @@ Add `--python-compatible` to `generate` or `inspect` for Python-style
 reports. It defaults to v2 and terminal output. The default mode selection
 includes the original row. Explicitly selected modes can report a candidate
 equal to the original under the mode that produces it.
+With explicit modes, `--dictionary` requires `dictionary` and
+`--tld-dictionary` requires `tld-swap`. Generation with no candidates returns
+usage status 2 in compatibility mode.
 
 ```sh
 target/release/dnstwist-rust generate "$DOMAIN" --python-compatible --format json
@@ -90,7 +93,9 @@ target/release/dnstwist-rust inspect "$DOMAIN" --python-compatible \
 Compatible JSON and CSV export one `fuzzer` and `domain` per row plus
 the saved scanner fields. If you select `--modes`, the first matching ordinary
 mode in your list supplies the fuzzer label. `tld-swap` and `various` follow
-ordinary modes in that order. Without `--modes`, Python's default mode
+ordinary modes in that order. The Python CLI can choose different labels
+for overlapping candidates across runs because it uses an unordered set of
+explicitly selected modes. Without `--modes`, Python's default mode
 precedence applies. Rows are ordered by fuzzer and hostname. A fully
 enriched group with the same fuzzer uses the first DNS A address plus
 hostname as the secondary key. Compatible output shows the first DNS record
@@ -98,10 +103,11 @@ of each type by default. `--all` includes every supplied record.
 `--registered` and `--unregistered` use timestamped local evidence when
 provided, or the RDAP result in a native `--records` file. When importing
 a saved Python report in compatibility mode, they can also use Python's
-scanner-field filter. Native JSON and CSV export the timestamped
+scanner-field filter for names in that report. Missing names match neither
+filter. Native JSON and CSV export the timestamped
 observations.
 Compatible dictionary input preserves literal ASCII Punycode labels. The
-suffix allowlist and work limits apply in both modes.
+work limits apply in both modes.
 
 Compatibility is tested on reserved Python reference fixtures, including
 nested hostnames and IDNs.
@@ -179,11 +185,32 @@ target/release/dnstwist-rust inspect "$DOMAIN" \
 
 ## Candidate-wide scan
 
-`scan` is an opt-in live check of generated candidates. It uses the 16-mode profile by default,
-and returns native JSON unless you select another format. It queries A, AAAA,
-NS, and MX records for each candidate. Use `--nameservers` for up to four
-DNS or DoH resolvers and `--threads` for 1–32 workers (default 8). A scan is
-limited to 4,096 candidates; use `--modes` to narrow a larger set.
+`scan` is an opt-in live check of generated candidates. It defaults to the
+16-mode profile and native JSON, with observations under each candidate's
+`scan` field. In native mode, use `--include-original` to include the target.
+It queries A, AAAA, NS, and MX records. DNS-only scans use the same
+candidate set as offline generation and use the system resolvers from
+`/etc/resolv.conf` by default. If the file has no usable resolvers or
+cannot be read, specify them with `--nameservers`. This option accepts up
+to four DNS or DoH resolvers. Use `--threads` for 1–32 workers (default 8). Scans with
+live enrichment have a 4,096-candidate limit.
+Native scans query A first. Python-compatible scans query NS first and
+query MX only when NS returns records. Both follow aliases in DNS replies
+and stop early only when the first query returns NXDOMAIN for the candidate
+itself. Resolver failover retries individual record types and preserves
+usable answers. A DNS referral does not count as a completed lookup.
+The CLI exits with an error if it receives no DNS responses and writes a
+warning to stderr if some lookups remain incomplete.
+With custom resolvers, DNS-only scans send candidate queries only to those
+resolvers. HTTP banner and page checks still use Google Public DNS for
+public connection addresses.
+
+To print only variants with at least one DNS record, including NS-only names:
+
+```sh
+target/release/dnstwist-rust scan "$DOMAIN" --registered --format list \
+  --dictionary dictionaries/english.dict --tld dictionaries/common_tlds.dict
+```
 
 ```sh
 target/release/dnstwist-rust scan "$DOMAIN" \
@@ -194,22 +221,29 @@ target/release/dnstwist-rust scan "$DOMAIN" \
 ```
 
 `--banners` reads an HTTP `Server` header from the candidate's public address
-and an SMTP greeting from its first MX host. `--mxcheck` makes an SMTP
+and an SMTP greeting from the MX host with the lowest preference number.
+`--mxcheck` makes an SMTP
 `EHLO`/`MAIL FROM`/`RCPT TO` exchange with that MX host; it sends no message.
 An `mx_spy` value means the exchange accepted the test recipient, which does
 not establish that a mailbox exists or that the domain is being abused.
 `--registration` (alias `--whois`) reads registrar and creation data from
 registry RDAP when available. `--geoip-db FILE` adds a country for the first
-IPv4 address. `--registered` keeps candidates with positive DNS records;
-`--unregistered` keeps only NXDOMAIN responses. Timeouts and other uncertain
-DNS outcomes match neither filter.
+IPv4 address. In native output, `--registered` keeps candidates with
+positive DNS records and `--unregistered` requires a definite NXDOMAIN
+for the candidate itself. In Python-compatible JSON, CSV, and terminal
+output, `--registered` keeps rows with scanner fields, including DNS
+failure markers, and `--unregistered` keeps rows without scanner fields.
+Python-compatible `--format list` prints the generated names without
+running a scan or applying the registration filters. Use the native list
+format to print only DNS-active variations.
 
 `--lsh ssdeep|tlsh` compares fetched candidate HTML to the original page.
 `--lsh-url URL` overrides the reference page. `--phash` renders saved HTML
 in the offline Docker renderer and compares screenshots; `--phash-url URL`
 overrides its reference. `--screenshots DIR` writes candidate PNGs to an
-existing directory when `--phash` is enabled. Candidate pages use the
-original URL path and query; `--useragent` sets their User-Agent. Web
+existing directory when `--phash` is enabled. Candidate pages use `/`
+without a query. The reference URL keeps its path and query.
+`--useragent` sets the User-Agent. Web
 requests pin to public DNS addresses, use only HTTP(S) standard ports,
 and do not follow redirects. The offline renderer does not load remote
 assets or execute page scripts, so visual scores can differ from a live
@@ -323,8 +357,8 @@ The table compares the port with the [pinned Python implementation](https://gith
 | --- | --- |
 | All 16 candidate modes | V2 implements every mode. V1 remains the nine-mode default. |
 | Host and URL inputs, subdomains, original row | Both profiles accept hosts and HTTP(S) URLs. V2 adds the upstream subdomain combinations. |
-| Dictionary and suffix inputs | Bounded wordlists and PSL-validated suffixes. Compatibility mode uses the Python CLI's literal Punycode wordlist behavior. |
-| Candidate validity, deduplication and order | Rust canonicalizes names, applies PSL and work limits, and preserves all matching reasons in profile order. Python's IDNA encoder and suffix parsing can yield different candidates. |
+| Dictionary and suffix inputs | Bounded wordlists and Python-style offline suffix input. Compatibility mode uses the Python CLI's literal Punycode wordlist behavior. |
+| Candidate validity, deduplication and order | Rust canonicalizes names, applies work limits, and preserves all matching reasons in profile order. The tools can use different IDNA encoders and input suffix parsing. |
 | List, terminal, JSON, CSV and file output | All four formats and exclusive file export are available. Python-compatible reports are opt-in. |
 | Registration filters | Rust uses timestamped local observations, or Python's scanner-field filter in compatibility mode with a saved report. |
 | DNS A, AAAA, NS, MX and record selection | `scan` queries candidates; `scope lookup` targets one domain. `--all` works in compatible reports. |
@@ -350,7 +384,7 @@ signatures. To regenerate the 16-mode reference signatures, run
 `idna` 3.7. Python is only needed for the reference and benchmark tools.
 
 The installed-reference test compares candidate names and the entire ordered
-Python-style report without network access. It uses the six domains in
+Python-style report without network access. It uses the inputs in
 [`reference-domains.txt`](tests/fixtures/reference-domains.txt), including
 `github.com` and `microsoft.com`. Set `DNSTWIST_REFERENCE_DOMAINS` to a
 space-separated list to run a different set. Use a Python environment with

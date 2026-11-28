@@ -32,6 +32,8 @@ struct JsonCandidate<'a> {
     upstream: Option<&'a Map<String, Value>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     records: Option<&'a Map<String, Value>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    scan: Option<&'a Map<String, Value>>,
 }
 
 pub fn serialize(
@@ -85,6 +87,9 @@ pub(crate) fn serialize_details(
                             .and_then(|(_, report)| report.get(&candidate.name)),
                         records: metadata
                             .filter(|(label, _)| *label == "records")
+                            .and_then(|(_, report)| report.get(&candidate.name)),
+                        scan: metadata
+                            .filter(|(label, _)| *label == "scan")
                             .and_then(|(_, report)| report.get(&candidate.name)),
                     })
                     .collect(),

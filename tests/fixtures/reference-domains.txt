@@ -4,3 +4,5 @@ pentestpeople.com
 worknest.com
 github.com
 microsoft.com
+x.y.example.com
+xn--caf-dma.example.com

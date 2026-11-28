@@ -7,9 +7,8 @@ Apache License 2.0. See `LICENSE`.
 
 `dictionaries/english.dict`, `dictionaries/french.dict`, and
 `dictionaries/polish.dict` are unmodified from that revision.
-`dictionaries/abused_tlds.dict` is also unmodified.
-`dictionaries/common_tlds.dict` omits one entry, `za`, which the pinned
-Public Suffix List does not recognize as an exact ICANN suffix.
+`dictionaries/abused_tlds.dict` and `dictionaries/common_tlds.dict` are
+also unmodified.
 `src/engine/tables.rs` transcribes the upstream homoglyph, Cyrillic, and
 keyboard substitution tables.
 

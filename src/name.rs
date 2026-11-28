@@ -86,6 +86,44 @@ impl Name {
             })
     }
 
+    pub(crate) fn python_scope(&self) -> Result<Self> {
+        if self.0.rsplit('.').next().is_some_and(|tld| tld.len() < 2) {
+            return Err("invalid DNS name".into());
+        }
+        let end_of_label = self.0.len() - self.python_suffix().len() - 1;
+        let start = self.0[..end_of_label].rfind('.').map_or(0, |dot| dot + 1);
+        Ok(Self(self.0[start..].to_owned()))
+    }
+
+    pub(crate) fn python_suffix(&self) -> &str {
+        let (prefix, tld) = self
+            .0
+            .rsplit_once('.')
+            .expect("DNS name has multiple labels");
+        // The pinned Python reference uses this split without the optional tld package.
+        if let Some((_, label)) = prefix.rsplit_once('.')
+            && matches!(
+                label,
+                "org"
+                    | "com"
+                    | "net"
+                    | "gov"
+                    | "edu"
+                    | "co"
+                    | "mil"
+                    | "nom"
+                    | "ac"
+                    | "info"
+                    | "biz"
+                    | "ne"
+            )
+        {
+            &self.0[prefix.len() - label.len()..]
+        } else {
+            tld
+        }
+    }
+
     pub(crate) fn as_str(&self) -> &str {
         &self.0
     }
@@ -96,17 +134,24 @@ impl Name {
     }
 }
 
-pub(crate) fn public_suffix(input: &str) -> Option<String> {
+pub(crate) fn public_suffix(input: &str) -> Result<Option<String>> {
+    let invalid = "invalid public suffix dictionary entry";
     if input.is_empty() || input.len() > 1024 {
-        return None;
+        return Err(invalid.into());
     }
-    let canonical = idna::domain_to_ascii_strict(input).ok()?;
-    if canonical.split('.').any(str::is_empty) {
-        return None;
+    let canonical = idna::domain_to_ascii_strict(input).map_err(|_| invalid)?;
+    if canonical
+        .split('.')
+        .any(|label| label.is_empty() || label.starts_with('-') || label.ends_with('-'))
+    {
+        return Err(invalid.into());
     }
-    let suffix = psl::suffix(canonical.as_bytes())?;
-    (suffix.typ() == Some(psl::Type::Icann) && suffix.as_bytes() == canonical.as_bytes())
-        .then_some(canonical)
+    let suffix = psl::suffix(canonical.as_bytes()).ok_or(invalid)?;
+    match suffix.typ() {
+        Some(psl::Type::Icann) if suffix.as_bytes() == canonical.as_bytes() => Ok(Some(canonical)),
+        None if !canonical.contains('.') && canonical.len() >= 2 => Ok(None),
+        _ => Err(invalid.into()),
+    }
 }
 
 #[cfg(test)]

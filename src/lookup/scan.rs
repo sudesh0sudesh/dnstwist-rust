@@ -51,12 +51,27 @@ pub(crate) struct ScanOptions {
     /// Query registry RDAP for candidate registrar and creation date.
     #[arg(long, visible_alias = "whois")]
     registration: bool,
-    /// Show only candidates with a positive DNS response.
+    /// Keep positive DNS results. Python-compatible reports keep rows with
+    /// scanner fields; Python-compatible list output ignores this filter.
     #[arg(short, long, conflicts_with = "unregistered")]
     pub(crate) registered: bool,
-    /// Show only candidates with NXDOMAIN DNS responses.
+    /// Keep definite NXDOMAIN results. Python-compatible reports keep rows
+    /// without scanner fields; Python-compatible list output ignores this filter.
     #[arg(short, long)]
     pub(crate) unregistered: bool,
+}
+
+impl ScanOptions {
+    pub(crate) fn is_dns_only(&self) -> bool {
+        !(self.banners || self.mxcheck || self.lsh.is_some() || self.phash || self.registration)
+    }
+
+    pub(crate) fn validate_threads(&self) -> Result<()> {
+        if !(1..=32).contains(&self.threads) {
+            return Err("--threads must be between 1 and 32".into());
+        }
+        Ok(())
+    }
 }
 
 #[derive(Clone, Copy, clap::ValueEnum)]
@@ -75,10 +90,20 @@ impl From<Lsh> for SimilarityAlgorithm {
 }
 
 struct PageContext {
-    template: Url,
+    template: Option<Url>,
     lsh_reference: Option<Vec<u8>>,
     phash_reference: Option<Vec<u8>>,
     rdap_bootstrap: Option<Vec<u8>>,
+}
+
+impl PageContext {
+    fn candidate_url(&self, name: &Name) -> Result<Url> {
+        let mut url = self.template.clone().ok_or("missing page URL")?;
+        url.set_host(Some(name.as_str()))?;
+        url.set_path("/");
+        url.set_query(None);
+        Ok(url)
+    }
 }
 
 pub(crate) fn run(
@@ -86,16 +111,16 @@ pub(crate) fn run(
     batch: &Batch,
     input: &str,
     options: &ScanOptions,
+    python_compatible: bool,
 ) -> Result<ScanResult> {
-    if batch.candidates.len() > MAX_CANDIDATES {
+    let dns_only = options.is_dns_only();
+    if !dns_only && batch.candidates.len() > MAX_CANDIDATES {
         return Err(format!(
             "scan exceeds the {MAX_CANDIDATES} candidate limit; select fewer modes"
         )
         .into());
     }
-    if !(1..=32).contains(&options.threads) {
-        return Err("--threads must be between 1 and 32".into());
-    }
+    options.validate_threads()?;
     if options.nameservers.len() > 4 {
         return Err("at most four nameservers may be supplied".into());
     }
@@ -118,9 +143,23 @@ pub(crate) fn run(
             }
         }
     }
-    let template = page_url(input)?;
+    if dns_only && batch.candidates.is_empty() {
+        return Ok(ScanResult::default());
+    }
+    let system_nameservers = (dns_only && options.nameservers.is_empty())
+        .then(dns::system_nameservers)
+        .transpose()?;
+    let nameservers = system_nameservers
+        .as_deref()
+        .unwrap_or(&options.nameservers);
+    let template = (options.lsh.is_some() || options.phash)
+        .then(|| page_url(input))
+        .transpose()?;
     let reference = |override_url: Option<&String>| -> Result<Vec<u8>> {
-        let url = override_url.map_or_else(|| Ok(template.clone()), |url| page_url(url))?;
+        let url = match override_url {
+            Some(url) => page_url(url)?,
+            None => template.clone().ok_or("missing reference page URL")?,
+        };
         let host = Name::parse(url.host_str().ok_or("page URL has no DNS hostname")?)?;
         let address =
             public_page_address(&agent(), &host)?.ok_or("reference page has no public address")?;
@@ -185,8 +224,19 @@ pub(crate) fn run(
                     let Some(domain) = pending.lock().unwrap().pop_front() else {
                         break;
                     };
-                    let scanned = Name::parse(&domain)
-                        .and_then(|name| scan_one(&agent, &name, original, options, page));
+                    let scanned = Name::parse(&domain).and_then(|name| {
+                        scan_one(
+                            &agent,
+                            &name,
+                            original,
+                            options,
+                            page,
+                            python_compatible,
+                            |route| {
+                                candidate_dns(&agent, &name, nameservers, route, python_compatible)
+                            },
+                        )
+                    });
                     match scanned {
                         Ok(fields) => {
                             results.lock().unwrap().insert(domain, fields);
@@ -203,8 +253,22 @@ pub(crate) fn run(
     if let Some(error) = failure.into_inner().unwrap() {
         return Err(error.into());
     }
+    collect_scan_results(results.into_inner().unwrap())
+}
+
+fn collect_scan_results(rows: BTreeMap<String, Scanned>) -> Result<ScanResult> {
+    if !rows.is_empty() && rows.values().all(|row| !row.dns_responded) {
+        return Err("no DNS responses received from the configured resolvers; check --nameservers and connectivity".into());
+    }
+    let incomplete = rows.values().filter(|row| !row.dns_complete).count();
+    if incomplete > 0 {
+        eprintln!(
+            "warning: DNS lookup coverage incomplete for {incomplete} of {} candidates",
+            rows.len()
+        );
+    }
     let mut output = ScanResult::default();
-    for (domain, row) in results.into_inner().unwrap() {
+    for (domain, row) in rows {
         match row.status {
             DnsStatus::Registered => {
                 output.registered.insert(domain.clone());
@@ -237,6 +301,8 @@ enum DnsStatus {
 struct Scanned {
     fields: Map<String, Value>,
     status: DnsStatus,
+    dns_responded: bool,
+    dns_complete: bool,
 }
 
 fn scan_one(
@@ -245,27 +311,36 @@ fn scan_one(
     original: &Name,
     options: &ScanOptions,
     page: &PageContext,
+    python_compatible: bool,
+    resolve: impl FnOnce(bool) -> Result<super::ResolvedDns>,
 ) -> Result<Scanned> {
-    let resolved = match candidate_dns(agent, name, &options.nameservers) {
+    let route = options.banners || options.lsh.is_some() || options.phash;
+    let resolved = match resolve(route) {
         Ok(value) => value,
         Err(_) => {
             return Ok(Scanned {
                 fields: Map::new(),
                 status: DnsStatus::Unknown,
+                dns_responded: false,
+                dns_complete: false,
             });
         }
     };
     let mut fields = Map::new();
-    let status = dns_status(&resolved.records);
+    let dns_responded = !resolved.records.is_empty();
+    let dns_complete = complete_dns_answers(&resolved.records, python_compatible);
+    let status = dns_status(&resolved.records, dns_complete);
     for (kind, key) in [
         ("A", "dns_a"),
         ("AAAA", "dns_aaaa"),
         ("NS", "dns_ns"),
         ("MX", "dns_mx"),
     ] {
-        let DnsRecords { rcode, records } = &resolved.records[kind];
+        let Some(DnsRecords { rcode, records, .. }) = resolved.records.get(kind) else {
+            continue;
+        };
         if !records.is_empty() {
-            if kind == "MX" {
+            if kind == "MX" && python_compatible {
                 fields.insert(
                     key.into(),
                     serde_json::to_value(python_mx_records(records))?,
@@ -273,10 +348,11 @@ fn scan_one(
             } else {
                 fields.insert(key.into(), serde_json::to_value(records)?);
             }
-        } else if *rcode == 2 {
+        } else if *rcode == 2 || (python_compatible && matches!(*rcode, 1 | 4 | 5)) {
             fields.insert(key.into(), serde_json::json!(["!ServFail"]));
         }
     }
+    let mx = resolved.records.get("MX");
     if options.banners {
         if let Some(address) = resolved.address
             && let Some(text) = banner::http_plain(
@@ -289,15 +365,17 @@ fn scan_one(
         {
             fields.insert("banner_http".into(), text.into());
         }
-        if let Some(address) = first_mx_address(agent, &resolved.records["MX"])?
+        if let Some(mx) = mx
+            && let Some(address) = first_mx_address(agent, mx)?
             && let Some(text) = banner::smtp(Some(address)).text(Some(220))
         {
             fields.insert("banner_smtp".into(), text.into());
         }
     }
     if options.mxcheck
-        && check_mx(&resolved.records["MX"]) == super::MxCheck::Advertised
-        && let Some(address) = first_mx_address(agent, &resolved.records["MX"])?
+        && let Some(mx) = mx
+        && check_mx(mx) == super::MxCheck::Advertised
+        && let Some(address) = first_mx_address(agent, mx)?
         && name != original
         && banner::accepts_recipient(address, original.as_str(), name.as_str())
     {
@@ -335,8 +413,7 @@ fn scan_one(
     if (options.lsh.is_some() || options.phash)
         && let Some(address) = resolved.address
     {
-        let mut url = page.template.clone();
-        url.set_host(Some(name.as_str()))?;
+        let url = page.candidate_url(name)?;
         if let Some(html) = banner::fetch_page(
             agent.config().clone(),
             &url,
@@ -372,7 +449,12 @@ fn scan_one(
             }
         }
     }
-    Ok(Scanned { fields, status })
+    Ok(Scanned {
+        fields,
+        status,
+        dns_responded,
+        dns_complete,
+    })
 }
 
 fn python_mx_records(records: &BTreeSet<String>) -> Vec<String> {
@@ -391,8 +473,22 @@ fn python_mx_records(records: &BTreeSet<String>) -> Vec<String> {
     exchanges
 }
 
-fn dns_status(records: &BTreeMap<String, DnsRecords>) -> DnsStatus {
-    if !records.is_empty() && records.values().all(|row| row.rcode == 3) {
+fn complete_dns_answers(records: &BTreeMap<String, DnsRecords>, python_compatible: bool) -> bool {
+    let first = if python_compatible { "NS" } else { "A" };
+    if records.len() == 1
+        && records
+            .get(first)
+            .is_some_and(DnsRecords::names_nonexistent)
+    {
+        return true;
+    }
+    let mx_expected =
+        !python_compatible || records.get("NS").is_some_and(|row| !row.records.is_empty());
+    records.len() == if mx_expected { 4 } else { 3 } && records.values().all(DnsRecords::definitive)
+}
+
+fn dns_status(records: &BTreeMap<String, DnsRecords>, complete: bool) -> DnsStatus {
+    if complete && records.values().all(DnsRecords::names_nonexistent) {
         DnsStatus::NotFound
     } else if records.values().any(|row| !row.records.is_empty()) {
         DnsStatus::Registered
@@ -432,10 +528,7 @@ fn public_page_address(agent: &ureq::Agent, name: &Name) -> Result<Option<std::n
 }
 
 fn first_mx_address(agent: &ureq::Agent, mx: &DnsRecords) -> Result<Option<std::net::IpAddr>> {
-    let Some(record) = mx.records.iter().next() else {
-        return Ok(None);
-    };
-    let Some((_, host)) = record.split_once(' ') else {
+    let Some(host) = preferred_mx_exchange(&mx.records) else {
         return Ok(None);
     };
     let host = host.trim_end_matches('.');
@@ -453,9 +546,151 @@ fn first_mx_address(agent: &ureq::Agent, mx: &DnsRecords) -> Result<Option<std::
     Ok(None)
 }
 
+fn preferred_mx_exchange(records: &BTreeSet<String>) -> Option<&str> {
+    records
+        .iter()
+        .filter_map(|record| {
+            let (preference, host) = record.split_once(' ')?;
+            Some((preference.parse::<u16>().ok()?, host))
+        })
+        .min()
+        .map(|(_, host)| host)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn native_scan_keeps_null_mx_and_preference_in_dns_observations() {
+        use clap::Parser;
+
+        #[derive(Parser)]
+        struct Fixture {
+            #[command(flatten)]
+            scan: ScanOptions,
+        }
+
+        let name = Name::parse("example.com").unwrap();
+        let options = Fixture::parse_from(["fixture"]).scan;
+        let page = PageContext {
+            template: None,
+            lsh_reference: None,
+            phash_reference: None,
+            rdap_bootstrap: None,
+        };
+        for (record, python) in [("0 .", ""), ("20 mx.example.com", "mx.example.com")] {
+            for (compatible, expected) in [(false, record), (true, python)] {
+                let output = scan_one(&agent(), &name, &name, &options, &page, compatible, |_| {
+                    Ok(super::super::ResolvedDns {
+                        resolver: "fixture".into(),
+                        records: BTreeMap::from([(
+                            "MX".into(),
+                            DnsRecords {
+                                records: [record.into()].into(),
+                                ..Default::default()
+                            },
+                        )]),
+                        address: None,
+                    })
+                })
+                .unwrap();
+                assert_eq!(output.fields["dns_mx"], serde_json::json!([expected]));
+            }
+        }
+    }
+
+    #[test]
+    fn all_transport_failures_abort_but_partial_answers_survive() {
+        let unavailable = || Scanned {
+            fields: Map::new(),
+            status: DnsStatus::Unknown,
+            dns_responded: false,
+            dns_complete: false,
+        };
+        assert!(
+            collect_scan_results(BTreeMap::from([("one.test".into(), unavailable())])).is_err()
+        );
+        let output = collect_scan_results(BTreeMap::from([
+            ("one.test".into(), unavailable()),
+            (
+                "two.test".into(),
+                Scanned {
+                    fields: Map::new(),
+                    status: DnsStatus::Registered,
+                    dns_responded: true,
+                    dns_complete: false,
+                },
+            ),
+        ]))
+        .unwrap();
+        assert_eq!(output.registered, ["two.test".into()].into());
+    }
+    #[test]
+    fn dns_only_scan_does_not_request_a_connection_route() {
+        use clap::Parser;
+
+        #[derive(Parser)]
+        struct Fixture {
+            #[command(flatten)]
+            scan: ScanOptions,
+        }
+
+        let name = Name::parse("example.com").unwrap();
+        let page = PageContext {
+            template: Some(page_url("https://example.com/").unwrap()),
+            lsh_reference: None,
+            phash_reference: None,
+            rdap_bootstrap: None,
+        };
+        for (flags, needs_route) in [
+            (&[][..], false),
+            (&["--mxcheck"][..], false),
+            (&["--banners"][..], true),
+            (&["--lsh"][..], true),
+            (&["--phash"][..], true),
+        ] {
+            let fixture = Fixture::try_parse_from(
+                ["fixture", "--nameservers", "192.0.2.53"]
+                    .into_iter()
+                    .chain(flags.iter().copied()),
+            )
+            .unwrap();
+            let output = scan_one(
+                &agent(),
+                &name,
+                &name,
+                &fixture.scan,
+                &page,
+                false,
+                |route| {
+                    assert_eq!(route, needs_route, "{flags:?}");
+                    Err("offline test resolver".into())
+                },
+            )
+            .unwrap();
+            assert!(matches!(output.status, DnsStatus::Unknown));
+        }
+    }
+
+    #[test]
+    fn candidate_urls_use_the_root_without_the_reference_query() {
+        let page = PageContext {
+            template: Some(page_url("https://example.com/reference?key=fixture").unwrap()),
+            lsh_reference: None,
+            phash_reference: None,
+            rdap_bootstrap: None,
+        };
+        let name = Name::parse("example.net").unwrap();
+        assert_eq!(
+            page.candidate_url(&name).unwrap().as_str(),
+            "https://example.net/"
+        );
+        assert_eq!(
+            page.template.as_ref().unwrap().as_str(),
+            "https://example.com/reference?key=fixture"
+        );
+    }
 
     #[test]
     fn python_mx_output_omits_priority_and_sorts_exchanges() {
@@ -471,25 +706,49 @@ mod tests {
     }
 
     #[test]
+    fn mx_connections_prefer_the_lowest_numeric_priority_then_the_hostname() {
+        let records = BTreeSet::from([
+            "100 first.example.com".into(),
+            "20 z.example.com".into(),
+            "20 a.example.com".into(),
+        ]);
+        assert_eq!(preferred_mx_exchange(&records), Some("a.example.com"));
+    }
+
+    #[test]
     fn only_definite_dns_results_drive_registration_filters() {
+        let status = |records: BTreeMap<String, DnsRecords>| {
+            dns_status(&records, complete_dns_answers(&records, false))
+        };
         let row = |rcode, entries: &[&str]| DnsRecords {
             rcode,
             records: entries.iter().map(|value| (*value).to_owned()).collect(),
+            ..Default::default()
         };
         assert!(matches!(
-            dns_status(&BTreeMap::from([("A".into(), row(3, &[]))])),
+            status(BTreeMap::from([("A".into(), row(3, &[]))])),
             DnsStatus::NotFound
         ));
         assert!(matches!(
-            dns_status(&BTreeMap::from([("A".into(), row(0, &["203.0.113.1"]))])),
+            status(BTreeMap::from([("A".into(), row(0, &["203.0.113.1"]))])),
             DnsStatus::Registered
         ));
         assert!(matches!(
-            dns_status(&BTreeMap::from([("A".into(), row(2, &[]))])),
+            status(BTreeMap::from([("A".into(), row(2, &[]))])),
             DnsStatus::Unknown
         ));
         assert!(matches!(
-            dns_status(&BTreeMap::from([("A".into(), row(0, &[]))])),
+            status(BTreeMap::from([("A".into(), row(0, &[]))])),
+            DnsStatus::Unknown
+        ));
+        assert!(matches!(
+            status(BTreeMap::from([(
+                "A".into(),
+                DnsRecords {
+                    alias: true,
+                    ..row(3, &[])
+                }
+            )])),
             DnsStatus::Unknown
         ));
     }

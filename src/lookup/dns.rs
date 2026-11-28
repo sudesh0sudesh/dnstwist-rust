@@ -1,8 +1,8 @@
-use super::{DNS_LIMIT, DnsRecords, normalize_record};
+use super::{DNS_LIMIT, DnsProjection, DnsRecords, authority_is_referral};
 use crate::{Result, input::bounded, name::Name};
 use hickory_proto::{
     op::{Message, MessageType, OpCode, Query},
-    rr::{DNSClass, Name as DnsName, RecordType},
+    rr::{DNSClass, Name as DnsName, RData, RecordType},
 };
 use std::collections::BTreeSet;
 use std::fmt;
@@ -13,6 +13,38 @@ use std::time::{Duration, Instant};
 use url::{Host, Url};
 
 const TIMEOUT: Duration = Duration::from_secs(3);
+
+fn read_nameservers(input: &str) -> Vec<Endpoint> {
+    let mut addresses = BTreeSet::new();
+    input
+        .lines()
+        .filter_map(|line| {
+            let mut fields = line.split_whitespace();
+            if fields.next() != Some("nameserver") {
+                return None;
+            }
+            let Endpoint::Dns(address) = fields.next()?.parse().ok()? else {
+                return None;
+            };
+            addresses.insert(address).then_some(Endpoint::Dns(address))
+        })
+        .take(4)
+        .collect()
+}
+
+pub(super) fn system_nameservers() -> Result<Vec<Endpoint>> {
+    configured_nameservers(std::fs::read_to_string("/etc/resolv.conf"))
+}
+
+fn configured_nameservers(input: std::io::Result<String>) -> Result<Vec<Endpoint>> {
+    let file = input
+        .map_err(|error| format!("cannot read /etc/resolv.conf: {error}; use --nameservers"))?;
+    let endpoints = read_nameservers(&file);
+    if endpoints.is_empty() {
+        return Err("no usable DNS resolvers in /etc/resolv.conf; use --nameservers".into());
+    }
+    Ok(endpoints)
+}
 
 #[derive(Clone)]
 pub(super) enum Endpoint {
@@ -68,6 +100,7 @@ impl Endpoint {
         agent: &ureq::Agent,
         scope: &Name,
         kind: u16,
+        projection: DnsProjection,
         before_retry: impl FnOnce() -> Result<()>,
     ) -> Result<DnsRecords> {
         let id = match self {
@@ -99,7 +132,7 @@ impl Endpoint {
                 response_message(&bytes, &query)?
             }
         };
-        records(reply, &query, kind)
+        records(reply, &query, kind, projection)
     }
 }
 
@@ -115,33 +148,86 @@ fn message(scope: &Name, kind: u16, id: u16) -> Result<Message> {
 
 fn response_message(bytes: &[u8], request: &Message) -> Result<Message> {
     let response = Message::from_vec(bytes).map_err(|_| "invalid DNS message")?;
+    let empty_error = response.queries().is_empty()
+        && matches!(u16::from(response.response_code()), 1 | 2 | 4 | 5);
     if response.id() != request.id()
         || response.message_type() != MessageType::Response
         || response.op_code() != OpCode::Query
-        || response.queries() != request.queries()
+        || (!empty_error && response.queries() != request.queries())
     {
         return Err("DNS response did not match the query".into());
     }
     Ok(response)
 }
 
-fn records(reply: Message, query: &Message, kind: u16) -> Result<DnsRecords> {
+fn records(
+    reply: Message,
+    query: &Message,
+    kind: u16,
+    projection: DnsProjection,
+) -> Result<DnsRecords> {
     if reply.truncated() {
         return Err("DNS response was truncated".into());
     }
     let rcode = u16::from(reply.response_code());
-    let mut records = BTreeSet::new();
-    if rcode == 0 {
-        for answer in reply.answers() {
-            if answer.dns_class() == DNSClass::IN
-                && answer.record_type() == RecordType::from(kind)
-                && Some(answer.name()) == query.query().map(Query::name)
-            {
-                records.insert(normalize_record(kind, &answer.data().to_string())?);
+    let queried = query.query().ok_or("missing DNS question")?.name();
+    let record_type = RecordType::from(kind);
+    let answers = reply
+        .answers()
+        .iter()
+        .filter(|answer| answer.dns_class() == DNSClass::IN);
+    let mut owner = queried;
+    if matches!(projection, DnsProjection::Candidate { .. }) && matches!(rcode, 0 | 3) {
+        let mut seen = BTreeSet::new();
+        loop {
+            if seen.len() > 16 || !seen.insert(owner) {
+                return Err("invalid DNS CNAME chain".into());
             }
+            let at_owner = answers.clone().filter(|answer| answer.name() == owner);
+            let mut aliases = at_owner.clone().filter_map(|answer| match answer.data() {
+                RData::CNAME(target) => Some(&target.0),
+                _ => None,
+            });
+            let Some(target) = aliases.next() else { break };
+            if aliases.any(|other| other != target)
+                || at_owner
+                    .clone()
+                    .any(|answer| answer.record_type() == record_type)
+            {
+                return Err("conflicting DNS CNAME records".into());
+            }
+            owner = target;
         }
     }
-    Ok(DnsRecords { rcode, records })
+    let mut records = BTreeSet::new();
+    if rcode == 0 {
+        for answer in
+            answers.filter(|answer| answer.name() == owner && answer.record_type() == record_type)
+        {
+            let data = match (projection, answer.data()) {
+                (DnsProjection::Candidate { .. }, RData::NS(target)) => target.0.to_ascii(),
+                (DnsProjection::Candidate { .. }, RData::MX(mx)) => {
+                    format!("{} {}", mx.preference(), mx.exchange().to_ascii())
+                }
+                (_, data) => data.to_string(),
+            };
+            records.insert(projection.normalize(kind, &data)?);
+        }
+    }
+    Ok(DnsRecords {
+        rcode,
+        referral: rcode == 0
+            && records.is_empty()
+            && authority_is_referral(
+                reply
+                    .name_servers()
+                    .iter()
+                    .filter(|answer| answer.dns_class() == DNSClass::IN)
+                    .map(|answer| answer.record_type().into()),
+            ),
+        records,
+        alias: owner != queried,
+    })
 }
 
 fn udp_query(
@@ -198,6 +284,161 @@ fn tcp_query(server: SocketAddr, bytes: &[u8], request: &Message) -> Result<Mess
 mod tests {
     use super::*;
     use hickory_proto::rr::{RData, Record, rdata::A};
+    const COMPATIBLE: DnsProjection = DnsProjection::Candidate {
+        preserve_case: true,
+    };
+
+    #[test]
+    fn candidate_ns_accepts_single_label_targets_and_preserves_wire_case() {
+        use hickory_proto::rr::rdata::NS;
+
+        let scope = Name::parse("example.test").unwrap();
+        let query = message(&scope, 2, 7).unwrap();
+        let mut reply = query.clone();
+        reply.set_message_type(MessageType::Response);
+        for target in ["ns.", "Z.example.test.", "a.example.test."] {
+            reply.add_answer(Record::from_rdata(
+                query.query().unwrap().name().clone(),
+                60,
+                RData::NS(NS(DnsName::from_ascii(target).unwrap())),
+            ));
+        }
+        let bytes = reply.to_vec().unwrap();
+        let result = records(
+            response_message(&bytes, &query).unwrap(),
+            &query,
+            2,
+            COMPATIBLE,
+        )
+        .unwrap();
+        assert_eq!(
+            result.records.into_iter().collect::<Vec<_>>(),
+            ["Z.example.test", "a.example.test", "ns"]
+        );
+    }
+
+    #[test]
+    fn response_without_a_question_is_only_accepted_for_matching_resolver_errors() {
+        use hickory_proto::op::ResponseCode;
+
+        let scope = Name::parse("example.test").unwrap();
+        let query = message(&scope, 1, 7).unwrap();
+        for code in [
+            ResponseCode::FormErr,
+            ResponseCode::ServFail,
+            ResponseCode::NotImp,
+            ResponseCode::Refused,
+        ] {
+            let mut reply = Message::new();
+            reply
+                .set_id(7)
+                .set_message_type(MessageType::Response)
+                .set_response_code(code);
+            assert!(response_message(&reply.to_vec().unwrap(), &query).is_ok());
+            reply.set_id(8);
+            assert!(response_message(&reply.to_vec().unwrap(), &query).is_err());
+            reply.set_id(7).add_query(Query::query(
+                DnsName::from_ascii("other.test.").unwrap(),
+                RecordType::A,
+            ));
+            assert!(response_message(&reply.to_vec().unwrap(), &query).is_err());
+        }
+        let mut reply = Message::new();
+        reply
+            .set_id(7)
+            .set_message_type(MessageType::Response)
+            .set_response_code(ResponseCode::NXDomain);
+        assert!(response_message(&reply.to_vec().unwrap(), &query).is_err());
+    }
+
+    #[test]
+    fn resolver_referrals_are_not_definitive_answers() {
+        use hickory_proto::rr::rdata::NS;
+
+        let scope = Name::parse("alias.example.test").unwrap();
+        let query = message(&scope, 1, 7).unwrap();
+        let mut response = query.clone();
+        response.set_message_type(MessageType::Response);
+        assert!(
+            records(response.clone(), &query, 1, COMPATIBLE)
+                .unwrap()
+                .definitive()
+        );
+        response.add_name_server(Record::from_rdata(
+            DnsName::from_ascii("example.test.").unwrap(),
+            60,
+            RData::NS(NS(DnsName::from_ascii("ns.example.test.").unwrap())),
+        ));
+        let referral = records(response, &query, 1, COMPATIBLE).unwrap();
+        assert!(!referral.definitive());
+        let working_resolver = DnsRecords {
+            records: ["192.0.2.1".into()].into(),
+            ..Default::default()
+        };
+        let answer =
+            super::super::first_dns_answer([Ok(referral), Ok(working_resolver)].into_iter())
+                .unwrap();
+        assert!(answer.records.contains("192.0.2.1"));
+    }
+
+    #[test]
+    fn missing_system_nameservers_are_an_error() {
+        assert!(configured_nameservers(Ok("# no resolvers\n".into())).is_err());
+        assert!(configured_nameservers(Err(std::io::ErrorKind::NotFound.into())).is_err());
+    }
+
+    #[test]
+    fn candidate_answers_follow_only_the_queried_alias_chain() {
+        use hickory_proto::{op::ResponseCode, rr::rdata::CNAME};
+
+        let scope = Name::parse("alias.example.test").unwrap();
+        let query = message(&scope, 1, 7).unwrap();
+        let mut reply = query.clone();
+        reply
+            .set_message_type(MessageType::Response)
+            .add_answer(Record::from_rdata(
+                query.query().unwrap().name().clone(),
+                30,
+                RData::CNAME(CNAME(DnsName::from_ascii("end.example.test.").unwrap())),
+            ));
+
+        let mut negative = reply.clone();
+        negative.set_response_code(ResponseCode::NXDomain);
+        let negative = records(negative, &query, 1, COMPATIBLE).unwrap();
+        assert!(negative.alias);
+        assert!(!negative.names_nonexistent());
+
+        for (owner, address) in [
+            ("end.example.test.", A::new(192, 0, 2, 1)),
+            ("unrelated.example.test.", A::new(192, 0, 2, 2)),
+        ] {
+            reply.add_answer(Record::from_rdata(
+                DnsName::from_ascii(owner).unwrap(),
+                30,
+                RData::A(address),
+            ));
+        }
+        let scoped = records(reply.clone(), &query, 1, DnsProjection::Scope).unwrap();
+        assert!(scoped.records.is_empty());
+        let candidate = records(reply, &query, 1, COMPATIBLE).unwrap();
+        assert_eq!(candidate.records, ["192.0.2.1".into()].into());
+    }
+
+    #[test]
+    fn reads_unique_usable_addresses_from_resolver_config() {
+        let input = "# test fixture\n\
+            nameserver 127.0.0.53 # local resolver\n\
+            nameserver 127.0.0.53\n\
+            search example.test\n\
+            nameserver 0.0.0.0\n\
+            nameserver 2001:db8::53\n\
+            nameserver https://example.com/dns-query\n";
+        let endpoints: Vec<_> = read_nameservers(input)
+            .iter()
+            .map(ToString::to_string)
+            .collect();
+        assert_eq!(endpoints, ["127.0.0.53", "2001:db8::53"]);
+    }
 
     #[test]
     fn wire_lookup_validates_question_and_filters_unrelated_answers() {
@@ -216,7 +457,13 @@ mod tests {
             ));
         }
         let wire = reply.to_vec().unwrap();
-        let result = records(response_message(&wire, &query).unwrap(), &query, 1).unwrap();
+        let result = records(
+            response_message(&wire, &query).unwrap(),
+            &query,
+            1,
+            DnsProjection::Scope,
+        )
+        .unwrap();
         assert_eq!(result.records, BTreeSet::from(["192.0.2.1".into()]));
         assert!(response_message(&wire, &message(&scope, 28, 7).unwrap()).is_err());
     }

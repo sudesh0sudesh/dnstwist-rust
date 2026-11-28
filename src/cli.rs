@@ -133,11 +133,11 @@ pub struct CandidateOptions {
 }
 
 impl CandidateOptions {
-    fn profile(&self, python_compatible: bool) -> engine::Profile {
+    fn profile(&self, default: engine::Profile, python_compatible: bool) -> engine::Profile {
         self.profile.unwrap_or(if python_compatible {
             engine::Profile::V2
         } else {
-            engine::Profile::V1
+            default
         })
     }
 
@@ -147,18 +147,22 @@ impl CandidateOptions {
             .map_or_else(|| profile.modes(), engine::ModeSelection::as_slice)
     }
 
-    fn validate(&self, python_compatible: bool) -> Result<()> {
-        let profile = self.profile(python_compatible);
+    fn validate(&self, default: engine::Profile, python_compatible: bool) -> Result<()> {
+        let profile = self.profile(default, python_compatible);
         if profile == engine::Profile::V1 && (self.modes.is_some() || self.tld_dictionary.is_some())
         {
             return Err("--modes and --tld-dictionary require --profile offline-edits-v2".into());
         }
-        if self.tld_dictionary.is_some()
-            && !self
-                .selected_modes(profile)
-                .iter()
-                .any(|m| m.alternate_suffix())
-        {
+        let modes = self.selected_modes(profile);
+        if python_compatible && self.modes.is_some() {
+            if self.dictionary.is_some() && !modes.contains(&engine::Mode::Dictionary) {
+                return Err("--dictionary requires the dictionary mode".into());
+            }
+            if self.tld_dictionary.is_some() && !modes.contains(&engine::Mode::TldSwap) {
+                return Err("--tld-dictionary requires the tld-swap mode".into());
+            }
+        }
+        if self.tld_dictionary.is_some() && !modes.iter().any(|m| m.alternate_suffix()) {
             return Err("--tld-dictionary requires tld-swap or various to be enabled".into());
         }
         Ok(())
@@ -216,7 +220,7 @@ pub(crate) fn main() -> ExitCode {
     | Command::Inspect {
         options, report, ..
     } = &cli.command
-        && let Err(error) = options.validate(report.python_compatible)
+        && let Err(error) = options.validate(engine::Profile::V1, report.python_compatible)
     {
         Cli::command()
             .error(ErrorKind::InvalidValue, error.to_string())
@@ -225,7 +229,7 @@ pub(crate) fn main() -> ExitCode {
     if let Command::Scan {
         options, report, ..
     } = &cli.command
-        && let Err(error) = options.validate(report.python_compatible || options.profile.is_none())
+        && let Err(error) = options.validate(engine::Profile::V2, report.python_compatible)
     {
         Cli::command()
             .error(ErrorKind::InvalidValue, error.to_string())
@@ -245,14 +249,16 @@ pub fn generate_candidates(
     options: &CandidateOptions,
     python_compatible: bool,
 ) -> Result<engine::Batch> {
-    options.validate(python_compatible)?;
+    options.validate(engine::Profile::V1, python_compatible)?;
     let target = name::Name::from_target(target)?;
-    let scope = target.registrable_domain()?;
+    let scope = target.python_scope()?;
     generate(
         &scope,
         &target,
         options,
+        options.profile(engine::Profile::V1, python_compatible),
         python_compatible,
+        engine::SuffixPolicy::Python,
         engine::EXPANDED_WORK_LIMIT,
     )
 }
@@ -269,10 +275,16 @@ fn write_result(
     });
     match result {
         Ok(()) => ExitCode::SUCCESS,
-        Err(error) => {
-            let _ = writeln!(stderr, "error: {error}");
-            ExitCode::FAILURE
-        }
+        Err(error) => match error.downcast::<clap::Error>() {
+            Ok(error) => {
+                let _ = write!(stderr, "{error}");
+                ExitCode::from(2)
+            }
+            Err(error) => {
+                let _ = writeln!(stderr, "error: {error}");
+                ExitCode::FAILURE
+            }
+        },
     }
 }
 
@@ -280,6 +292,21 @@ fn run_with_clock(
     cli: Cli,
     clock: impl Fn() -> Result<u64>,
     expanded_work_limit: usize,
+) -> Result<Vec<u8>> {
+    run_with_scan(cli, clock, expanded_work_limit, crate::lookup::scan::run)
+}
+
+fn run_with_scan(
+    cli: Cli,
+    clock: impl Fn() -> Result<u64>,
+    expanded_work_limit: usize,
+    scan_candidates: impl FnOnce(
+        &name::Name,
+        &engine::Batch,
+        &str,
+        &crate::lookup::scan::ScanOptions,
+        bool,
+    ) -> Result<crate::lookup::scan::ScanResult>,
 ) -> Result<Vec<u8>> {
     let _ = cli.state_dir;
     let command = match cli.command {
@@ -312,11 +339,22 @@ fn run_with_clock(
             let name = name::Name::registrable(domain)?;
             (name.clone(), name)
         }
-        Command::Generate { domain, .. }
-        | Command::Inspect { domain, .. }
-        | Command::Scan { domain, .. } => {
+        Command::Generate { domain, .. } | Command::Inspect { domain, .. } => {
             let target = name::Name::from_target(domain)?;
-            (target.registrable_domain()?, target)
+            (target.python_scope()?, target)
+        }
+        Command::Scan {
+            domain,
+            scan,
+            report,
+            ..
+        } => {
+            let target = name::Name::from_target(domain)?;
+            let scope = match report.scan_suffix_policy(scan) {
+                engine::SuffixPolicy::Python => target.python_scope()?,
+                engine::SuffixPolicy::PublicSuffixList => target.registrable_domain()?,
+            };
+            (scope, target)
         }
         Command::Compare { .. } | Command::Render { .. } => unreachable!(),
     };
@@ -355,11 +393,13 @@ fn run_with_clock(
         Command::Generate {
             options, report, ..
         } => {
-            let batch = generate(
+            let batch = generate_for_command(
                 &domain,
                 &target,
                 &options,
+                engine::Profile::V1,
                 report.python_compatible,
+                engine::SuffixPolicy::Python,
                 expanded_work_limit,
             )?;
             report.render(&batch, None, None, Format::List, options.modes.as_ref())
@@ -374,11 +414,13 @@ fn run_with_clock(
             unregistered,
             ..
         } => {
-            let mut batch = generate(
+            let mut batch = generate_for_command(
                 &domain,
                 &target,
                 &options,
+                engine::Profile::V1,
                 report.python_compatible,
+                engine::SuffixPolicy::Python,
                 expanded_work_limit,
             )?;
             let inspection = read_optional(&evidence, |file| evidence::inspect(&batch, file))?;
@@ -404,11 +446,13 @@ fn run_with_clock(
                 }
                 Some(("records", imported.details))
             } else if let Some(path) = metadata.upstream_report {
-                let details = evidence::import_upstream(&batch, input::regular_file(&path)?)?;
+                let (details, matched) =
+                    evidence::import_upstream_with_membership(&batch, input::regular_file(&path)?)?;
                 if evidence.is_none() && status.is_some() {
-                    batch
-                        .candidates
-                        .retain(|candidate| details.contains_key(&candidate.name) == registered);
+                    batch.candidates.retain(|candidate| {
+                        matched.contains(&candidate.name)
+                            && details.contains_key(&candidate.name) == registered
+                    });
                 }
                 Some(("upstream", details))
             } else {
@@ -432,18 +476,38 @@ fn run_with_clock(
             scan,
             ..
         } => {
-            let mut batch = generate(
+            if report.is_python_list() {
+                scan.validate_threads().map_err(|error| {
+                    Cli::command().error(ErrorKind::InvalidValue, error.to_string())
+                })?;
+            }
+            let mut batch = generate_for_command(
                 &domain,
                 &target,
                 &options,
-                report.python_compatible || options.profile.is_none(),
+                engine::Profile::V2,
+                report.python_compatible,
+                report.scan_suffix_policy(&scan),
                 expanded_work_limit,
             )?;
-            let mut observations = crate::lookup::scan::run(&target, &batch, &target_input, &scan)?;
+            if report.is_python_list() {
+                return report.render(&batch, None, None, Format::List, options.modes.as_ref());
+            }
+            let mut observations = scan_candidates(
+                &target,
+                &batch,
+                &target_input,
+                &scan,
+                report.python_compatible,
+            )?;
             if let Some(path) = &scan.geoip_db {
                 crate::enrich_geoip(&mut observations.report, path)?;
             }
-            if scan.registered {
+            if report.python_compatible && (scan.registered || scan.unregistered) {
+                batch
+                    .candidates
+                    .retain(|row| observations.report.contains_key(&row.name) == scan.registered);
+            } else if scan.registered {
                 batch
                     .candidates
                     .retain(|row| observations.registered.contains(&row.name));
@@ -451,6 +515,9 @@ fn run_with_clock(
                 batch
                     .candidates
                     .retain(|row| observations.unregistered.contains(&row.name));
+            }
+            if report.python_compatible && batch.candidates.is_empty() {
+                return report.write(Vec::new());
             }
             report.render(
                 &batch,
@@ -465,6 +532,18 @@ fn run_with_clock(
 }
 
 impl ReportOptions {
+    fn is_python_list(&self) -> bool {
+        self.python_compatible && matches!(self.format, Some(Format::List))
+    }
+
+    fn scan_suffix_policy(&self, scan: &crate::lookup::scan::ScanOptions) -> engine::SuffixPolicy {
+        if scan.is_dns_only() || self.is_python_list() {
+            engine::SuffixPolicy::Python
+        } else {
+            engine::SuffixPolicy::PublicSuffixList
+        }
+    }
+
     fn render(
         self,
         batch: &engine::Batch,
@@ -489,6 +568,10 @@ impl ReportOptions {
                 self.format.unwrap_or(default_format),
             )?
         };
+        self.write(bytes)
+    }
+
+    fn write(self, bytes: Vec<u8>) -> Result<Vec<u8>> {
         if let Some(path) = self.output {
             output::write_file(&path, &bytes)?;
             return Ok(Vec::new());
@@ -497,11 +580,42 @@ impl ReportOptions {
     }
 }
 
+fn generate_for_command(
+    scope: &name::Name,
+    target: &name::Name,
+    options: &CandidateOptions,
+    default: engine::Profile,
+    python_compatible: bool,
+    suffix_policy: engine::SuffixPolicy,
+    work_limit: usize,
+) -> Result<engine::Batch> {
+    let batch = generate(
+        scope,
+        target,
+        options,
+        options.profile(default, python_compatible),
+        python_compatible,
+        suffix_policy,
+        work_limit,
+    )?;
+    if python_compatible && batch.candidates.is_empty() {
+        return Err(Cli::command()
+            .error(
+                ErrorKind::InvalidValue,
+                "selected fuzzing algorithms do not generate any permutations for the input",
+            )
+            .into());
+    }
+    Ok(batch)
+}
+
 fn generate(
     scope: &name::Name,
     target: &name::Name,
     options: &CandidateOptions,
+    profile: engine::Profile,
     python_compatible: bool,
+    suffix_policy: engine::SuffixPolicy,
     work_limit: usize,
 ) -> Result<engine::Batch> {
     let dictionary = if python_compatible {
@@ -509,8 +623,14 @@ fn generate(
     } else {
         read_optional(&options.dictionary, engine::read_dictionary)?
     };
-    let suffixes = read_optional(&options.tld_dictionary, engine::read_suffixes)?;
-    let profile = options.profile(python_compatible);
+    let suffixes = match suffix_policy {
+        engine::SuffixPolicy::Python => {
+            read_optional(&options.tld_dictionary, engine::read_python_suffixes)?
+        }
+        engine::SuffixPolicy::PublicSuffixList => {
+            read_optional(&options.tld_dictionary, engine::read_suffixes)?
+        }
+    };
     let modes = options.selected_modes(profile);
     let include_original = options.include_original
         || (python_compatible && options.modes.is_none())
@@ -525,6 +645,7 @@ fn generate(
         engine::GenerationLimits {
             attempts: work_limit,
             allow_source: python_compatible && !include_original,
+            suffix_policy,
         },
     )?;
     if include_original {
@@ -552,6 +673,365 @@ fn read_optional<T: Default>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn compatible_scan_with_no_matching_rows_writes_zero_bytes() {
+        for format in ["json", "csv"] {
+            let cli = Cli::try_parse_from([
+                "dnstwist-rust",
+                "scan",
+                "example.com",
+                "--python-compatible",
+                "--modes",
+                "omission",
+                "--registered",
+                "--format",
+                format,
+            ])
+            .unwrap();
+            let bytes = run_with_scan(
+                cli,
+                || Ok(102),
+                engine::EXPANDED_WORK_LIMIT,
+                |_, _, _, _, _| Ok(Default::default()),
+            )
+            .unwrap();
+            assert!(bytes.is_empty(), "{format} output must be empty");
+        }
+    }
+
+    #[test]
+    fn compatible_offline_list_still_validates_threads() {
+        let cli = Cli::try_parse_from([
+            "dnstwist-rust",
+            "scan",
+            "example.com",
+            "--python-compatible",
+            "--modes",
+            "omission",
+            "--format",
+            "list",
+            "--threads",
+            "0",
+        ])
+        .unwrap();
+        let error = run_with_scan(
+            cli,
+            || Ok(102),
+            engine::EXPANDED_WORK_LIMIT,
+            |_, _, _, _, _| panic!("list format must not query DNS"),
+        )
+        .unwrap_err();
+        assert!(error.downcast_ref::<clap::Error>().is_some());
+    }
+
+    #[test]
+    fn compatible_output_preserves_the_public_suffix_boundary_for_enrichment() {
+        let cli = Cli::try_parse_from([
+            "dnstwist-rust",
+            "scan",
+            "brand.github.io",
+            "--python-compatible",
+            "--modes",
+            "omission",
+            "--banners",
+            "--format",
+            "json",
+        ])
+        .unwrap();
+        run_with_scan(
+            cli,
+            || Ok(102),
+            engine::EXPANDED_WORK_LIMIT,
+            |_, batch, _, _, _| {
+                assert!(
+                    batch
+                        .candidates
+                        .iter()
+                        .any(|row| row.name == "brnd.github.io")
+                );
+                assert!(
+                    batch
+                        .candidates
+                        .iter()
+                        .all(|row| row.name.ends_with(".github.io"))
+                );
+                Ok(Default::default())
+            },
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn compatible_registered_scan_keeps_python_dns_error_rows() {
+        for (compatible, expected) in [
+            (false, vec!["exmple.com"]),
+            (true, vec!["exaple.com", "exmple.com"]),
+        ] {
+            let args = [
+                "dnstwist-rust",
+                "scan",
+                "example.com",
+                "--modes",
+                "omission",
+                "--registered",
+                "--format",
+                "json",
+            ];
+            let cli = Cli::try_parse_from(
+                args.into_iter()
+                    .chain(compatible.then_some("--python-compatible")),
+            )
+            .unwrap();
+            let bytes = run_with_scan(
+                cli,
+                || Ok(102),
+                engine::EXPANDED_WORK_LIMIT,
+                |_, _, _, _, _| {
+                    let report = serde_json::from_value(serde_json::json!({
+                        "exmple.com": {"dns_ns": ["ns.example.com"]},
+                        "exaple.com": {"dns_ns": ["!ServFail"]}
+                    }))
+                    .unwrap();
+                    Ok(crate::lookup::scan::ScanResult {
+                        report,
+                        registered: ["exmple.com".into()].into(),
+                        ..Default::default()
+                    })
+                },
+            )
+            .unwrap();
+            let value: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+            let (rows, key) = if compatible {
+                (&value, "domain")
+            } else {
+                (&value["candidates"], "name")
+            };
+            let names: Vec<_> = rows
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|row| row[key].as_str().unwrap())
+                .collect();
+            assert_eq!(names, expected);
+        }
+    }
+
+    #[test]
+    fn compatible_scan_list_generates_without_dns_or_registration_filtering() {
+        let cli = Cli::try_parse_from([
+            "dnstwist-rust",
+            "scan",
+            "example.com",
+            "--python-compatible",
+            "--modes",
+            "omission",
+            "--registered",
+            "--format",
+            "list",
+        ])
+        .unwrap();
+        let output = run_with_scan(
+            cli,
+            || Ok(102),
+            engine::EXPANDED_WORK_LIMIT,
+            |_, _, _, _, _| panic!("Python list format must not start a scan"),
+        )
+        .unwrap();
+        assert!(
+            std::str::from_utf8(&output)
+                .unwrap()
+                .lines()
+                .any(|name| name == "exmple.com")
+        );
+    }
+
+    #[test]
+    fn compatible_unregistered_scan_keeps_candidates_with_no_scanner_fields() {
+        let cli = Cli::try_parse_from([
+            "dnstwist-rust",
+            "scan",
+            "example.com",
+            "--python-compatible",
+            "--modes",
+            "omission",
+            "--unregistered",
+            "--format",
+            "json",
+        ])
+        .unwrap();
+        let bytes = run_with_scan(
+            cli,
+            || Ok(102),
+            engine::EXPANDED_WORK_LIMIT,
+            |_, _, _, _, _| {
+                Ok(crate::lookup::scan::ScanResult {
+                    report: serde_json::from_value(serde_json::json!({
+                        "exaple.com": {"dns_a": ["!ServFail"]}
+                    }))
+                    .unwrap(),
+                    ..Default::default()
+                })
+            },
+        )
+        .unwrap();
+        let rows: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert!(
+            rows.as_array()
+                .unwrap()
+                .iter()
+                .any(|row| row["domain"] == "exmple.com")
+        );
+        assert!(
+            !rows
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|row| row["domain"] == "exaple.com")
+        );
+    }
+
+    #[test]
+    fn dns_only_scan_uses_the_same_names_as_offline_generation() {
+        let dir = tempfile::tempdir().unwrap();
+        let suffixes = dir.path().join("suffixes");
+        std::fs::write(&suffixes, "app\nio\n").unwrap();
+        let cli = Cli::try_parse_from([
+            "dnstwist-rust",
+            "scan",
+            "github.com",
+            "--python-compatible",
+            "--registered",
+            "--fuzzers",
+            "tld-swap",
+            "--tld",
+            suffixes.to_str().unwrap(),
+            "--format",
+            "json",
+        ])
+        .unwrap();
+        let output = run_with_scan(
+            cli,
+            || Ok(102),
+            engine::EXPANDED_WORK_LIMIT,
+            |_, batch, _, _, _| {
+                let names: Vec<_> = batch
+                    .candidates
+                    .iter()
+                    .map(|row| row.name.as_str())
+                    .collect();
+                assert_eq!(names, ["github.app", "github.io"]);
+                Ok(crate::lookup::scan::ScanResult {
+                    report: serde_json::from_value(serde_json::json!({
+                        "github.io": {"dns_ns": ["ns.example.com"]}
+                    }))
+                    .unwrap(),
+                    registered: ["github.io".into()].into(),
+                    ..Default::default()
+                })
+            },
+        )
+        .unwrap();
+        let rows: serde_json::Value = serde_json::from_slice(&output).unwrap();
+        assert_eq!(rows.as_array().unwrap().len(), 1);
+        assert_eq!(rows[0]["domain"], "github.io");
+    }
+
+    #[test]
+    fn default_scan_json_preserves_observations() {
+        let cli = Cli::try_parse_from([
+            "dnstwist-rust",
+            "scan",
+            "example.com",
+            "--modes",
+            "omission",
+        ])
+        .unwrap();
+        let bytes = run_with_scan(
+            cli,
+            || Ok(102),
+            engine::EXPANDED_WORK_LIMIT,
+            |_, _, _, _, _| {
+                let report = evidence::UpstreamReport::from([(
+                    "exmple.com".into(),
+                    serde_json::json!({"dns_a": ["192.0.2.1"]})
+                        .as_object()
+                        .unwrap()
+                        .clone(),
+                )]);
+                Ok(crate::lookup::scan::ScanResult {
+                    report,
+                    ..Default::default()
+                })
+            },
+        )
+        .unwrap();
+        let output: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        let candidate = output["candidates"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["name"] == "exmple.com")
+            .unwrap();
+        assert_eq!(candidate["scan"]["dns_a"], serde_json::json!(["192.0.2.1"]));
+    }
+
+    #[test]
+    fn implicit_and_explicit_v2_scan_profiles_generate_the_same_native_rows() {
+        let run = |extra: &[&str]| {
+            let cli = Cli::try_parse_from(
+                ["dnstwist-rust", "scan", "example.com"]
+                    .into_iter()
+                    .chain(extra.iter().copied()),
+            )
+            .unwrap();
+            run_with_scan(
+                cli,
+                || Ok(102),
+                engine::EXPANDED_WORK_LIMIT,
+                |_, _, _, _, _| Ok(Default::default()),
+            )
+            .unwrap()
+        };
+        assert!(run(&[]) == run(&["--profile", "offline-edits-v2"]));
+    }
+
+    #[test]
+    fn saved_python_registration_filters_only_classify_names_in_the_report() {
+        let dir = tempfile::tempdir().unwrap();
+        let upstream = dir.path().join("upstream.json");
+        std::fs::write(
+            &upstream,
+            br#"[
+                {"domain":"EXMPLE.COM","fuzzer":"omission","dns_a":["192.0.2.1"]},
+                {"domain":"exaple.com","fuzzer":"omission"}
+            ]"#,
+        )
+        .unwrap();
+        for (flag, expected) in [
+            ("--registered", "exmple.com"),
+            ("--unregistered", "exaple.com"),
+        ] {
+            let cli = Cli::try_parse_from([
+                "dnstwist-rust",
+                "inspect",
+                "example.com",
+                "--upstream-report",
+                upstream.to_str().unwrap(),
+                "--python-compatible",
+                "--modes",
+                "omission",
+                "--format",
+                "json",
+                flag,
+            ])
+            .unwrap();
+            let bytes = run_with_clock(cli, || Ok(102), engine::EXPANDED_WORK_LIMIT).unwrap();
+            let rows: Vec<serde_json::Value> = serde_json::from_slice(&bytes).unwrap();
+            assert_eq!(rows.len(), 1, "{flag}: {rows:?}");
+            assert_eq!(rows[0]["domain"], expected);
+        }
+    }
 
     #[test]
     fn generates_nested_url_with_original_and_exclusive_report_file() {

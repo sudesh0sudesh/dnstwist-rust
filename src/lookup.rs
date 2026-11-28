@@ -55,6 +55,8 @@ pub(crate) struct DnsResponse {
     pub(crate) truncated: bool,
     #[serde(rename = "Answer", default)]
     pub(crate) answers: Vec<Answer>,
+    #[serde(rename = "Authority", default)]
+    authority: Vec<Answer>,
 }
 
 #[derive(Deserialize)]
@@ -65,11 +67,25 @@ pub(crate) struct Answer {
     pub(crate) data: String,
 }
 
-#[derive(Debug, Deserialize, Serialize)]
+#[derive(Debug, Default, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct DnsRecords {
     rcode: u16,
     records: BTreeSet<String>,
+    #[serde(skip)]
+    alias: bool,
+    #[serde(skip)]
+    referral: bool,
+}
+
+impl DnsRecords {
+    fn names_nonexistent(&self) -> bool {
+        self.rcode == 3 && !self.alias
+    }
+
+    fn definitive(&self) -> bool {
+        matches!(self.rcode, 0 | 3) && !self.referral
+    }
 }
 
 fn dns_response(body: &[u8]) -> Result<DnsResponse> {
@@ -81,43 +97,89 @@ fn dns_response(body: &[u8]) -> Result<DnsResponse> {
 }
 
 fn dns_records(response: &DnsResponse, scope: &Name, kind: u16) -> Result<DnsRecords> {
+    dns_records_at(response, scope, scope, kind, DnsProjection::Scope)
+}
+
+fn dns_records_at(
+    response: &DnsResponse,
+    scope: &Name,
+    owner: &Name,
+    kind: u16,
+    projection: DnsProjection,
+) -> Result<DnsRecords> {
     let mut records = BTreeSet::new();
     if response.status == 0 {
         for answer in &response.answers {
-            if answer.kind != kind
-                || !answer
-                    .name
-                    .trim_end_matches('.')
-                    .eq_ignore_ascii_case(scope.as_str())
-            {
+            if answer.kind != kind || !answer.belongs_to(owner) {
                 continue;
             }
-            records.insert(normalize_record(kind, &answer.data)?);
+            records.insert(projection.normalize(kind, &answer.data)?);
         }
     }
     Ok(DnsRecords {
         rcode: response.status,
+        referral: response.status == 0
+            && records.is_empty()
+            && authority_is_referral(response.authority.iter().map(|record| record.kind)),
         records,
+        alias: owner != scope,
     })
 }
 
-fn normalize_record(kind: u16, record: &str) -> Result<String> {
-    Ok(match kind {
-        1 => record.parse::<Ipv4Addr>()?.to_string(),
-        28 => record.parse::<Ipv6Addr>()?.to_string(),
-        2 => Name::parse(record)?.as_str().to_owned(),
-        15 => {
-            let (priority, exchange) = record.split_once(' ').ok_or("invalid MX record")?;
-            let priority = priority.parse::<u16>()?;
-            let exchange = exchange.trim();
-            if exchange == "." {
-                format!("{priority} .")
-            } else {
-                format!("{priority} {}", Name::parse(exchange)?.as_str())
-            }
+fn authority_is_referral(types: impl Iterator<Item = u16>) -> bool {
+    let mut has_ns = false;
+    for kind in types {
+        match kind {
+            2 => has_ns = true,
+            6 => return false,
+            _ => {}
         }
-        _ => return Err("unsupported DNS record type".into()),
-    })
+    }
+    has_ns
+}
+
+fn normalize_record(kind: u16, record: &str) -> Result<String> {
+    DnsProjection::Scope.normalize(kind, record)
+}
+
+#[derive(Clone, Copy)]
+enum DnsProjection {
+    Scope,
+    Candidate { preserve_case: bool },
+}
+
+impl DnsProjection {
+    fn normalize(self, kind: u16, record: &str) -> Result<String> {
+        let hostname = |host: &str| -> Result<String> {
+            let Self::Candidate { preserve_case } = self else {
+                return Ok(Name::parse(host)?.as_str().to_owned());
+            };
+            let host = hickory_proto::rr::Name::from_ascii(host)?;
+            let host = if preserve_case {
+                host
+            } else {
+                host.to_lowercase()
+            }
+            .to_ascii();
+            Ok(host.strip_suffix('.').unwrap_or(&host).to_owned())
+        };
+        Ok(match kind {
+            1 => record.parse::<Ipv4Addr>()?.to_string(),
+            28 => record.parse::<Ipv6Addr>()?.to_string(),
+            2 => hostname(record)?,
+            15 => {
+                let (priority, exchange) = record.split_once(' ').ok_or("invalid MX record")?;
+                let priority = priority.parse::<u16>()?;
+                let exchange = exchange.trim();
+                if exchange == "." {
+                    format!("{priority} .")
+                } else {
+                    format!("{priority} {}", hostname(exchange)?)
+                }
+            }
+            _ => return Err("unsupported DNS record type".into()),
+        })
+    }
 }
 
 fn read_lookup_dns<'de, D: serde::Deserializer<'de>>(
@@ -319,42 +381,60 @@ fn check_mx(records: &DnsRecords) -> MxCheck {
     }
 }
 
-fn routed_public_address(response: &DnsResponse, scope: &Name, kind: u16) -> Option<IpAddr> {
-    if response.status != 0 {
-        return None;
+impl Answer {
+    fn belongs_to(&self, owner: &Name) -> bool {
+        self.name
+            .strip_suffix('.')
+            .unwrap_or(&self.name)
+            .eq_ignore_ascii_case(owner.as_str())
     }
+}
+
+fn json_canonical_owner(
+    response: &DnsResponse,
+    scope: &Name,
+    kind: u16,
+    routing: bool,
+) -> Result<Name> {
     let mut owner = scope.clone();
     let mut seen = BTreeSet::new();
     for _ in 0..=16 {
         if !seen.insert(owner.clone()) {
-            return None;
+            break;
         }
-        let matches_owner = |answer: &&Answer| {
-            answer
-                .name
-                .strip_suffix('.')
-                .unwrap_or(&answer.name)
-                .eq_ignore_ascii_case(owner.as_str())
-        };
-        let records = response.answers.iter().filter(matches_owner);
+        let records = response
+            .answers
+            .iter()
+            .filter(|answer| answer.belongs_to(&owner));
         let mut aliases = records.clone().filter(|answer| answer.kind == 5);
-        if let Some(alias) = aliases.next() {
-            let target = Name::parse(&alias.data).ok()?;
-            if records.clone().any(|answer| matches!(answer.kind, 1 | 28))
-                || aliases.any(|answer| Name::parse(&answer.data).ok().as_ref() != Some(&target))
-            {
-                return None;
-            }
-            owner = target;
-            continue;
+        let Some(alias) = aliases.next() else {
+            return Ok(owner);
+        };
+        let target = Name::parse(&alias.data)?;
+        if records
+            .clone()
+            .any(|answer| answer.kind == kind || (routing && matches!(answer.kind, 1 | 28)))
+            || aliases.any(|answer| Name::parse(&answer.data).ok().as_ref() != Some(&target))
+        {
+            return Err("conflicting DNS CNAME records".into());
         }
-        return records
-            .filter(|answer| answer.kind == kind)
-            .filter_map(|answer| answer.data.parse::<IpAddr>().ok())
-            .filter(|address| address.is_ipv4() == (kind == 1) && banner::is_public(*address))
-            .min();
+        owner = target;
     }
-    None
+    Err("invalid DNS CNAME chain".into())
+}
+
+fn routed_public_address(response: &DnsResponse, scope: &Name, kind: u16) -> Option<IpAddr> {
+    if response.status != 0 {
+        return None;
+    }
+    let owner = json_canonical_owner(response, scope, kind, true).ok()?;
+    response
+        .answers
+        .iter()
+        .filter(|answer| answer.kind == kind && answer.belongs_to(&owner))
+        .filter_map(|answer| answer.data.parse::<IpAddr>().ok())
+        .filter(|address| address.is_ipv4() == (kind == 1) && banner::is_public(*address))
+        .min()
 }
 
 fn collect_dns(
@@ -364,6 +444,68 @@ fn collect_dns(
         .into_iter()
         .map(|(name, kind)| Ok((name.to_owned(), query(name, kind)?)))
         .collect()
+}
+
+fn collect_candidate_dns(
+    python_compatible: bool,
+    mut query: impl FnMut(&str, u16) -> Result<DnsRecords>,
+) -> BTreeMap<String, DnsRecords> {
+    let [a, aaaa, ns, mx] = DNS_TYPES;
+    let queries = if python_compatible {
+        [ns, a, aaaa, mx]
+    } else {
+        DNS_TYPES
+    };
+    let mut records: BTreeMap<String, DnsRecords> = BTreeMap::new();
+    for (name, kind) in queries {
+        if python_compatible
+            && name == "MX"
+            && !records.get("NS").is_some_and(|ns| !ns.records.is_empty())
+        {
+            break;
+        }
+        if let Ok(answer) = query(name, kind) {
+            // NXDOMAIN on the initial lookup covers the whole name.
+            let stop = name == queries[0].0 && answer.names_nonexistent();
+            records.insert(name.to_owned(), answer);
+            if stop {
+                break;
+            }
+        }
+    }
+    records
+}
+
+fn query_candidate_record(
+    python_compatible: bool,
+    mut query: impl FnMut() -> Result<DnsRecords>,
+) -> Result<DnsRecords> {
+    use std::io::{Error, ErrorKind};
+
+    let result = query();
+    if python_compatible
+        && result.as_ref().is_err_and(|error| {
+            error.downcast_ref::<Error>().is_some_and(|error| {
+                matches!(error.kind(), ErrorKind::TimedOut | ErrorKind::WouldBlock)
+            })
+        })
+    {
+        return query();
+    }
+    result
+}
+
+fn first_dns_answer(attempts: impl Iterator<Item = Result<DnsRecords>>) -> Result<DnsRecords> {
+    let mut failure = None;
+    for answer in attempts.flatten() {
+        if answer.definitive() {
+            return Ok(answer);
+        }
+        if failure.is_none() || answer.rcode == 2 {
+            failure = Some(answer);
+        }
+    }
+    failure.ok_or_else(|| "no configured resolver returned a DNS response".into())
 }
 
 fn google_response(agent: &ureq::Agent, scope: &Name, kind: &str) -> Result<DnsResponse> {
@@ -402,7 +544,9 @@ fn lookup_dns(
     }
     let mut last_response = None;
     for endpoint in endpoints {
-        let records = collect_dns(|_, kind| endpoint.lookup(agent, scope, kind, || Ok(())));
+        let records = collect_dns(|_, kind| {
+            endpoint.lookup(agent, scope, kind, DnsProjection::Scope, || Ok(()))
+        });
         if let Ok(records) = records {
             let retryable = records
                 .values()
@@ -431,51 +575,54 @@ fn candidate_dns(
     agent: &ureq::Agent,
     name: &Name,
     endpoints: &[dns::Endpoint],
+    route: bool,
+    python_compatible: bool,
 ) -> Result<ResolvedDns> {
-    if endpoints.len() > 4 {
-        return Err("at most four nameservers may be supplied".into());
-    }
+    let projection = DnsProjection::Candidate {
+        preserve_case: python_compatible,
+    };
     if endpoints.is_empty() {
         let mut address = None;
-        let mut records = BTreeMap::new();
-        for (label, kind) in DNS_TYPES {
+        let records = collect_candidate_dns(python_compatible, |label, kind| {
             let response = google_response(agent, name, label)?;
-            if address.is_none() && matches!(kind, 1 | 28) {
+            if route && address.is_none() && matches!(kind, 1 | 28) {
                 address = routed_public_address(&response, name, kind);
             }
-            records.insert(label.to_owned(), dns_records(&response, name, kind)?);
-        }
+            let owner = if matches!(response.status, 0 | 3) {
+                json_canonical_owner(&response, name, kind, false)?
+            } else {
+                name.clone()
+            };
+            dns_records_at(&response, name, &owner, kind, projection)
+        });
         return Ok(ResolvedDns {
             resolver: DNS_URL.to_owned(),
             records,
             address,
         });
     }
-    let mut last = None;
-    for endpoint in endpoints {
-        let records: Result<BTreeMap<_, _>> = DNS_TYPES
-            .into_iter()
-            .map(|(label, kind)| {
-                Ok((
-                    label.to_owned(),
-                    endpoint.lookup(agent, name, kind, || Ok(()))?,
-                ))
-            })
-            .collect();
-        if let Ok(records) = records {
-            let retryable = records.values().any(|row| matches!(row.rcode, 2 | 5));
-            last = Some(ResolvedDns {
-                resolver: endpoint.to_string(),
-                records,
-                address: None,
-            });
-            if !retryable {
-                break;
-            }
-        }
+    if endpoints.len() > 4 {
+        return Err("at most four nameservers may be supplied".into());
     }
-    let mut answer =
-        last.ok_or("none of the configured nameservers returned a complete response")?;
+    let records = collect_candidate_dns(python_compatible, |_, kind| {
+        first_dns_answer(endpoints.iter().map(|endpoint| {
+            query_candidate_record(python_compatible && endpoints.len() == 1, || {
+                endpoint.lookup(agent, name, kind, projection, || Ok(()))
+            })
+        }))
+    });
+    let mut answer = ResolvedDns {
+        resolver: endpoints
+            .iter()
+            .map(ToString::to_string)
+            .collect::<Vec<_>>()
+            .join(","),
+        records,
+        address: None,
+    };
+    if !route || answer.records.is_empty() {
+        return Ok(answer);
+    }
     for (label, kind) in [("A", 1), ("AAAA", 28)] {
         if let Ok(response) = google_response(agent, name, label)
             && let Some(address) = routed_public_address(&response, name, kind)
@@ -857,6 +1004,153 @@ fn project_record(report: ScopeRecords, compatible: bool) -> Result<Observation>
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn candidate_failover_retries_only_unanswered_record_types() {
+        let mut queries = Vec::new();
+        let records = super::collect_candidate_dns(false, |kind, code| {
+            super::first_dns_answer((0..2).map(|resolver| {
+                queries.push((code, resolver));
+                match (kind, resolver) {
+                    ("A", 0) => Ok(super::DnsRecords {
+                        records: ["192.0.2.1".into()].into(),
+                        ..Default::default()
+                    }),
+                    ("AAAA", 0) => Err("resolver unavailable".into()),
+                    ("AAAA", 1) => Ok(super::DnsRecords {
+                        rcode: 3,
+                        ..Default::default()
+                    }),
+                    _ => Ok(Default::default()),
+                }
+            }))
+        });
+        assert_eq!(queries, [(1, 0), (28, 0), (28, 1), (2, 0), (15, 0)]);
+        assert_eq!(records["A"].records, ["192.0.2.1".into()].into());
+        assert_eq!(records["AAAA"].rcode, 3);
+    }
+
+    #[test]
+    fn google_candidate_answers_follow_aliases_without_changing_scope_records() {
+        let scope = Name::parse("example.test").unwrap();
+        for rcode in [0, 3] {
+            let fixture = format!(
+                r#"{{"Status":{rcode},"TC":false,"Answer":[
+                {{"name":"example.test.","type":5,"data":"end.example.test."}},
+                {{"name":"end.example.test.","type":1,"data":"192.0.2.1"}}
+            ]}}"#
+            );
+            let response = dns_response(fixture.as_bytes()).unwrap();
+            let owner = json_canonical_owner(&response, &scope, 1, false).unwrap();
+            let answer = dns_records_at(
+                &response,
+                &scope,
+                &owner,
+                1,
+                DnsProjection::Candidate {
+                    preserve_case: true,
+                },
+            )
+            .unwrap();
+            assert!(answer.alias);
+            assert!(!answer.names_nonexistent());
+            assert_eq!(answer.records.contains("192.0.2.1"), rcode == 0);
+            assert!(
+                dns_records(&response, &scope, 1)
+                    .unwrap()
+                    .records
+                    .is_empty()
+            );
+        }
+    }
+
+    #[test]
+    fn native_candidate_dns_stops_after_nxdomain() {
+        let mut queries = Vec::new();
+        let records = super::collect_candidate_dns(false, |kind, _| {
+            queries.push(kind.to_owned());
+            Ok(super::DnsRecords {
+                rcode: 3,
+                ..Default::default()
+            })
+        });
+        assert_eq!(queries, ["A"]);
+        assert_eq!(records["A"].rcode, 3);
+    }
+
+    #[test]
+    fn compatible_candidate_query_retries_socket_timeout_once() {
+        for (compatible, failures, expected_calls, succeeds) in [
+            (true, 1, 2, true),
+            (true, 2, 2, false),
+            (false, 1, 1, false),
+        ] {
+            let mut calls = 0;
+            let answer = super::query_candidate_record(compatible, || {
+                calls += 1;
+                if calls <= failures {
+                    return Err(std::io::Error::from(std::io::ErrorKind::WouldBlock).into());
+                }
+                Ok(super::DnsRecords {
+                    records: ["2001:db8::1".to_owned()].into(),
+                    ..Default::default()
+                })
+            });
+            assert_eq!(calls, expected_calls);
+            assert_eq!(answer.is_ok(), succeeds);
+        }
+    }
+
+    #[test]
+    fn compatible_candidate_dns_skips_mx_without_an_ns_answer() {
+        let mut queries = Vec::new();
+        let records = super::collect_candidate_dns(true, |kind, _| {
+            queries.push(kind.to_owned());
+            Ok(super::DnsRecords {
+                rcode: if kind == "MX" { 2 } else { 0 },
+                ..Default::default()
+            })
+        });
+        assert_eq!(queries, ["NS", "A", "AAAA"]);
+        assert!(!records.contains_key("MX"));
+    }
+
+    #[test]
+    fn compatible_candidate_dns_stops_at_ns_nxdomain() {
+        let mut queries = Vec::new();
+        let records = super::collect_candidate_dns(true, |kind, _| {
+            queries.push(kind.to_owned());
+            Ok(super::DnsRecords {
+                rcode: 3,
+                ..Default::default()
+            })
+        });
+        assert_eq!(queries, ["NS"]);
+        assert_eq!(records["NS"].rcode, 3);
+    }
+
+    #[test]
+    fn candidate_dns_keeps_other_answers_when_one_lookup_times_out() {
+        for compatible in [false, true] {
+            let records = super::collect_candidate_dns(compatible, |kind, _| {
+                let values: &[&str] = match kind {
+                    "A" => &["192.0.2.1"],
+                    "NS" => &["ns.example.com"],
+                    "AAAA" => return Err("DNS lookup timed out".into()),
+                    _ => &["10 mail.example.com"],
+                };
+                Ok(super::DnsRecords {
+                    records: values.iter().map(|value| (*value).to_owned()).collect(),
+                    ..Default::default()
+                })
+            });
+            assert_eq!(records.len(), 3);
+            assert!(records["A"].records.contains("192.0.2.1"));
+            assert!(!records.contains_key("AAAA"));
+            assert!(records["NS"].records.contains("ns.example.com"));
+            assert!(records["MX"].records.contains("10 mail.example.com"));
+        }
+    }
+
     use super::*;
 
     #[test]
@@ -916,6 +1210,7 @@ mod tests {
             let records = DnsRecords {
                 rcode,
                 records: records.iter().map(|record| (*record).into()).collect(),
+                ..Default::default()
             };
             assert_eq!(check_mx(&records), expected);
         }
