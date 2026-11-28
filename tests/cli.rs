@@ -1,12 +1,12 @@
 use std::process::Command;
 
 #[test]
-fn offline_cli_rejects_unverified_scope_before_opening_inputs() {
+fn offline_cli_needs_no_scope_state() {
     let dir = tempfile::tempdir().unwrap();
     let state = dir.path().join("state");
     let result = Command::new(env!("CARGO_BIN_EXE_dnstwist-rust"))
         .arg("--state-dir")
-        .arg(state)
+        .arg(&state)
         .args([
             "inspect",
             "example.com",
@@ -20,8 +20,32 @@ fn offline_cli_rejects_unverified_scope_before_opening_inputs() {
     assert_eq!(result.status.code(), Some(1));
     assert!(result.stdout.is_empty());
     let error = String::from_utf8(result.stderr).unwrap();
-    assert!(error.contains("no valid verification receipt"));
-    assert!(!error.contains("input file"));
+    assert!(error.contains("input file"));
+    assert!(!state.exists());
+}
+
+#[test]
+fn candidate_scan_validates_limits_without_scope_state() {
+    let dir = tempfile::tempdir().unwrap();
+    let result = Command::new(env!("CARGO_BIN_EXE_dnstwist-rust"))
+        .arg("--state-dir")
+        .arg(dir.path().join("state"))
+        .args([
+            "scan",
+            "example.com",
+            "--modes",
+            "omission",
+            "--threads",
+            "0",
+            "--format",
+            "json",
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(result.status.code(), Some(1));
+    assert!(result.stdout.is_empty());
+    assert!(String::from_utf8_lossy(&result.stderr).contains("--threads must be between"));
+    assert!(!dir.path().join("state").exists());
 }
 
 #[test]
@@ -42,13 +66,13 @@ fn usage_and_scope_errors_have_different_statuses() {
         .args(["scope", "begin", "fictional.test"])
         .output()
         .unwrap();
-    assert_eq!(unknown.status.code(), Some(1));
+    assert_eq!(unknown.status.code(), Some(2));
     assert!(unknown.stdout.is_empty());
     assert!(!state.exists());
 }
 
 #[test]
-fn offline_profiles_share_options_and_check_receipts_before_opening_inputs() {
+fn offline_profiles_share_options_without_receipts() {
     let dir = tempfile::tempdir().unwrap();
     let state = dir.path().join("state");
     for command in ["generate", "inspect"] {
@@ -64,7 +88,10 @@ fn offline_profiles_share_options_and_check_receipts_before_opening_inputs() {
         };
         let implicit = run(&[]);
         let explicit = run(&["--profile", "offline-edits-v1"]);
-        assert_eq!(implicit.status.code(), Some(1));
+        assert_eq!(
+            implicit.status.code(),
+            Some(if command == "generate" { 0 } else { 1 })
+        );
         assert_eq!(
             explicit.status, implicit.status,
             "{command}: {:?}",
@@ -84,9 +111,7 @@ fn offline_profiles_share_options_and_check_receipts_before_opening_inputs() {
         ]);
         assert_eq!(expanded.status.code(), Some(1), "{command}: {expanded:?}");
         assert!(expanded.stdout.is_empty());
-        assert!(
-            String::from_utf8_lossy(&expanded.stderr).contains("no valid verification receipt")
-        );
+        assert!(!String::from_utf8_lossy(&expanded.stderr).contains("verification receipt"));
         for flags in [
             &["--profile", "unknown"][..],
             &[

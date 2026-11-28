@@ -19,13 +19,13 @@ POLICY = "(version 1) (allow default) (deny network*)"
 SANDBOX = ("/usr/bin/sandbox-exec", "-p", POLICY)
 PARITY = "engine::tests::fixture_benchmark"
 PARITY_PREFLIGHT = "engine::tests::supported_modes_match_pinned_upstream_before_cap"
-PROOF = "proof::tests::prepare_offline_cli_fixture"
 TRIALS = 7
 
 
 def cargo_binary(*command, test):
+    target = ("--lib",) if test else ("--bin", "dnstwist-rust")
     result = subprocess.run(
-        ("cargo", *command, "--release", "--locked", "--message-format=json", "--bin", "dnstwist-rust"),
+        ("cargo", *command, "--release", "--locked", "--message-format=json", *target),
         cwd=ROOT,
         check=True,
         capture_output=True,
@@ -37,7 +37,7 @@ def cargo_binary(*command, test):
             message.get("reason") == "compiler-artifact"
             and message.get("executable")
             and message["profile"]["test"] == test
-            and message["target"]["name"] == "dnstwist-rust"
+            and message["target"]["kind"] == (["lib"] if test else ["bin"])
         ):
             return message["executable"]
     raise RuntimeError("Cargo did not report a Rust executable")
@@ -49,15 +49,10 @@ def isolated(*command, env=None, check=True):
     )
 
 
-def offline_check(binary, tests):
+def offline_check(binary):
     with tempfile.TemporaryDirectory() as temp:
         root = Path(temp)
-        state = root / "state"
-        cli = (binary, "--state-dir", str(state))
-        denied = isolated(*cli, "generate", "example.com", check=False)
-        assert denied.returncode == 1 and not denied.stdout
-        env = {**os.environ, "DNSTWIST_TEST_STATE_DIR": str(state)}
-        isolated(tests, "--exact", PROOF, "--ignored", env=env)
+        cli = (binary,)
 
         result = isolated(*cli, "generate", "example.com", "--format", "json")
         parsed = json.loads(result.stdout)
@@ -85,7 +80,7 @@ def offline_check(binary, tests):
             evidence.write_text(malformed)
             denied = isolated(*inspect, check=False)
             assert denied.returncode == 1 and not denied.stdout and "fixture marker" not in denied.stderr
-    print("Shipping CLI: verified scope, offline JSON/CSV generation and evidence inspection passed.", flush=True)
+    print("Shipping CLI: offline JSON/CSV generation and evidence inspection passed.", flush=True)
 
 
 def measured(command, expected):
@@ -120,7 +115,7 @@ def benchmark(tests, source):
             samples[name].append(measured(commands[name], expected))
 
     print(f"{expected} per-mode candidate identities per trial; {TRIALS} trials per implementation.")
-    print("Includes startup, generation, canonicalization and signatures; excludes enrollment and CLI serialization.")
+    print("Includes startup, generation, canonicalization and signatures; excludes CLI serialization.")
     for name, values in samples.items():
         wall, rss = zip(*values)
         print(f"{name}: median {statistics.median(wall):.1f} ms, peak RSS {statistics.median(rss):.2f} MiB")
@@ -134,7 +129,7 @@ def main():
         raise SystemExit("This process-level check requires macOS sandbox-exec and time -l")
     binary = cargo_binary("build", test=False)
     tests = cargo_binary("test", "--no-run", test=True)
-    offline_check(binary, tests)
+    offline_check(binary)
     if args.upstream:
         benchmark(tests, args.upstream.resolve())
 

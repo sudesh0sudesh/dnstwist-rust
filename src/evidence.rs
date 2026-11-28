@@ -12,7 +12,7 @@ const MAX_ROWS: usize = 10_000;
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq, PartialOrd, Ord)]
 #[serde(rename_all = "snake_case")]
-pub(crate) enum Kind {
+pub enum Kind {
     Registration,
     Ct,
 }
@@ -28,7 +28,7 @@ impl Kind {
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq, PartialOrd, Ord)]
 #[serde(rename_all = "snake_case")]
-pub(crate) enum Status {
+pub enum Status {
     Registered,
     NotFound,
     Observed,
@@ -50,16 +50,16 @@ impl Status {
 
 #[derive(Debug, Deserialize, Serialize, PartialEq, Eq, PartialOrd, Ord)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct Observation {
-    pub(crate) domain: String,
-    pub(crate) kind: Kind,
-    pub(crate) source: String,
-    pub(crate) observed_at: u64,
-    pub(crate) status: Status,
+pub struct Observation {
+    pub domain: String,
+    pub kind: Kind,
+    pub source: String,
+    pub observed_at: u64,
+    pub status: Status,
 }
 
-pub(crate) type Inspection = BTreeMap<String, Vec<Observation>>;
-pub(crate) type UpstreamReport = BTreeMap<String, Map<String, Value>>;
+pub type Inspection = BTreeMap<String, Vec<Observation>>;
+pub type UpstreamReport = BTreeMap<String, Map<String, Value>>;
 
 pub(crate) fn filter_registration(batch: &mut Batch, inspection: &Inspection, status: Status) {
     batch.candidates.retain(|candidate| {
@@ -140,7 +140,7 @@ where
     source.deserialize_map(Object(PhantomData))
 }
 
-pub(crate) fn inspect(batch: &Batch, input: impl Read) -> Result<Inspection> {
+pub fn inspect(batch: &Batch, input: impl Read) -> Result<Inspection> {
     let bytes = bounded(input, MAX_BYTES, "evidence")?;
     let mut decoder = serde_json::Deserializer::from_slice(&bytes);
     let source: EvidenceFile =
@@ -188,7 +188,7 @@ pub(crate) fn inspect(batch: &Batch, input: impl Read) -> Result<Inspection> {
     Ok(matched)
 }
 
-pub(crate) fn import_upstream(batch: &Batch, input: impl Read) -> Result<UpstreamReport> {
+pub fn import_upstream(batch: &Batch, input: impl Read) -> Result<UpstreamReport> {
     let bytes = bounded(input, MAX_BYTES, "upstream report")?;
     let rows: Vec<UpstreamRow> =
         serde_json::from_slice(&bytes).map_err(|_| "invalid upstream report JSON or schema")?;
