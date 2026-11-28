@@ -1,17 +1,53 @@
-use crate::{Result, input::bounded, name::Name, store::Receipt};
+mod expanded;
+mod tables;
+
+use crate::{
+    Result,
+    input::bounded,
+    name::{Name, public_suffix},
+    store::Receipt,
+};
 use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Read;
 
-pub(crate) const PROFILE: &str = "offline-edits-v1";
-pub(crate) const MAX_CANDIDATES: usize = 200;
+pub(crate) const EXPANDED_WORK_LIMIT: usize = 65_536;
 const MAX_ATTEMPTS: usize = 16_384;
 const MAX_DICT_BYTES: usize = 64 * 1024;
 const MAX_DICT_ENTRIES: usize = 512;
+const MAX_SUFFIX_BYTES: usize = 16 * 1024;
+const MAX_SUFFIX_ENTRIES: usize = 128;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, clap::ValueEnum)]
+pub(crate) enum Profile {
+    #[default]
+    #[value(name = "offline-edits-v1")]
+    V1,
+    #[value(name = "offline-edits-v2")]
+    V2,
+}
+
+impl Profile {
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            Self::V1 => "offline-edits-v1",
+            Self::V2 => "offline-edits-v2",
+        }
+    }
+
+    pub(crate) fn modes(self) -> &'static [Mode] {
+        match self {
+            Self::V1 => &MODES[..9],
+            Self::V2 => &MODES,
+        }
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize)]
 #[serde(rename_all = "kebab-case")]
 pub(crate) enum Mode {
+    #[serde(rename = "*original")]
+    Original,
     Omission,
     Repetition,
     Transposition,
@@ -21,11 +57,38 @@ pub(crate) enum Mode {
     VowelSwap,
     Subdomain,
     Dictionary,
+    Bitsquatting,
+    Cyrillic,
+    Homoglyph,
+    Insertion,
+    Replacement,
+    TldSwap,
+    Various,
 }
+
+const MODES: [Mode; 16] = [
+    Mode::Omission,
+    Mode::Repetition,
+    Mode::Transposition,
+    Mode::Hyphenation,
+    Mode::Addition,
+    Mode::Plural,
+    Mode::VowelSwap,
+    Mode::Subdomain,
+    Mode::Dictionary,
+    Mode::Bitsquatting,
+    Mode::Cyrillic,
+    Mode::Homoglyph,
+    Mode::Insertion,
+    Mode::Replacement,
+    Mode::TldSwap,
+    Mode::Various,
+];
 
 impl Mode {
     pub(crate) fn label(self) -> &'static str {
         match self {
+            Self::Original => "*original",
             Self::Omission => "omission",
             Self::Repetition => "repetition",
             Self::Transposition => "transposition",
@@ -35,7 +98,47 @@ impl Mode {
             Self::VowelSwap => "vowel-swap",
             Self::Subdomain => "subdomain",
             Self::Dictionary => "dictionary",
+            Self::Bitsquatting => "bitsquatting",
+            Self::Cyrillic => "cyrillic",
+            Self::Homoglyph => "homoglyph",
+            Self::Insertion => "insertion",
+            Self::Replacement => "replacement",
+            Self::TldSwap => "tld-swap",
+            Self::Various => "various",
         }
+    }
+
+    pub(crate) fn alternate_suffix(self) -> bool {
+        matches!(self, Self::TldSwap | Self::Various)
+    }
+}
+
+#[derive(Clone)]
+pub(crate) struct ModeSelection(Vec<Mode>);
+
+impl ModeSelection {
+    pub(crate) fn as_slice(&self) -> &[Mode] {
+        &self.0
+    }
+}
+
+impl std::str::FromStr for ModeSelection {
+    type Err = &'static str;
+
+    fn from_str(value: &str) -> std::result::Result<Self, Self::Err> {
+        let mut modes = BTreeSet::new();
+        for part in value.split(',') {
+            let mode = MODES
+                .iter()
+                .copied()
+                .chain([Mode::Original])
+                .find(|mode| mode.label().eq_ignore_ascii_case(part.trim()))
+                .ok_or("unknown or empty candidate mode")?;
+            if !modes.insert(mode) {
+                return Err("duplicate candidate mode");
+            }
+        }
+        Ok(Self(modes.into_iter().collect()))
     }
 }
 
@@ -48,9 +151,21 @@ pub(crate) struct Candidate {
 #[derive(Debug, Serialize, PartialEq, Eq)]
 pub(crate) struct Batch {
     pub(crate) scope: String,
+    pub(crate) target: Option<String>,
     pub(crate) profile: &'static str,
-    pub(crate) truncated: bool,
     pub(crate) candidates: Vec<Candidate>,
+}
+
+impl Batch {
+    pub(crate) fn include_original(&mut self, target: &Name) {
+        self.candidates.insert(
+            0,
+            Candidate {
+                name: target.as_str().to_owned(),
+                reasons: vec![Mode::Original],
+            },
+        );
+    }
 }
 
 pub(crate) fn read_dictionary(reader: impl Read) -> Result<Vec<String>> {
@@ -60,7 +175,7 @@ pub(crate) fn read_dictionary(reader: impl Read) -> Result<Vec<String>> {
     for (index, entry) in text
         .lines()
         .map(str::trim)
-        .filter(|line| !line.is_empty())
+        .filter(|line| !line.is_empty() && !line.starts_with("//"))
         .enumerate()
     {
         if index >= MAX_DICT_ENTRIES {
@@ -77,11 +192,62 @@ pub(crate) fn read_dictionary(reader: impl Read) -> Result<Vec<String>> {
     Ok(dictionary.into_iter().collect())
 }
 
-pub(crate) fn generate(receipt: &Receipt, dictionary: &[String]) -> Result<Batch> {
-    collect(receipt.name(), dictionary)
+pub(crate) fn read_suffixes(reader: impl Read) -> Result<BTreeSet<String>> {
+    let bytes = bounded(reader, MAX_SUFFIX_BYTES, "suffix dictionary")?;
+    let text = std::str::from_utf8(&bytes).map_err(|_| "suffix dictionary must be UTF-8")?;
+    let mut suffixes = BTreeSet::new();
+    for (index, entry) in text
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty() && !line.starts_with("//"))
+        .enumerate()
+    {
+        if index >= MAX_SUFFIX_ENTRIES {
+            return Err("suffix dictionary exceeds the entry limit".into());
+        }
+        suffixes.insert(public_suffix(entry).ok_or("invalid public suffix dictionary entry")?);
+    }
+    Ok(suffixes)
 }
 
-fn collect(scope: &Name, dictionary: &[String]) -> Result<Batch> {
+pub(crate) fn generate(
+    receipt: &Receipt,
+    target: &Name,
+    dictionary: &[String],
+    profile: Profile,
+    modes: &[Mode],
+    alternates: &BTreeSet<String>,
+    work_limit: usize,
+) -> Result<Batch> {
+    collect(
+        receipt.name(),
+        target,
+        dictionary,
+        profile,
+        modes,
+        alternates,
+        work_limit,
+    )
+}
+
+fn collect(
+    scope: &Name,
+    target: &Name,
+    dictionary: &[String],
+    profile: Profile,
+    modes: &[Mode],
+    alternates: &BTreeSet<String>,
+    work_limit: usize,
+) -> Result<Batch> {
+    let subdomain = if target == scope {
+        ""
+    } else {
+        target
+            .as_str()
+            .strip_suffix(scope.as_str())
+            .and_then(|prefix| prefix.strip_suffix('.'))
+            .ok_or("target is outside the verified scope")?
+    };
     let suffix = scope.suffix().ok_or("scope suffix is unavailable")?;
     let label = scope
         .as_str()
@@ -91,16 +257,36 @@ fn collect(scope: &Name, dictionary: &[String]) -> Result<Batch> {
     let (label, result) = idna::domain_to_unicode(label);
     result.map_err(|_| "invalid scope label")?;
     let mut collector = Collector {
-        scope,
+        target,
         suffix,
-        attempts_left: MAX_ATTEMPTS,
+        alternates,
+        v1_work: (profile == Profile::V1).then_some(Work(MAX_ATTEMPTS)),
         names: BTreeMap::new(),
     };
-    edits(&label, dictionary, |mode, variant| {
-        collector.propose(mode, &variant)
-    })?;
-    let mut candidates: Vec<_> = collector
-        .names
+    let work = (profile == Profile::V2).then_some(Work(work_limit));
+    let mut rules = Rules::new(
+        modes,
+        suffix,
+        work,
+        |mode, proposed_suffix: &str, variant: String| {
+            collector.propose(mode, proposed_suffix, &variant)
+        },
+    )
+    .with_subdomain(subdomain);
+    edits(&label, dictionary, &mut rules)?;
+    if profile == Profile::V2 {
+        expanded::edits(&label, alternates, &mut rules)?;
+    }
+    Ok(ranked_batch(scope, target, profile, collector.names))
+}
+
+fn ranked_batch(
+    scope: &Name,
+    target: &Name,
+    profile: Profile,
+    names: BTreeMap<Name, BTreeSet<Mode>>,
+) -> Batch {
+    let mut candidates: Vec<_> = names
         .into_iter()
         .map(|(name, reasons)| Candidate {
             name: name.as_str().to_owned(),
@@ -112,32 +298,34 @@ fn collect(scope: &Name, dictionary: &[String]) -> Result<Batch> {
             .cmp(&b.reasons[0])
             .then_with(|| a.name.cmp(&b.name))
     });
-    let truncated = candidates.len() > MAX_CANDIDATES;
-    candidates.truncate(MAX_CANDIDATES);
-    Ok(Batch {
+    Batch {
         scope: scope.as_str().to_string(),
-        profile: PROFILE,
-        truncated,
+        target: (target != scope).then(|| target.as_str().to_owned()),
+        profile: profile.label(),
         candidates,
-    })
+    }
 }
 
 struct Collector<'a> {
-    scope: &'a Name,
+    target: &'a Name,
     suffix: &'a str,
-    attempts_left: usize,
+    alternates: &'a BTreeSet<String>,
+    v1_work: Option<Work>,
     names: BTreeMap<Name, BTreeSet<Mode>>,
 }
 
 impl Collector<'_> {
-    fn propose(&mut self, mode: Mode, variant: &str) -> Result<()> {
-        self.attempts_left = self
-            .attempts_left
-            .checked_sub(1)
-            .ok_or("candidate work limit exceeded")?;
-        if let Ok(candidate) = Name::parse(&format!("{variant}.{}", self.suffix))
-            && &candidate != self.scope
-            && allowed_suffix(&candidate, self.suffix)
+    fn propose(&mut self, mode: Mode, suffix: &str, variant: &str) -> Result<()> {
+        if let Some(work) = &mut self.v1_work {
+            work.charge()?;
+        }
+        if let Ok(candidate) = Name::parse(&format!("{variant}.{suffix}"))
+            && &candidate != self.target
+            && let Some(effective) = eligible_suffix(&candidate)
+            // A `various` literal can retain extra labels from the source suffix.
+            && (mode == Mode::Various || effective == suffix)
+            && (effective == self.suffix
+                || (mode.alternate_suffix() && self.alternates.contains(effective)))
         {
             self.names.entry(candidate).or_default().insert(mode);
         }
@@ -145,42 +333,121 @@ impl Collector<'_> {
     }
 }
 
-fn allowed_suffix(name: &Name, suffix: &str) -> bool {
-    name.suffix() == Some(suffix) && psl::domain_str(name.as_str()).is_some()
+struct Work(usize);
+
+impl Work {
+    fn charge(&mut self) -> Result<()> {
+        self.0 = self
+            .0
+            .checked_sub(1)
+            .ok_or("candidate work limit exceeded")?;
+        Ok(())
+    }
+}
+
+struct Rules<'a, F> {
+    modes: &'a [Mode],
+    suffix: &'a str,
+    subdomain: &'a str,
+    work: Option<Work>,
+    emit: F,
+}
+
+impl<'a, F: FnMut(Mode, &str, String) -> Result<()>> Rules<'a, F> {
+    fn new(modes: &'a [Mode], suffix: &'a str, work: Option<Work>, emit: F) -> Self {
+        Self {
+            modes,
+            suffix,
+            subdomain: "",
+            work,
+            emit,
+        }
+    }
+
+    fn with_subdomain(mut self, subdomain: &'a str) -> Self {
+        self.subdomain = subdomain;
+        self
+    }
+
+    fn enabled(&self, mode: Mode) -> bool {
+        self.modes.contains(&mode)
+    }
+
+    fn charge(&mut self) -> Result<()> {
+        if let Some(work) = &mut self.work {
+            work.charge()?;
+        }
+        Ok(())
+    }
+
+    fn propose(&mut self, mode: Mode, variant: impl FnOnce() -> String) -> Result<()> {
+        self.propose_at(mode, self.suffix, variant)
+    }
+
+    fn propose_at(
+        &mut self,
+        mode: Mode,
+        suffix: &str,
+        variant: impl FnOnce() -> String,
+    ) -> Result<()> {
+        if self.enabled(mode) {
+            self.charge()?;
+            self.emit_with_subdomain(mode, suffix, variant())?;
+        }
+        Ok(())
+    }
+
+    fn emit_with_subdomain(&mut self, mode: Mode, suffix: &str, variant: String) -> Result<()> {
+        let variant = match (self.subdomain.is_empty(), variant.is_empty()) {
+            (true, _) => variant,
+            (_, true) => self.subdomain.to_owned(),
+            _ => format!("{}.{variant}", self.subdomain),
+        };
+        (self.emit)(mode, suffix, variant)
+    }
+
+    fn propose_joined(&mut self, variant: impl FnOnce() -> String) -> Result<()> {
+        self.charge()?;
+        (self.emit)(Mode::Various, self.suffix, variant())
+    }
+}
+
+fn eligible_suffix(name: &Name) -> Option<&str> {
+    let suffix = name.suffix()?;
+    psl::domain_str(name.as_str())?;
+    Some(suffix)
 }
 
 fn edits(
     label: &str,
     dictionary: &[String],
-    mut emit: impl FnMut(Mode, String) -> Result<()>,
+    rules: &mut Rules<'_, impl FnMut(Mode, &str, String) -> Result<()>>,
 ) -> Result<()> {
     let letters: Vec<char> = label.chars().collect();
     for index in 0..letters.len() {
         let (left, right) = letters.split_at(index);
-        emit(Mode::Omission, changed(left, [], &right[1..]))?;
-        emit(Mode::Repetition, changed(left, [right[0]], right))?;
+        rules.propose(Mode::Omission, || changed(left, [], &right[1..]))?;
+        rules.propose(Mode::Repetition, || changed(left, [right[0]], right))?;
     }
     for index in 1..letters.len() {
         let (left, right) = letters.split_at(index - 1);
-        emit(
-            Mode::Transposition,
-            changed(left, [right[1], right[0]], &right[2..]),
-        )?;
+        rules.propose(Mode::Transposition, || {
+            changed(left, [right[1], right[0]], &right[2..])
+        })?;
         let (left, right) = letters.split_at(index);
-        emit(Mode::Hyphenation, changed(left, ['-'], right))?;
+        rules.propose(Mode::Hyphenation, || changed(left, ['-'], right))?;
         if right.len() > 1 && left.last() != Some(&'-') && right[0] != '-' {
-            emit(Mode::Subdomain, changed(left, ['.'], right))?;
+            rules.propose(Mode::Subdomain, || changed(left, ['.'], right))?;
         }
     }
 
     for added in "0123456789abcdefghijklmnopqrstuvwxyz".chars() {
-        emit(Mode::Addition, format!("{label}{added}"))?;
+        rules.propose(Mode::Addition, || format!("{label}{added}"))?;
         for (index, &letter) in letters.iter().enumerate() {
             if letter == '-' {
-                emit(
-                    Mode::Addition,
-                    changed(&letters[..index], [added], &letters[index..]),
-                )?;
+                rules.propose(Mode::Addition, || {
+                    changed(&letters[..index], [added], &letters[index..])
+                })?;
             }
         }
     }
@@ -191,37 +458,31 @@ fn edits(
             } else {
                 "s"
             };
-            emit(
-                Mode::Plural,
-                changed(&letters[..=index], plural.chars(), &letters[index + 1..]),
-            )?;
+            rules.propose(Mode::Plural, || {
+                changed(&letters[..=index], plural.chars(), &letters[index + 1..])
+            })?;
         }
         if "aeiou".contains(letter) {
             for vowel in "aeiou".chars() {
-                emit(
-                    Mode::VowelSwap,
-                    changed(&letters[..index], [vowel], &letters[index + 1..]),
-                )?;
+                rules.propose(Mode::VowelSwap, || {
+                    changed(&letters[..index], [vowel], &letters[index + 1..])
+                })?;
             }
         }
     }
 
     for word in dictionary {
         if !(label.starts_with(word) && label.ends_with(word)) {
-            for variant in [
-                format!("{label}-{word}"),
-                format!("{label}{word}"),
-                format!("{word}-{label}"),
-                format!("{word}{label}"),
-            ] {
-                emit(Mode::Dictionary, variant)?;
-            }
+            rules.propose(Mode::Dictionary, || format!("{label}-{word}"))?;
+            rules.propose(Mode::Dictionary, || format!("{label}{word}"))?;
+            rules.propose(Mode::Dictionary, || format!("{word}-{label}"))?;
+            rules.propose(Mode::Dictionary, || format!("{word}{label}"))?;
         }
         if let (Some((prefix, _)), Some((_, suffix))) =
             (label.rsplit_once('-'), label.split_once('-'))
         {
-            emit(Mode::Dictionary, format!("{prefix}-{word}"))?;
-            emit(Mode::Dictionary, format!("{word}-{suffix}"))?;
+            rules.propose(Mode::Dictionary, || format!("{prefix}-{word}"))?;
+            rules.propose(Mode::Dictionary, || format!("{word}-{suffix}"))?;
         }
     }
     Ok(())
@@ -260,15 +521,20 @@ mod tests {
             let (label, status) = idna::domain_to_unicode(label);
             status.unwrap();
             let mut output: BTreeMap<Mode, BTreeSet<Name>> = BTreeMap::new();
-            edits(&label, &words, |mode, variant| {
-                if let Ok(name) = Name::parse(&format!("{variant}.{suffix}"))
-                    && name.as_str() != domain
-                {
-                    output.entry(mode).or_default().insert(name);
-                }
-                Ok(())
-            })
-            .unwrap();
+            let mut rules = Rules::new(
+                Profile::V1.modes(),
+                suffix,
+                None,
+                |mode, suffix: &str, variant: String| {
+                    if let Ok(name) = Name::parse(&format!("{variant}.{suffix}"))
+                        && name.as_str() != domain
+                    {
+                        output.entry(mode).or_default().insert(name);
+                    }
+                    Ok(())
+                },
+            );
+            edits(&label, &words, &mut rules).unwrap();
             for mode in MODES {
                 let names = output.get(&mode);
                 let mut digest = Sha256::new();
@@ -303,6 +569,82 @@ mod tests {
     }
 
     #[test]
+    fn expanded_rules_match_pinned_upstream_before_production_filters() {
+        let mut expected = include_str!("../tests/fixtures/expanded-parity.tsv").lines();
+        let words = ["a".into(), "guide".into()];
+        let alternates = ["com", "net", "org", "co.uk"]
+            .map(str::to_string)
+            .into_iter()
+            .collect();
+        for (subdomain, label, suffix) in [
+            ("", "example", "com"),
+            ("", "example", "net"),
+            ("", "aab-c", "test"),
+            ("", "aa", "test"),
+            ("", "xn--caf-dma", "test"),
+            ("", "xn--strae-oqa", "test"),
+            ("", "aab", "example.test"),
+            ("x.y", "example", "com"),
+            ("www", "a", "test"),
+        ] {
+            let input = [subdomain, label, suffix]
+                .into_iter()
+                .filter(|part| !part.is_empty())
+                .collect::<Vec<_>>()
+                .join(".");
+            let (label, status) = idna::domain_to_unicode(label);
+            status.unwrap();
+            let mut raw: BTreeMap<Mode, BTreeSet<Name>> = BTreeMap::new();
+            let mut rules = Rules::new(
+                Profile::V2.modes(),
+                suffix,
+                Some(Work(EXPANDED_WORK_LIMIT)),
+                |mode, suffix: &str, variant: String| {
+                    if let Ok(name) = Name::parse(&format!("{variant}.{suffix}"))
+                        && name.as_str() != input
+                    {
+                        raw.entry(mode).or_default().insert(name);
+                    }
+                    Ok(())
+                },
+            )
+            .with_subdomain(subdomain);
+            edits(&label, &words, &mut rules).unwrap();
+            expanded::edits(&label, &alternates, &mut rules).unwrap();
+            let empty = BTreeSet::new();
+            let union: BTreeSet<_> = raw.values().flatten().cloned().collect();
+            for (mode, names) in Profile::V2
+                .modes()
+                .iter()
+                .map(|mode| (mode.label(), raw.get(mode).unwrap_or(&empty)))
+                .chain([("*union", &union)])
+            {
+                let mut digest = Sha256::new();
+                for name in names {
+                    digest.update(name.as_str());
+                    digest.update(b"\n");
+                }
+                let actual = format!("{input}\t{mode}\t{}\t{:x}", names.len(), digest.finalize());
+                assert_eq!(Some(actual.as_str()), expected.next(), "{input}: {mode}");
+            }
+        }
+        assert_eq!(expected.next(), None);
+    }
+
+    fn collect_v1(scope: &Name, words: &[String]) -> Batch {
+        collect(
+            scope,
+            scope,
+            words,
+            Profile::V1,
+            Profile::V1.modes(),
+            &BTreeSet::new(),
+            EXPANDED_WORK_LIMIT,
+        )
+        .unwrap()
+    }
+
+    #[test]
     #[ignore = "process-level performance fixture; run via tools/benchmark.py"]
     fn fixture_benchmark() {
         let expected: Vec<_> = include_str!("../tests/fixtures/parity.tsv")
@@ -321,20 +663,19 @@ mod tests {
     }
 
     #[test]
-    fn ranking_and_work_limits_are_deterministic() {
+    fn ranking_is_deterministic_for_a_large_result_set() {
         let scope = Name::registrable("example.com").unwrap();
         let dictionary: Vec<_> = (0..100).map(|i| format!("term{i:03}")).collect();
-        let full = collect(&scope, &dictionary).unwrap();
-        assert_eq!(full.candidates.len(), MAX_CANDIDATES);
-        assert!(full.truncated);
-        assert_eq!(full, collect(&scope, &dictionary).unwrap());
+        let full = collect_v1(&scope, &dictionary);
+        assert_eq!(full.candidates.len(), 481);
+        assert_eq!(full, collect_v1(&scope, &dictionary));
         assert_eq!(full.candidates[0].reasons[0], Mode::Omission);
     }
 
     #[test]
     fn canonical_output_excludes_the_scope_and_keeps_multiple_reasons() {
         let scope = Name::registrable("example.com").unwrap();
-        let report = collect(&scope, &["a".into()]).unwrap();
+        let report = collect_v1(&scope, &["a".into()]);
         assert!(
             !report
                 .candidates
@@ -353,15 +694,26 @@ mod tests {
     fn rejected_and_duplicate_proposals_spend_the_same_budget() {
         let scope = Name::registrable("example.com").unwrap();
         let mut collector = Collector {
-            scope: &scope,
+            target: &scope,
             suffix: "com",
-            attempts_left: 3,
+            alternates: &BTreeSet::new(),
+            v1_work: Some(Work(3)),
             names: BTreeMap::new(),
         };
-        collector.propose(Mode::Omission, "-invalid").unwrap();
-        collector.propose(Mode::Repetition, "eexample").unwrap();
-        collector.propose(Mode::Repetition, "eexample").unwrap();
-        assert!(collector.propose(Mode::Repetition, "another").is_err());
+        collector
+            .propose(Mode::Omission, "com", "-invalid")
+            .unwrap();
+        collector
+            .propose(Mode::Repetition, "com", "eexample")
+            .unwrap();
+        collector
+            .propose(Mode::Repetition, "com", "eexample")
+            .unwrap();
+        assert!(
+            collector
+                .propose(Mode::Repetition, "com", "another")
+                .is_err()
+        );
         assert_eq!(collector.names.len(), 1);
     }
 
@@ -370,13 +722,10 @@ mod tests {
         let inside = Name::parse("one.two.github.io").unwrap();
         let near_match = Name::parse("two.github.io.example.com").unwrap();
         let other = Name::parse("two.example.io").unwrap();
-        assert!(allowed_suffix(&inside, "github.io"));
-        assert!(!allowed_suffix(&near_match, "github.io"));
-        assert!(!allowed_suffix(&other, "github.io"));
-        assert!(!allowed_suffix(
-            &Name::parse("github.io").unwrap(),
-            "github.io"
-        ));
+        assert_eq!(eligible_suffix(&inside), Some("github.io"));
+        assert_eq!(eligible_suffix(&near_match), Some("com"));
+        assert_eq!(eligible_suffix(&other), Some("io"));
+        assert_eq!(eligible_suffix(&Name::parse("github.io").unwrap()), None);
     }
 
     #[test]
@@ -391,5 +740,224 @@ mod tests {
             read_dictionary("CAFÉ\ncafé\n".as_bytes()).unwrap(),
             ["café"]
         );
+    }
+
+    #[test]
+    fn reads_dnstwist_style_dictionary_comments() {
+        let input = b"// language dictionary\r\n\r\n  // second header\r\nsample\r\nword\r\n";
+        assert_eq!(
+            read_dictionary(input.as_slice()).unwrap(),
+            ["sample", "word"]
+        );
+        assert!(read_dictionary(b"sample//unexpected\n".as_slice()).is_err());
+    }
+
+    #[test]
+    fn bundled_language_dictionaries_load_without_preprocessing() {
+        for (input, expected_words) in [
+            (include_str!("../dictionaries/english.dict"), 52),
+            (include_str!("../dictionaries/french.dict"), 22),
+            (include_str!("../dictionaries/polish.dict"), 4),
+        ] {
+            assert_eq!(
+                read_dictionary(input.as_bytes()).unwrap().len(),
+                expected_words
+            );
+        }
+    }
+
+    #[test]
+    fn suffix_lists_load_atomically_with_exact_public_entries() {
+        let common = include_str!("../dictionaries/common_tlds.dict");
+        let abused = include_str!("../dictionaries/abused_tlds.dict");
+        assert_eq!(read_suffixes(common.as_bytes()).unwrap().len(), 98);
+        assert_eq!(read_suffixes(abused.as_bytes()).unwrap().len(), 22);
+        assert!(read_suffixes(format!("{common}\nza\n").as_bytes()).is_err());
+        assert_eq!(
+            read_suffixes(b"// header\r\n COM \r\ncom\r\nco.uk\r\n".as_slice()).unwrap(),
+            ["co.uk".to_owned(), "com".to_owned()].into()
+        );
+        assert!(
+            read_suffixes(b"// no selections\n".as_slice())
+                .unwrap()
+                .is_empty()
+        );
+        for entry in [
+            "github.io",
+            "example.com",
+            "com.",
+            ".com",
+            "com..br",
+            "example.test",
+            "_com",
+        ] {
+            assert!(
+                read_suffixes(format!("com\n{entry}\n").as_bytes()).is_err(),
+                "{entry}"
+            );
+        }
+        assert!(read_suffixes("com\n".repeat(129).as_bytes()).is_err());
+        assert!(read_suffixes(vec![b'a'; MAX_SUFFIX_BYTES + 1].as_slice()).is_err());
+    }
+
+    #[test]
+    fn expanded_collector_admits_only_selected_effective_suffixes() {
+        let scope = Name::registrable("example.github.io").unwrap();
+        let alternates = ["io".to_owned(), "jp".to_owned(), "net".to_owned()].into();
+        let mut collector = Collector {
+            target: &scope,
+            suffix: "github.io",
+            alternates: &alternates,
+            v1_work: None,
+            names: BTreeMap::new(),
+        };
+        collector
+            .propose(Mode::Omission, "github.io", "xample")
+            .unwrap();
+        collector.propose(Mode::Various, "net", "xample").unwrap();
+        collector.propose(Mode::TldSwap, "net", "xample").unwrap();
+        collector.propose(Mode::Insertion, "net", "xample").unwrap();
+        collector
+            .propose(Mode::TldSwap, "io", "one.github")
+            .unwrap();
+        collector.propose(Mode::TldSwap, "io", "github").unwrap();
+        collector
+            .propose(Mode::TldSwap, "jp", "one.two.kawasaki")
+            .unwrap();
+        collector.propose(Mode::TldSwap, "com", "xample").unwrap();
+        collector
+            .propose(Mode::Repetition, "github.io", "example")
+            .unwrap();
+        let batch = ranked_batch(&scope, &scope, Profile::V2, collector.names);
+        assert_eq!(batch.candidates.len(), 2);
+        assert_eq!(batch.candidates[0].name, "xample.github.io");
+        assert_eq!(batch.candidates[1].name, "xample.net");
+        assert_eq!(batch.candidates[1].reasons, [Mode::TldSwap, Mode::Various]);
+    }
+
+    #[test]
+    fn expanded_generation_applies_alternates_only_when_selected() {
+        let scope = Name::registrable("example.net").unwrap();
+        let modes = [Mode::TldSwap, Mode::Various];
+        let generate = |suffixes| {
+            collect(
+                &scope,
+                &scope,
+                &[],
+                Profile::V2,
+                &modes,
+                &suffixes,
+                EXPANDED_WORK_LIMIT,
+            )
+            .unwrap()
+        };
+        let same_suffix = generate(BTreeSet::new());
+        assert_eq!(same_suffix.candidates.len(), 1);
+        assert_eq!(same_suffix.candidates[0].name, "examplenet.net");
+        assert_eq!(same_suffix.candidates[0].reasons, [Mode::Various]);
+
+        let selected = generate(["com".into()].into());
+        assert_eq!(
+            selected
+                .candidates
+                .into_iter()
+                .map(|row| (row.name, row.reasons))
+                .collect::<Vec<_>>(),
+            [
+                ("example.com".into(), vec![Mode::TldSwap]),
+                ("example-net.com".into(), vec![Mode::Various]),
+                ("examplenet.com".into(), vec![Mode::Various]),
+                ("examplenet.net".into(), vec![Mode::Various]),
+            ]
+        );
+    }
+
+    #[test]
+    fn various_uses_the_effective_suffix_of_a_complete_literal() {
+        // Exercise the composite-suffix rule on reserved names with a test-only
+        // suffix split. The complete literals resolve to the PSL suffix "com".
+        let scope = Name::parse("aab.branch.example.com").unwrap();
+        let suffix = "branch.example.com";
+        for (alternates, expected) in [
+            (BTreeSet::new(), vec![]),
+            (
+                BTreeSet::from(["com".into()]),
+                vec!["aab.com", "aabbranch.example.com"],
+            ),
+        ] {
+            let mut collector = Collector {
+                target: &scope,
+                suffix,
+                alternates: &alternates,
+                v1_work: None,
+                names: BTreeMap::new(),
+            };
+            let mut rules = Rules::new(
+                &[Mode::Various],
+                suffix,
+                Some(Work(EXPANDED_WORK_LIMIT)),
+                |mode, proposed_suffix: &str, variant: String| {
+                    collector.propose(mode, proposed_suffix, &variant)
+                },
+            );
+            expanded::edits("aab", &alternates, &mut rules).unwrap();
+            let actual: Vec<_> = collector.names.keys().map(Name::as_str).collect();
+            assert_eq!(actual, expected);
+        }
+    }
+
+    #[test]
+    fn expanded_counter_charges_before_duplicate_and_invalid_candidates_are_built() {
+        let scope = Name::registrable("example.com").unwrap();
+        let alternates = BTreeSet::new();
+        let mut collector = Collector {
+            target: &scope,
+            suffix: "com",
+            alternates: &alternates,
+            v1_work: None,
+            names: BTreeMap::new(),
+        };
+        let mut rules = Rules::new(
+            &[Mode::Omission],
+            "com",
+            Some(Work(EXPANDED_WORK_LIMIT)),
+            |mode, suffix: &str, variant: String| collector.propose(mode, suffix, &variant),
+        );
+        for _ in 0..(EXPANDED_WORK_LIMIT / 2) {
+            rules.propose(Mode::Omission, || "-invalid".into()).unwrap();
+            rules.propose(Mode::Omission, || "exmple".into()).unwrap();
+        }
+        let denied = rules.propose(Mode::Omission, || panic!("constructed beyond budget"));
+        assert_eq!(
+            denied.unwrap_err().to_string(),
+            "candidate work limit exceeded"
+        );
+        assert_eq!(collector.names.len(), 1);
+    }
+
+    #[test]
+    fn homoglyph_work_stops_in_both_passes_before_accumulating_an_unbounded_set() {
+        let mut first_pass = Rules::new(
+            &[Mode::Homoglyph],
+            "test",
+            Some(Work(1)),
+            |_, _: &str, _: String| panic!("first pass exhausted before any final proposals"),
+        );
+        assert!(expanded::edits("aaaaaaaa", &BTreeSet::new(), &mut first_pass).is_err());
+
+        let mut sent = 0;
+        let mut second_pass = Rules::new(
+            &[Mode::Homoglyph],
+            "test",
+            Some(Work(EXPANDED_WORK_LIMIT)),
+            |_, _: &str, _: String| {
+                sent += 1;
+                Ok(())
+            },
+        );
+        let failure =
+            expanded::edits(&"a".repeat(63), &BTreeSet::new(), &mut second_pass).unwrap_err();
+        assert_eq!(failure.to_string(), "candidate work limit exceeded");
+        assert!((1..EXPANDED_WORK_LIMIT).contains(&sent));
     }
 }

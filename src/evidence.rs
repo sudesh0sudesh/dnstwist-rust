@@ -1,6 +1,7 @@
 use crate::{Result, engine::Batch, input::bounded, name::Name};
 use serde::de::{MapAccess, Visitor, value::MapAccessDeserializer};
 use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::io::Read;
@@ -58,6 +59,22 @@ pub(crate) struct Observation {
 }
 
 pub(crate) type Inspection = BTreeMap<String, Vec<Observation>>;
+pub(crate) type UpstreamReport = BTreeMap<String, Map<String, Value>>;
+
+pub(crate) fn filter_registration(batch: &mut Batch, inspection: &Inspection, status: Status) {
+    batch.candidates.retain(|candidate| {
+        let Some(rows) = inspection.get(&candidate.name) else {
+            return false;
+        };
+        let registration = rows.iter().filter(|row| row.kind == Kind::Registration);
+        let latest = registration.clone().map(|row| row.observed_at).max();
+        latest.is_some_and(|latest| {
+            registration
+                .filter(|row| row.observed_at == latest)
+                .all(|row| row.status == status)
+        })
+    });
+}
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -69,6 +86,37 @@ struct EvidenceFile {
 #[derive(Deserialize)]
 #[serde(transparent)]
 struct ObjectObservation(#[serde(deserialize_with = "object")] Observation);
+
+struct UpstreamRow(Map<String, Value>);
+
+impl<'de> Deserialize<'de> for UpstreamRow {
+    fn deserialize<D: serde::Deserializer<'de>>(source: D) -> std::result::Result<Self, D::Error> {
+        struct RowVisitor;
+
+        impl<'de> Visitor<'de> for RowVisitor {
+            type Value = UpstreamRow;
+
+            fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+                formatter.write_str("an upstream report object with unique fields")
+            }
+
+            fn visit_map<A: MapAccess<'de>>(
+                self,
+                mut map: A,
+            ) -> std::result::Result<Self::Value, A::Error> {
+                let mut row = Map::new();
+                while let Some((key, value)) = map.next_entry()? {
+                    if row.insert(key, value).is_some() {
+                        return Err(serde::de::Error::custom("duplicate upstream report field"));
+                    }
+                }
+                Ok(UpstreamRow(row))
+            }
+        }
+
+        source.deserialize_map(RowVisitor)
+    }
+}
 
 fn object<'de, D, T>(source: D) -> std::result::Result<T, D::Error>
 where
@@ -104,11 +152,7 @@ pub(crate) fn inspect(batch: &Batch, input: impl Read) -> Result<Inspection> {
         return Err("unsupported evidence version or record count".into());
     }
 
-    let candidates: BTreeSet<_> = batch
-        .candidates
-        .iter()
-        .map(|row| row.name.as_str())
-        .collect();
+    let candidates = candidate_names(batch);
     let mut unique = BTreeSet::new();
     for ObjectObservation(mut row) in source.rows {
         let domain = Name::parse(&row.domain).map_err(|_| "invalid evidence domain")?;
@@ -144,16 +188,70 @@ pub(crate) fn inspect(batch: &Batch, input: impl Read) -> Result<Inspection> {
     Ok(matched)
 }
 
+pub(crate) fn import_upstream(batch: &Batch, input: impl Read) -> Result<UpstreamReport> {
+    let bytes = bounded(input, MAX_BYTES, "upstream report")?;
+    let rows: Vec<UpstreamRow> =
+        serde_json::from_slice(&bytes).map_err(|_| "invalid upstream report JSON or schema")?;
+    if rows.len() > MAX_ROWS {
+        return Err("upstream report exceeds the record count limit".into());
+    }
+
+    let candidates = candidate_names(batch);
+    let mut report = UpstreamReport::new();
+    for UpstreamRow(row) in rows {
+        let domain = row
+            .get("domain")
+            .and_then(Value::as_str)
+            .ok_or("upstream report row requires a domain")?;
+        let domain = Name::parse(domain).map_err(|_| "invalid upstream report domain")?;
+        let text = |value: &Value| value.as_str().is_some_and(|s| s.len() <= 1024);
+        let mut details = Map::new();
+        for (key, value) in row {
+            let valid = match key.as_str() {
+                "dns_a" | "dns_aaaa" | "dns_ns" | "dns_mx" => value
+                    .as_array()
+                    .is_some_and(|records| records.iter().all(text)),
+                "geoip" | "whois_registrar" | "whois_created" | "banner_http" | "banner_smtp" => {
+                    text(&value)
+                }
+                "ssdeep" | "tlsh" | "phash" => value.as_u64().is_some_and(|score| score <= 100),
+                "mx_spy" => value.is_boolean(),
+                _ => continue,
+            };
+            if !valid {
+                return Err("invalid upstream report observation".into());
+            }
+            details.insert(key, value);
+        }
+        if !details.is_empty()
+            && candidates.contains(domain.as_str())
+            && let Some(previous) = report.insert(domain.as_str().to_owned(), details)
+            && report[domain.as_str()] != previous
+        {
+            return Err("conflicting upstream report rows for one domain".into());
+        }
+    }
+    Ok(report)
+}
+
+fn candidate_names(batch: &Batch) -> BTreeSet<&str> {
+    batch
+        .candidates
+        .iter()
+        .map(|row| row.name.as_str())
+        .collect()
+}
+
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
-    use crate::engine::{Candidate, Mode, PROFILE};
+    use crate::engine::{Candidate, Mode, Profile};
 
     pub(crate) fn sample_batch() -> Batch {
         Batch {
             scope: "example.com".into(),
-            profile: PROFILE,
-            truncated: false,
+            target: None,
+            profile: Profile::V1.label(),
             candidates: vec![Candidate {
                 name: "exmple.com".into(),
                 reasons: vec![Mode::Omission],
@@ -214,5 +312,18 @@ pub(crate) mod tests {
         assert!(inspect(&batch, row.as_slice()).is_err());
         let empty = br#"{"version":1,"rows":[]}"#;
         assert!(inspect(&batch, empty.as_slice()).unwrap().is_empty());
+    }
+
+    #[test]
+    fn upstream_report_rejects_ambiguous_observation_owners() {
+        let batch = sample_batch();
+        for input in [
+            br#"[{"domain":"example.org","domain":"exmple.com","phash":90}]"#.as_slice(),
+            br#"[{"domain":"exmple.com","phash":10,"phash":90}]"#.as_slice(),
+            br#"[{"domain":"exmple.com","phash":10},{"domain":"EXMPLE.COM.","phash":90}]"#
+                .as_slice(),
+        ] {
+            assert!(import_upstream(&batch, input).is_err());
+        }
     }
 }

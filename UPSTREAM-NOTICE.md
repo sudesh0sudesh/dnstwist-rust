@@ -5,5 +5,13 @@ The compatible offline edit behaviors and reference data derive from
 revision `341395377f40761fe4152f43fd18eea757b6069a`, licensed under
 Apache License 2.0. See `LICENSE`.
 
+`dictionaries/english.dict`, `dictionaries/french.dict`, and
+`dictionaries/polish.dict` are unmodified from that revision.
+`dictionaries/abused_tlds.dict` is also unmodified.
+`dictionaries/common_tlds.dict` omits one entry, `za`, which the pinned
+Public Suffix List does not recognize as an exact ICANN suffix.
+`src/engine/tables.rs` transcribes the upstream homoglyph, Cyrillic, and
+keyboard substitution tables.
+
 This project rewrites the supported behavior in Rust. The upstream Python
 implementation is used only as an external test and benchmark reference.

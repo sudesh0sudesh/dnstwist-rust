@@ -46,3 +46,90 @@ fn usage_and_scope_errors_have_different_statuses() {
     assert!(unknown.stdout.is_empty());
     assert!(!state.exists());
 }
+
+#[test]
+fn offline_profiles_share_options_and_check_receipts_before_opening_inputs() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = dir.path().join("state");
+    for command in ["generate", "inspect"] {
+        let run = |flags: &[&str]| {
+            let mut cli = Command::new(env!("CARGO_BIN_EXE_dnstwist-rust"));
+            cli.arg("--state-dir")
+                .arg(&state)
+                .args([command, "example.com"]);
+            if command == "inspect" {
+                cli.args(["--evidence", "missing-evidence"]);
+            }
+            cli.args(flags).output().unwrap()
+        };
+        let implicit = run(&[]);
+        let explicit = run(&["--profile", "offline-edits-v1"]);
+        assert_eq!(implicit.status.code(), Some(1));
+        assert_eq!(
+            explicit.status, implicit.status,
+            "{command}: {:?}",
+            explicit
+        );
+        assert_eq!(explicit.stdout, implicit.stdout);
+        assert_eq!(explicit.stderr, implicit.stderr);
+        let expanded = run(&[
+            "--profile",
+            "offline-edits-v2",
+            "--modes",
+            "tld-swap,omission",
+            "--dictionary",
+            "missing-words",
+            "--tld-dictionary",
+            "missing-suffixes",
+        ]);
+        assert_eq!(expanded.status.code(), Some(1), "{command}: {expanded:?}");
+        assert!(expanded.stdout.is_empty());
+        assert!(
+            String::from_utf8_lossy(&expanded.stderr).contains("no valid verification receipt")
+        );
+        for flags in [
+            &["--profile", "unknown"][..],
+            &[
+                "--profile",
+                "offline-edits-v2",
+                "--profile",
+                "offline-edits-v2",
+            ],
+            &["--modes", "omission"],
+            &["--tld-dictionary", "missing-suffixes"],
+            &["--profile", "offline-edits-v2", "--modes", ""],
+            &["--profile", "offline-edits-v2", "--modes", "omission,"],
+            &[
+                "--profile",
+                "offline-edits-v2",
+                "--modes",
+                "omission,omission",
+            ],
+            &["--profile", "offline-edits-v2", "--modes", "unknown"],
+            &[
+                "--profile",
+                "offline-edits-v2",
+                "--modes",
+                "omission",
+                "--modes",
+                "addition",
+            ],
+            &[
+                "--profile",
+                "offline-edits-v2",
+                "--modes",
+                "omission",
+                "--tld-dictionary",
+                "missing",
+            ],
+        ] {
+            let denied = run(flags);
+            assert_eq!(
+                denied.status.code(),
+                Some(2),
+                "{command} {flags:?}: {denied:?}"
+            );
+            assert!(denied.stdout.is_empty());
+        }
+    }
+}
