@@ -22,6 +22,13 @@ target/release/dnstwist-rust generate "$DOMAIN" --format json
 target/release/dnstwist-rust inspect "$DOMAIN" --evidence observations.json
 ```
 
+`generate` and `inspect` accept a DNS hostname or HTTP(S) URL. They use
+the URL's hostname and look up the verification receipt for its registrable
+domain. Candidate rules retain the hostname's subdomain, and the v2
+`various` mode also generates the upstream forms that merge it into the
+edited label. JSON includes a `target` field when the hostname differs
+from the verified `scope`.
+
 `scope begin` prints the TXT owner, token, and expiration (Unix seconds).
 The challenge lasts 15 minutes. `scope verify` requests only that TXT owner
 at the fixed Google DNS-over-HTTPS endpoint. The receipt is valid locally for
@@ -42,6 +49,10 @@ scope confers no authorization over any result.
   `generate` and `inspect` accept `--profile offline-edits-v2`. Add
   `--modes MODE[,MODE...]` to select unique modes by their names above.
   Omit `--modes` to enable all 16.
+
+`--fuzzers` is an alias for `--modes`, and `--tld` is an alias for
+`--tld-dictionary`. Add `--include-original` to include the original
+hostname in either profile, or explicitly select `*original` in v2.
 
 Both profiles accept `--dictionary FILE`, a UTF-8 label list limited to 64 KiB
 and 512 entries. The bundled English, French, and Polish lists are opt-in.
@@ -64,24 +75,26 @@ private, and malformed entries reject the entire file. The bundled common
 suffix list omits upstream's `za`, which has no exact ICANN match in the
 pinned PSL. The bundled abused suffix list is unchanged.
 
-The tool canonicalizes names, excludes the source, and deduplicates
-candidates while keeping every matching reason. It ranks by earliest
-profile mode, then canonical name. Both profiles return every eligible
+The tool canonicalizes names and deduplicates candidates while keeping
+every matching reason. An explicitly included original appears first.
+Candidates follow in order of earliest profile mode, then canonical name.
+Both profiles return every eligible
 candidate from a completed run. V2 has a shared limit of 65,536 attempted
 expansions, including intermediate work and duplicate proposals.
 A work-limit error returns no batch.
 
-Compatibility is tested on reserved Python reference fixtures.
-Scope verification, PSL filtering, ordering, work limits, and output schemas
-can change the final results compared with upstream. Upstream's active
-candidate checks are outside these offline profiles.
+Compatibility is tested on reserved Python reference fixtures, including
+nested hostnames and IDNs.
 
-`--format list` prints names only. JSON includes version, scope, profile,
-candidates, and (for `inspect`) evidence arrays. It retains `truncated: false`
+`--format list` prints names only. `--format cli` prints Unicode hostnames,
+reasons, and any evidence summary in tab-separated columns. JSON includes
+version, scope, profile, candidates, and evidence arrays when supplied.
+It retains `truncated: false`
 for compatibility with existing readers. CSV includes the
 candidate and reasons, plus one row per matching observation, or a blank
 observation when none matches. CSV prefixes text cells that start with a
-formula marker, including full-width forms.
+formula marker, including full-width forms. Use `-o FILE` or `--output FILE`
+to write a new report file instead of stdout. Existing files are preserved.
 Usage errors return 2, runtime and validation errors return 1, and success
 returns 0.
 
@@ -113,6 +126,49 @@ nonblank, has at most 128 characters, and contains no control characters.
 retain their original times and sources. An empty evidence array means no
 supplied observation matched. Neither evidence type establishes deployment
 or abuse.
+
+`inspect -r` (`--registered`) and `inspect -u` (`--unregistered`) use
+registration observations from `--evidence`. They select candidates whose
+latest registration observations agree on `registered` or `not_found`,
+respectively. Conflicting or unknown observations at that timestamp and
+missing registration observations are excluded from both filters. The report
+retains the full matched observation history for selected candidates.
+
+### Saved Python reports
+
+`inspect --upstream-report FILE` joins an existing dnstwist JSON report by
+canonical candidate hostname. The import is limited to 1 MiB and 10,000 rows.
+Imported text values are limited to 1,024 bytes each.
+It preserves the DNS records present in the file, GeoIP, WHOIS fields,
+HTTP and SMTP banners, MX check indicators, and ssdeep, TLSH, and pHash
+scores. You can supply `--evidence` alongside the report when you also
+have timestamped observations. Imported scanner fields appear in an
+`upstream` object in JSON and in an `upstream` column on the first CSV row
+for each matching candidate. `--format cli` shows them in the final column.
+
+```sh
+target/release/dnstwist-rust inspect "$DOMAIN" \
+  --profile offline-edits-v2 \
+  --upstream-report saved-python-scan.json \
+  --evidence observations.json --registered -o report.json
+```
+
+## Python feature comparison
+
+The table compares the port with the [pinned Python implementation](https://github.com/elceef/dnstwist/blob/341395377f40761fe4152f43fd18eea757b6069a/dnstwist.py).
+
+| Feature | Rust support |
+| --- | --- |
+| All 16 candidate modes | V2 implements every mode. V1 remains the nine-mode default. |
+| Host and URL inputs, subdomains, original row | Both profiles accept hosts and HTTP(S) URLs under a verified scope. V2 adds the upstream subdomain combinations. The original row is opt-in. |
+| Dictionary and suffix inputs | Bounded Unicode wordlists and PSL-validated suffixes. Python handles literal Punycode dictionary entries differently. |
+| Candidate validity, deduplication and order | Rust canonicalizes names, applies PSL and work limits, and preserves all matching reasons in profile order. Python's IDNA encoder and suffix parsing can yield different candidates. |
+| List, terminal, JSON, CSV and file output | All four format types and exclusive file export are available. Terminal columns and machine-readable schemas are Rust-specific. |
+| Registration filters | Rust uses explicit timestamped local observations. Python uses the presence of scanner results. |
+| DNS A, AAAA, NS, MX and record selection | Rust imports the records present in a saved report. Live DNS scanning and custom scanner resolvers are Python features. |
+| WHOIS, GeoIP, HTTP and SMTP banners, and MX check | Rust imports saved fields. Live lookup, banner collection and SMTP probing are Python features. |
+| ssdeep, TLSH, visual similarity and screenshots | Rust imports saved scores. Page fetching, screenshot capture, and similarity calculation are Python features. |
+| Programmatic API and live scanner controls | Python exposes a module API and scanner options. Rust ships a standalone CLI. |
 
 ## Verification
 

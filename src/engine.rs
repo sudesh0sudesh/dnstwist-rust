@@ -46,6 +46,8 @@ impl Profile {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize)]
 #[serde(rename_all = "kebab-case")]
 pub(crate) enum Mode {
+    #[serde(rename = "*original")]
+    Original,
     Omission,
     Repetition,
     Transposition,
@@ -86,6 +88,7 @@ const MODES: [Mode; 16] = [
 impl Mode {
     pub(crate) fn label(self) -> &'static str {
         match self {
+            Self::Original => "*original",
             Self::Omission => "omission",
             Self::Repetition => "repetition",
             Self::Transposition => "transposition",
@@ -128,7 +131,8 @@ impl std::str::FromStr for ModeSelection {
             let mode = MODES
                 .iter()
                 .copied()
-                .find(|mode| mode.label() == part)
+                .chain([Mode::Original])
+                .find(|mode| mode.label().eq_ignore_ascii_case(part.trim()))
                 .ok_or("unknown or empty candidate mode")?;
             if !modes.insert(mode) {
                 return Err("duplicate candidate mode");
@@ -147,8 +151,21 @@ pub(crate) struct Candidate {
 #[derive(Debug, Serialize, PartialEq, Eq)]
 pub(crate) struct Batch {
     pub(crate) scope: String,
+    pub(crate) target: Option<String>,
     pub(crate) profile: &'static str,
     pub(crate) candidates: Vec<Candidate>,
+}
+
+impl Batch {
+    pub(crate) fn include_original(&mut self, target: &Name) {
+        self.candidates.insert(
+            0,
+            Candidate {
+                name: target.as_str().to_owned(),
+                reasons: vec![Mode::Original],
+            },
+        );
+    }
 }
 
 pub(crate) fn read_dictionary(reader: impl Read) -> Result<Vec<String>> {
@@ -195,6 +212,7 @@ pub(crate) fn read_suffixes(reader: impl Read) -> Result<BTreeSet<String>> {
 
 pub(crate) fn generate(
     receipt: &Receipt,
+    target: &Name,
     dictionary: &[String],
     profile: Profile,
     modes: &[Mode],
@@ -203,6 +221,7 @@ pub(crate) fn generate(
 ) -> Result<Batch> {
     collect(
         receipt.name(),
+        target,
         dictionary,
         profile,
         modes,
@@ -213,12 +232,22 @@ pub(crate) fn generate(
 
 fn collect(
     scope: &Name,
+    target: &Name,
     dictionary: &[String],
     profile: Profile,
     modes: &[Mode],
     alternates: &BTreeSet<String>,
     work_limit: usize,
 ) -> Result<Batch> {
+    let subdomain = if target == scope {
+        ""
+    } else {
+        target
+            .as_str()
+            .strip_suffix(scope.as_str())
+            .and_then(|prefix| prefix.strip_suffix('.'))
+            .ok_or("target is outside the verified scope")?
+    };
     let suffix = scope.suffix().ok_or("scope suffix is unavailable")?;
     let label = scope
         .as_str()
@@ -228,7 +257,7 @@ fn collect(
     let (label, result) = idna::domain_to_unicode(label);
     result.map_err(|_| "invalid scope label")?;
     let mut collector = Collector {
-        scope,
+        target,
         suffix,
         alternates,
         v1_work: (profile == Profile::V1).then_some(Work(MAX_ATTEMPTS)),
@@ -242,15 +271,21 @@ fn collect(
         |mode, proposed_suffix: &str, variant: String| {
             collector.propose(mode, proposed_suffix, &variant)
         },
-    );
+    )
+    .with_subdomain(subdomain);
     edits(&label, dictionary, &mut rules)?;
     if profile == Profile::V2 {
         expanded::edits(&label, alternates, &mut rules)?;
     }
-    Ok(ranked_batch(scope, profile, collector.names))
+    Ok(ranked_batch(scope, target, profile, collector.names))
 }
 
-fn ranked_batch(scope: &Name, profile: Profile, names: BTreeMap<Name, BTreeSet<Mode>>) -> Batch {
+fn ranked_batch(
+    scope: &Name,
+    target: &Name,
+    profile: Profile,
+    names: BTreeMap<Name, BTreeSet<Mode>>,
+) -> Batch {
     let mut candidates: Vec<_> = names
         .into_iter()
         .map(|(name, reasons)| Candidate {
@@ -265,13 +300,14 @@ fn ranked_batch(scope: &Name, profile: Profile, names: BTreeMap<Name, BTreeSet<M
     });
     Batch {
         scope: scope.as_str().to_string(),
+        target: (target != scope).then(|| target.as_str().to_owned()),
         profile: profile.label(),
         candidates,
     }
 }
 
 struct Collector<'a> {
-    scope: &'a Name,
+    target: &'a Name,
     suffix: &'a str,
     alternates: &'a BTreeSet<String>,
     v1_work: Option<Work>,
@@ -284,7 +320,7 @@ impl Collector<'_> {
             work.charge()?;
         }
         if let Ok(candidate) = Name::parse(&format!("{variant}.{suffix}"))
-            && &candidate != self.scope
+            && &candidate != self.target
             && let Some(effective) = eligible_suffix(&candidate)
             // A `various` literal can retain extra labels from the source suffix.
             && (mode == Mode::Various || effective == suffix)
@@ -312,6 +348,7 @@ impl Work {
 struct Rules<'a, F> {
     modes: &'a [Mode],
     suffix: &'a str,
+    subdomain: &'a str,
     work: Option<Work>,
     emit: F,
 }
@@ -321,9 +358,15 @@ impl<'a, F: FnMut(Mode, &str, String) -> Result<()>> Rules<'a, F> {
         Self {
             modes,
             suffix,
+            subdomain: "",
             work,
             emit,
         }
+    }
+
+    fn with_subdomain(mut self, subdomain: &'a str) -> Self {
+        self.subdomain = subdomain;
+        self
     }
 
     fn enabled(&self, mode: Mode) -> bool {
@@ -349,9 +392,23 @@ impl<'a, F: FnMut(Mode, &str, String) -> Result<()>> Rules<'a, F> {
     ) -> Result<()> {
         if self.enabled(mode) {
             self.charge()?;
-            (self.emit)(mode, suffix, variant())?;
+            self.emit_with_subdomain(mode, suffix, variant())?;
         }
         Ok(())
+    }
+
+    fn emit_with_subdomain(&mut self, mode: Mode, suffix: &str, variant: String) -> Result<()> {
+        let variant = match (self.subdomain.is_empty(), variant.is_empty()) {
+            (true, _) => variant,
+            (_, true) => self.subdomain.to_owned(),
+            _ => format!("{}.{variant}", self.subdomain),
+        };
+        (self.emit)(mode, suffix, variant)
+    }
+
+    fn propose_joined(&mut self, variant: impl FnOnce() -> String) -> Result<()> {
+        self.charge()?;
+        (self.emit)(Mode::Various, self.suffix, variant())
     }
 }
 
@@ -519,16 +576,22 @@ mod tests {
             .map(str::to_string)
             .into_iter()
             .collect();
-        for input in [
-            "example.com",
-            "example.net",
-            "aab-c.test",
-            "aa.test",
-            "xn--caf-dma.test",
-            "xn--strae-oqa.test",
-            "aab.example.test",
+        for (subdomain, label, suffix) in [
+            ("", "example", "com"),
+            ("", "example", "net"),
+            ("", "aab-c", "test"),
+            ("", "aa", "test"),
+            ("", "xn--caf-dma", "test"),
+            ("", "xn--strae-oqa", "test"),
+            ("", "aab", "example.test"),
+            ("x.y", "example", "com"),
+            ("www", "a", "test"),
         ] {
-            let (label, suffix) = input.split_once('.').unwrap();
+            let input = [subdomain, label, suffix]
+                .into_iter()
+                .filter(|part| !part.is_empty())
+                .collect::<Vec<_>>()
+                .join(".");
             let (label, status) = idna::domain_to_unicode(label);
             status.unwrap();
             let mut raw: BTreeMap<Mode, BTreeSet<Name>> = BTreeMap::new();
@@ -544,7 +607,8 @@ mod tests {
                     }
                     Ok(())
                 },
-            );
+            )
+            .with_subdomain(subdomain);
             edits(&label, &words, &mut rules).unwrap();
             expanded::edits(&label, &alternates, &mut rules).unwrap();
             let empty = BTreeSet::new();
@@ -569,6 +633,7 @@ mod tests {
 
     fn collect_v1(scope: &Name, words: &[String]) -> Batch {
         collect(
+            scope,
             scope,
             words,
             Profile::V1,
@@ -629,7 +694,7 @@ mod tests {
     fn rejected_and_duplicate_proposals_spend_the_same_budget() {
         let scope = Name::registrable("example.com").unwrap();
         let mut collector = Collector {
-            scope: &scope,
+            target: &scope,
             suffix: "com",
             alternates: &BTreeSet::new(),
             v1_work: Some(Work(3)),
@@ -740,7 +805,7 @@ mod tests {
         let scope = Name::registrable("example.github.io").unwrap();
         let alternates = ["io".to_owned(), "jp".to_owned(), "net".to_owned()].into();
         let mut collector = Collector {
-            scope: &scope,
+            target: &scope,
             suffix: "github.io",
             alternates: &alternates,
             v1_work: None,
@@ -763,7 +828,7 @@ mod tests {
         collector
             .propose(Mode::Repetition, "github.io", "example")
             .unwrap();
-        let batch = ranked_batch(&scope, Profile::V2, collector.names);
+        let batch = ranked_batch(&scope, &scope, Profile::V2, collector.names);
         assert_eq!(batch.candidates.len(), 2);
         assert_eq!(batch.candidates[0].name, "xample.github.io");
         assert_eq!(batch.candidates[1].name, "xample.net");
@@ -776,6 +841,7 @@ mod tests {
         let modes = [Mode::TldSwap, Mode::Various];
         let generate = |suffixes| {
             collect(
+                &scope,
                 &scope,
                 &[],
                 Profile::V2,
@@ -820,7 +886,7 @@ mod tests {
             ),
         ] {
             let mut collector = Collector {
-                scope: &scope,
+                target: &scope,
                 suffix,
                 alternates: &alternates,
                 v1_work: None,
@@ -845,7 +911,7 @@ mod tests {
         let scope = Name::registrable("example.com").unwrap();
         let alternates = BTreeSet::new();
         let mut collector = Collector {
-            scope: &scope,
+            target: &scope,
             suffix: "com",
             alternates: &alternates,
             v1_work: None,

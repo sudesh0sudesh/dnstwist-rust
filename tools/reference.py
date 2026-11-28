@@ -21,6 +21,7 @@ EXPANDED_MODES = MODES + (
 EXPANDED_DOMAINS = (
     "example.com", "example.net", "aab-c.test", "aa.test",
     "xn--caf-dma.test", "xn--strae-oqa.test", "aab.example.test",
+    "x.y.example.com", "www.a.test",
 )
 SUFFIXES = ["com", "net", "org", "co.uk"]
 

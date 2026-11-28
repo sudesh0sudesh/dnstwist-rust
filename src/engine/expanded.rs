@@ -75,6 +75,13 @@ pub(super) fn edits(
             rules.propose_at(Mode::Various, "com", || format!("{label}{suffix}"))?;
         }
     }
+    let subdomain = rules.subdomain;
+    if !subdomain.is_empty() && rules.enabled(Mode::Various) {
+        rules.propose_joined(|| format!("{subdomain}{label}"))?;
+        rules.propose_joined(|| format!("{}{label}", subdomain.replace('.', "")))?;
+        rules.propose_joined(|| format!("{subdomain}-{label}"))?;
+        rules.propose_joined(|| format!("{}-{label}", subdomain.replace('.', "-")))?;
+    }
     Ok(())
 }
 
@@ -116,7 +123,7 @@ fn homoglyph(
         substitutions(&variant, &glyphs, |substitution| {
             rules.propose(Mode::Homoglyph, || substitution.apply())
         })?;
-        (rules.emit)(Mode::Homoglyph, rules.suffix, variant)?;
+        rules.emit_with_subdomain(Mode::Homoglyph, rules.suffix, variant)?;
     }
     Ok(())
 }

@@ -1,15 +1,20 @@
 use crate::{
     Format, Result,
     engine::{Batch, Candidate},
-    evidence::{Inspection, Observation},
+    evidence::{Inspection, Observation, UpstreamReport},
 };
 use serde::Serialize;
+use serde_json::{Map, Value};
 use std::borrow::Cow;
+use std::io::Write as _;
+use std::path::Path;
 
 #[derive(Serialize)]
 struct JsonBatch<'a> {
     version: u8,
     scope: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    target: Option<&'a str>,
     profile: &'static str,
     truncated: bool,
     candidates: Vec<JsonCandidate<'a>>,
@@ -21,14 +26,18 @@ struct JsonCandidate<'a> {
     candidate: &'a Candidate,
     #[serde(skip_serializing_if = "Option::is_none")]
     evidence: Option<&'a [Observation]>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    upstream: Option<&'a Map<String, Value>>,
 }
 
 pub(crate) fn serialize(
     batch: &Batch,
     inspection: Option<&Inspection>,
+    upstream: Option<&UpstreamReport>,
     format: Format,
 ) -> Result<Vec<u8>> {
     match format {
+        Format::Cli => Ok(terminal_output(batch, inspection, upstream)?.into_bytes()),
         Format::List => {
             let mut bytes = Vec::new();
             for candidate in &batch.candidates {
@@ -41,6 +50,7 @@ pub(crate) fn serialize(
             let result = JsonBatch {
                 version: 1,
                 scope: &batch.scope,
+                target: batch.target.as_deref(),
                 profile: batch.profile,
                 // Retain the field for readers of the existing JSON schema.
                 truncated: false,
@@ -50,13 +60,74 @@ pub(crate) fn serialize(
                     .map(|candidate| JsonCandidate {
                         candidate,
                         evidence: inspection.map(|items| observations(items, &candidate.name)),
+                        upstream: upstream.and_then(|report| report.get(&candidate.name)),
                     })
                     .collect(),
             };
             json_line(&result)
         }
-        Format::Csv => csv_output(batch, inspection),
+        Format::Csv => csv_output(batch, inspection, upstream),
     }
+}
+
+pub(crate) fn write_file(path: &Path, bytes: &[u8]) -> Result<()> {
+    let parent = path
+        .parent()
+        .filter(|path| !path.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    let mut file = tempfile::NamedTempFile::new_in(parent)?;
+    file.write_all(bytes)?;
+    file.persist_noclobber(path).map_err(|error| error.error)?;
+    Ok(())
+}
+
+fn terminal_output(
+    batch: &Batch,
+    inspection: Option<&Inspection>,
+    upstream: Option<&UpstreamReport>,
+) -> Result<String> {
+    use std::fmt::Write as _;
+
+    let mut result = String::new();
+    for candidate in &batch.candidates {
+        let (name, status) = idna::domain_to_unicode(&candidate.name);
+        let name = if status.is_ok() {
+            &name
+        } else {
+            &candidate.name
+        };
+        let reasons = reasons(candidate, ", ");
+        let _ = write!(result, "{name}\t{reasons}");
+        if let Some(items) = inspection {
+            let rows = observations(items, &candidate.name);
+            result.push('\t');
+            if rows.is_empty() {
+                result.push('-');
+            }
+            for (index, row) in rows.iter().enumerate() {
+                if index > 0 {
+                    result.push_str(", ");
+                }
+                let _ = write!(result, "{}={}", row.kind.label(), row.status.label());
+            }
+        }
+        if let Some(report) = upstream {
+            result.push('\t');
+            let details = report
+                .get(&candidate.name)
+                .map(serde_json::to_string)
+                .transpose()?;
+            for ch in details.as_deref().unwrap_or("-").chars() {
+                if ch.is_ascii() && !ch.is_ascii_control() {
+                    result.push(ch);
+                } else {
+                    result.extend(ch.escape_debug());
+                }
+            }
+        }
+        result.push('\n');
+    }
+    Ok(result)
 }
 
 pub(crate) fn json_line(result: &impl Serialize) -> Result<Vec<u8>> {
@@ -69,38 +140,54 @@ fn observations<'a>(inspection: &'a Inspection, name: &str) -> &'a [Observation]
     inspection.get(name).map_or(&[], Vec::as_slice)
 }
 
-fn csv_output(batch: &Batch, inspection: Option<&Inspection>) -> Result<Vec<u8>> {
+fn reasons(candidate: &Candidate, separator: &str) -> String {
+    candidate
+        .reasons
+        .iter()
+        .map(|mode| mode.label())
+        .collect::<Vec<_>>()
+        .join(separator)
+}
+
+fn csv_output(
+    batch: &Batch,
+    inspection: Option<&Inspection>,
+    upstream: Option<&UpstreamReport>,
+) -> Result<Vec<u8>> {
     let mut writer = csv::Writer::from_writer(Vec::new());
-    writer.write_record([
+    let header = [
         "candidate",
         "reasons",
         "evidence_kind",
         "evidence_status",
         "observed_at",
         "source",
-    ])?;
+    ];
+    writer.write_record(header.into_iter().chain(upstream.map(|_| "upstream")))?;
     for candidate in &batch.candidates {
-        let reasons = candidate
-            .reasons
-            .iter()
-            .map(|mode| mode.label())
-            .collect::<Vec<_>>()
-            .join(";");
+        let reasons = reasons(candidate, ";");
         let name = safe_cell(&candidate.name);
         let reasons = safe_cell(&reasons);
         let rows = inspection.map_or(&[][..], |items| observations(items, &candidate.name));
-        if rows.is_empty() {
-            writer.write_record([name.as_ref(), reasons.as_ref(), "", "", "", ""])?;
-        }
-        for record in rows {
-            writer.write_record([
+        let details = upstream
+            .and_then(|report| report.get(&candidate.name))
+            .map(serde_json::to_string)
+            .transpose()?
+            .unwrap_or_default();
+        let rows = rows.iter().map(Some).chain(rows.is_empty().then_some(None));
+        for (index, record) in rows.enumerate() {
+            let observed_at = record.map(|row| row.observed_at.to_string());
+            let source = record.map(|row| safe_cell(&row.source));
+            let cells = [
                 name.as_ref(),
                 reasons.as_ref(),
-                record.kind.label(),
-                record.status.label(),
-                &record.observed_at.to_string(),
-                safe_cell(&record.source).as_ref(),
-            ])?;
+                record.map_or("", |row| row.kind.label()),
+                record.map_or("", |row| row.status.label()),
+                observed_at.as_deref().unwrap_or_default(),
+                source.as_deref().unwrap_or_default(),
+            ];
+            let details = upstream.map(|_| if index == 0 { details.as_str() } else { "" });
+            writer.write_record(cells.into_iter().chain(details))?;
         }
     }
     writer
@@ -141,20 +228,20 @@ mod tests {
                 status: Status::Observed,
             }],
         )]);
-        let json = serialize(&batch, Some(&inspection), Format::Json).unwrap();
+        let json = serialize(&batch, Some(&inspection), None, Format::Json).unwrap();
         let report: serde_json::Value = serde_json::from_slice(&json).unwrap();
         assert_eq!(
             report["candidates"][0]["evidence"][0]["source"],
             " =1+1, local"
         );
 
-        let csv = serialize(&batch, Some(&inspection), Format::Csv).unwrap();
+        let csv = serialize(&batch, Some(&inspection), None, Format::Csv).unwrap();
         let mut reader = csv::Reader::from_reader(csv.as_slice());
         let record = reader.records().next().unwrap().unwrap();
         assert_eq!(&record[0], "exmple.com");
         assert_eq!(&record[5], "' =1+1, local");
 
-        let list = serialize(&batch, Some(&inspection), Format::List).unwrap();
+        let list = serialize(&batch, Some(&inspection), None, Format::List).unwrap();
         assert_eq!(list, b"exmple.com\n");
     }
 
@@ -172,14 +259,28 @@ mod tests {
             .unwrap();
             let batch = sample_batch();
             let inspection = crate::evidence::inspect(&batch, bytes.as_slice()).unwrap();
-            let csv = serialize(&batch, Some(&inspection), Format::Csv).unwrap();
+            let csv = serialize(&batch, Some(&inspection), None, Format::Csv).unwrap();
             let mut reader = csv::Reader::from_reader(csv.as_slice());
             let row = reader.records().next().unwrap().unwrap();
             assert_eq!(&row[5], format!("'{source}"));
 
-            let json = serialize(&batch, Some(&inspection), Format::Json).unwrap();
+            let json = serialize(&batch, Some(&inspection), None, Format::Json).unwrap();
             let report: serde_json::Value = serde_json::from_slice(&json).unwrap();
             assert_eq!(report["candidates"][0]["evidence"][0]["source"], source);
         }
+    }
+
+    #[test]
+    fn terminal_escapes_invisible_characters_from_saved_reports() {
+        let batch = sample_batch();
+        let report = crate::evidence::import_upstream(
+            &batch,
+            br#"[{"domain":"exmple.com","banner_http":"hello\n\u007f\u202e"}]"#.as_slice(),
+        )
+        .unwrap();
+        let terminal = terminal_output(&batch, None, Some(&report)).unwrap();
+        assert_eq!(terminal.lines().count(), 1);
+        assert!(!terminal.contains(['\u{7f}', '\u{202e}']));
+        assert!(terminal.contains(r"hello\n\u{7f}\u{202e}"));
     }
 }

@@ -40,6 +40,52 @@ impl Name {
         Ok(name)
     }
 
+    pub(crate) fn from_target(input: &str) -> Result<Self> {
+        if !input.contains(['/', ':', '?', '#', '@']) {
+            return Self::parse(input);
+        }
+        if input.len() > 8192
+            || input.trim() != input
+            || input.contains(char::is_control)
+            || input.contains('\\')
+        {
+            return Err("invalid HTTP or HTTPS URL".into());
+        }
+        let explicit = input
+            .split_once("://")
+            .filter(|(prefix, _)| !prefix.contains(['/', '?', '#', '@']));
+        let authority = explicit
+            .map_or(input, |(_, rest)| rest)
+            .split(['/', '?', '#'])
+            .next()
+            .unwrap_or_default();
+        if authority.is_empty() || authority.contains(char::is_whitespace) {
+            return Err("target URL must have a DNS hostname".into());
+        }
+        let url = if explicit.is_some() {
+            url::Url::parse(input)
+        } else {
+            url::Url::parse(&format!("http://{input}"))
+        }
+        .map_err(|_| "invalid HTTP or HTTPS URL")?;
+        if !matches!(url.scheme(), "http" | "https") {
+            return Err("target URL must use HTTP or HTTPS".into());
+        }
+        match url.host() {
+            Some(url::Host::Domain(host)) => Self::parse(host),
+            _ => Err("target URL must have a DNS hostname".into()),
+        }
+    }
+
+    pub(crate) fn registrable_domain(&self) -> Result<Self> {
+        self.suffix()
+            .and_then(|_| psl::domain_str(self.as_str()))
+            .map(|domain| Self(domain.to_owned()))
+            .ok_or_else(|| {
+                "target must have a registrable domain under a known public suffix".into()
+            })
+    }
+
     pub(crate) fn as_str(&self) -> &str {
         &self.0
     }
@@ -115,6 +161,28 @@ mod tests {
                 expected
             );
             assert!(Name::registrable(&format!("café.org.{separator}")).is_err());
+        }
+    }
+
+    #[test]
+    fn target_extracts_a_dns_host_from_an_unambiguous_http_url() {
+        for input in [
+            "https://user:pass@X.Y.Example.com:443/path?q=1",
+            "x.y.example.com:443/path?redirect=https://example.net",
+        ] {
+            let target = Name::from_target(input).unwrap();
+            assert_eq!(target.as_str(), "x.y.example.com");
+            assert_eq!(target.registrable_domain().unwrap().as_str(), "example.com");
+        }
+        for input in [
+            "https://x.y.example.com\\@example.net",
+            "https:////x.y.example.com",
+            "///x.y.example.com",
+            "https:// x.y.example.com",
+            "file://x.y.example.com",
+            "https://127.0.0.1",
+        ] {
+            assert!(Name::from_target(input).is_err(), "{input}");
         }
     }
 }
