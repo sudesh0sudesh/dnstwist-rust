@@ -1,0 +1,49 @@
+{
+ "name": "page_meta_chain_long",
+ "url": "http://www.example.test/m0",
+ "verify": false,
+ "useragent": "Mozilla/5.0 (dnstwist-rust page test)",
+ "deviation": 7,
+ "note": "A meta-refresh chain /m0 -> /m1 -> ... -> /m10 -> /m11, every page distinct and in the 64-1024 window. Upstream (harness cut after 9 refreshes) fetches /m0../m9 and returns /m9's page, meta_cut /m10. The port (cap 8) fetches /m0../m8 (the first 9 requests) and returns /m8's page: port_cap_8, upstream's own result with the cut after 8 refreshes.",
+ "connect": {
+  "www.example.test:80": {
+   "kind": "http",
+   "response": "HTTP/1.1 200 OK\r\nContent-Length: 2955\r\nConnection: close\r\n\r\n<html><head><title>followed page followed page followed page followed page followed page followed page followed page followed page followed page followed page followed page followed page followed page followed page followed page followed page followed page followed page followed page followed page followed page followed page followed page followed page followed page followed page followed page followed page followed page followed page followed page followed page followed page followed page followed page followed page followed page followed page followed page followed page followed page followed page followed page followed page followed page followed page followed page followed page followed page followed page followed page followed page followed page followed page followed page followed page followed page followed page followed page followed page followed page followed page followed page followed page followed page followed page followed page followed page followed page followed page followed page followed page followed page followed page followed page followed page followed page followed page followed page followed page followed page followed page followed page followed page followed page followed page followed page followed page followed page followed page followed page followed page followed page followed page followed page followed page followed page followed page followed page followed page </title></head><body><p>followed page followed page followed page followed page followed page followed page followed page followed page followed page followed page followed page followed page followed page followed page followed page followed page followed page followed page followed page followed page followed page followed page followed page followed page followed page followed page followed page followed page followed page followed page followed page followed page followed page followed page followed page followed page followed page followed page followed page followed page followed page followed page followed page followed page followed page followed page followed page followed page followed page followed page followed page followed page followed page followed page followed page followed page followed page followed page followed page followed page followed page followed page followed page followed page followed page followed page followed page followed page followed page followed page followed page followed page followed page followed page followed page followed page followed page followed page followed page followed page followed page followed page followed page followed page followed page followed page followed page followed page followed page followed page followed page followed page followed page followed page followed page followed page followed page followed page followed page followed page </p><a href=\"/login\">Login</a> <img src=\"/logo.png\"> <div style=\"background: url(/bg.png)\">x</div></body></html>",
+   "routes": {
+    "/m0": {
+     "response": "HTTP/1.1 200 OK\r\nContent-Length: 124\r\nConnection: close\r\n\r\n<html><head><meta http-equiv=\"refresh\" content=\"0; url=http://www.example.test/m1\"></head><body>chain page 0: </body></html>"
+    },
+    "/m1": {
+     "response": "HTTP/1.1 200 OK\r\nContent-Length: 159\r\nConnection: close\r\n\r\n<html><head><meta http-equiv=\"refresh\" content=\"0; url=http://www.example.test/m2\"></head><body>chain page 1: step step step step step step step </body></html>"
+    },
+    "/m2": {
+     "response": "HTTP/1.1 200 OK\r\nContent-Length: 194\r\nConnection: close\r\n\r\n<html><head><meta http-equiv=\"refresh\" content=\"0; url=http://www.example.test/m3\"></head><body>chain page 2: step step step step step step step step step step step step step step </body></html>"
+    },
+    "/m3": {
+     "response": "HTTP/1.1 200 OK\r\nContent-Length: 229\r\nConnection: close\r\n\r\n<html><head><meta http-equiv=\"refresh\" content=\"0; url=http://www.example.test/m4\"></head><body>chain page 3: step step step step step step step step step step step step step step step step step step step step step </body></html>"
+    },
+    "/m4": {
+     "response": "HTTP/1.1 200 OK\r\nContent-Length: 264\r\nConnection: close\r\n\r\n<html><head><meta http-equiv=\"refresh\" content=\"0; url=http://www.example.test/m5\"></head><body>chain page 4: step step step step step step step step step step step step step step step step step step step step step step step step step step step step </body></html>"
+    },
+    "/m5": {
+     "response": "HTTP/1.1 200 OK\r\nContent-Length: 299\r\nConnection: close\r\n\r\n<html><head><meta http-equiv=\"refresh\" content=\"0; url=http://www.example.test/m6\"></head><body>chain page 5: step step step step step step step step step step step step step step step step step step step step step step step step step step step step step step step step step step step </body></html>"
+    },
+    "/m6": {
+     "response": "HTTP/1.1 200 OK\r\nContent-Length: 334\r\nConnection: close\r\n\r\n<html><head><meta http-equiv=\"refresh\" content=\"0; url=http://www.example.test/m7\"></head><body>chain page 6: step step step step step step step step step step step step step step step step step step step step step step step step step step step step step step step step step step step step step step step step step step </body></html>"
+    },
+    "/m7": {
+     "response": "HTTP/1.1 200 OK\r\nContent-Length: 369\r\nConnection: close\r\n\r\n<html><head><meta http-equiv=\"refresh\" content=\"0; url=http://www.example.test/m8\"></head><body>chain page 7: step step step step step step step step step step step step step step step step step step step step step step step step step step step step step step step step step step step step step step step step step step step step step step step step step </body></html>"
+    },
+    "/m8": {
+     "response": "HTTP/1.1 200 OK\r\nContent-Length: 404\r\nConnection: close\r\n\r\n<html><head><meta http-equiv=\"refresh\" content=\"0; url=http://www.example.test/m9\"></head><body>chain page 8: step step step step step step step step step step step step step step step step step step step step step step step step step step step step step step step step step step step step step step step step step step step step step step step step step step step step step step step step </body></html>"
+    },
+    "/m9": {
+     "response": "HTTP/1.1 200 OK\r\nContent-Length: 440\r\nConnection: close\r\n\r\n<html><head><meta http-equiv=\"refresh\" content=\"0; url=http://www.example.test/m10\"></head><body>chain page 9: step step step step step step step step step step step step step step step step step step step step step step step step step step step step step step step step step step step step step step step step step step step step step step step step step step step step step step step step step step step step step step step </body></html>"
+    },
+    "/m10": {
+     "response": "HTTP/1.1 200 OK\r\nContent-Length: 476\r\nConnection: close\r\n\r\n<html><head><meta http-equiv=\"refresh\" content=\"0; url=http://www.example.test/m11\"></head><body>chain page 10: step step step step step step step step step step step step step step step step step step step step step step step step step step step step step step step step step step step step step step step step step step step step step step step step step step step step step step step step step step step step step step step step step step step step step step </body></html>"
+    }
+   }
+  }
+ }
+}

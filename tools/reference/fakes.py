@@ -38,7 +38,12 @@ golden.py ``gen_page``) have only ``connect``.
     what it is for: ``response`` is then usually just a head). Without a
     stall the server closes after sending (TLS: close_notify first).
     Optional ``tls: true`` serves TLS with tests/data/tls/{cert,key}.pem
-    (self-signed, SANs ``*.test``, ``localhost``, ``127.0.0.1``).
+    (self-signed; SANs ``secure.test``, ``www.example.test``,
+    ``other.test``, ``localhost`` and ``127.0.0.1``). The recording of a
+    TLS connection stops at the server's close_notify, in both fakes
+    (Python's ssl sends one only through unwrap(), which then reads the
+    peer's shutdown itself); a plain connection is recorded until it
+    closes.
   - ``proxy``: reads a request head and records it. ``CONNECT host:port``:
     answers ``HTTP/1.1 200 Connection established`` and a blank line, then
     tunnels raw bytes to the ``connect`` endpoint ``host:port``. Any other
@@ -151,8 +156,15 @@ def request_target(head):
     return parts[1].decode("latin-1") if len(parts) >= 3 else None
 
 
+def section(sc, key, default):
+    """``sc[key]``; only page scenarios (``page_*``) may leave it out."""
+    if sc.get("name", "").startswith("page_"):
+        return sc.get(key, default)
+    return sc[key]
+
+
 def validate_scenario(sc):
-    for i, table in enumerate(sc.get("dns_servers", [])):
+    for i, table in enumerate(section(sc, "dns_servers", [])):
         for key, entry in table.items():
             qname, rdtype = key.rsplit(" ", 1)
             assert key == dns_key(qname, rdtype), "dns key not canonical: %r" % key
@@ -175,7 +187,7 @@ def validate_scenario(sc):
             if rep is not None:
                 assert set(rep) == {"chunk", "times"} and rep["times"] >= 0, (key, target)
                 latin1(rep["chunk"])
-    for key, text in sc.get("whois", {}).items():
+    for key, text in section(sc, "whois", {}).items():
         server, _, query = key.partition(" ")
         assert server and query, key
         assert "%s:43" % server in sc["connect"], "whois server not in connect: %s" % server
@@ -239,17 +251,18 @@ class _Server:
 
     def finish(self, conn):
         """Half-close, then wait for the peer to close, so unread request
-        bytes never turn our close into an RST that eats the reply. TLS:
-        send close_notify, then wait (bounded) for the peer to close."""
-        if isinstance(conn, _Recorded):
-            conn = conn.sock
-        if isinstance(conn, ssl.SSLSocket):
-            conn.settimeout(1)
+        bytes never turn our close into an RST that eats the reply. The
+        drain reads through ``conn``, so a recorder records it. TLS: send
+        close_notify, then wait (bounded) for the peer to close; what
+        arrives meanwhile is not recorded (see the module docstring)."""
+        inner = conn.sock if isinstance(conn, _Recorded) else conn
+        if isinstance(inner, ssl.SSLSocket):
+            inner.settimeout(1)
             try:
-                conn.unwrap().close()
+                inner.unwrap().close()
             except (OSError, ValueError):
                 pass
-            conn.close()
+            inner.close()
             return
         try:
             conn.shutdown(socket.SHUT_WR)
@@ -494,7 +507,8 @@ class FakeTcp(_Server):
         method, target = first[0], first[1]
         if method == "CONNECT":
             host, port = split_hostport(target)
-            forward = head[head.find(b"\r\n\r\n") + 4:]
+            end = head.find(b"\r\n\r\n")
+            forward = head[end + 4:] if end >= 0 else b""
         else:
             netloc = urllib.parse.urlsplit(target).netloc
             host, sep, port = netloc.rpartition(":")
@@ -599,12 +613,12 @@ class FakeNet:
 
     def __init__(self, scenario):
         validate_scenario(scenario)
-        self.dns = [FakeDns(t) for t in scenario.get("dns_servers", [])]
+        self.dns = [FakeDns(t) for t in section(scenario, "dns_servers", [])]
         self.tcp = {}
         self.keys = {}
         for key, ep in sorted(scenario["connect"].items()):
             host, port = split_hostport(key)
-            self.tcp[(host, port)] = FakeTcp(host, ep, scenario.get("whois", {}))
+            self.tcp[(host, port)] = FakeTcp(host, ep, section(scenario, "whois", {}))
             self.keys[(host, port)] = key
         for s in self.tcp.values():
             s.routes = self.connect_map

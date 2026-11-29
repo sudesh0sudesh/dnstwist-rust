@@ -1,0 +1,18 @@
+{
+ "name": "page_meta_65",
+ "url": "http://www.example.test/",
+ "verify": false,
+ "useragent": "Mozilla/5.0 (dnstwist-rust page test)",
+ "note": "A 65-byte body with a meta refresh: followed only when 64 < len < 1024.",
+ "connect": {
+  "www.example.test:80": {
+   "kind": "http",
+   "response": "HTTP/1.1 200 OK\r\nContent-Length: 2955\r\nConnection: close\r\n\r\n<html><head><title>followed page followed page followed page followed page followed page followed page followed page followed page followed page followed page followed page followed page followed page followed page followed page followed page followed page followed page followed page followed page followed page followed page followed page followed page followed page followed page followed page followed page followed page followed page followed page followed page followed page followed page followed page followed page followed page followed page followed page followed page followed page followed page followed page followed page followed page followed page followed page followed page followed page followed page followed page followed page followed page followed page followed page followed page followed page followed page followed page followed page followed page followed page followed page followed page followed page followed page followed page followed page followed page followed page followed page followed page followed page followed page followed page followed page followed page followed page followed page followed page followed page followed page followed page followed page followed page followed page followed page followed page followed page followed page followed page followed page followed page followed page followed page followed page followed page followed page followed page followed page </title></head><body><p>followed page followed page followed page followed page followed page followed page followed page followed page followed page followed page followed page followed page followed page followed page followed page followed page followed page followed page followed page followed page followed page followed page followed page followed page followed page followed page followed page followed page followed page followed page followed page followed page followed page followed page followed page followed page followed page followed page followed page followed page followed page followed page followed page followed page followed page followed page followed page followed page followed page followed page followed page followed page followed page followed page followed page followed page followed page followed page followed page followed page followed page followed page followed page followed page followed page followed page followed page followed page followed page followed page followed page followed page followed page followed page followed page followed page followed page followed page followed page followed page followed page followed page followed page followed page followed page followed page followed page followed page followed page followed page followed page followed page followed page followed page followed page followed page followed page followed page followed page followed page </p><a href=\"/login\">Login</a> <img src=\"/logo.png\"> <div style=\"background: url(/bg.png)\">x</div></body></html>",
+   "routes": {
+    "/": {
+     "response": "HTTP/1.1 200 OK\r\nContent-Length: 65\r\nConnection: close\r\n\r\n<meta url=http://www.example.test/f\">                            "
+    }
+   }
+  }
+ }
+}

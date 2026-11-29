@@ -32,8 +32,8 @@
 //! with [`CONNECT_OK`] and tunnels to the endpoint, or forwards an
 //! absolute-form request to it. Every endpoint records the raw bytes it
 //! received per connection, in accept order ([`ConnectFakes::requests`];
-//! decrypted for TLS, empty for a failed handshake), as the page goldens'
-//! `requests` do.
+//! decrypted for TLS and only up to the fake's close_notify, empty for a
+//! failed handshake), as the page goldens' `requests` do.
 
 use hickory_proto::op::Message;
 use serde_json::Value;
@@ -95,17 +95,16 @@ impl Scenario {
         let text =
             std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
         let json: Value = serde_json::from_str(&text).expect("scenario JSON");
-        // page scenarios have no DNS servers
-        let dns_servers = json
-            .get("dns_servers")
-            .map(|v| {
-                v.as_array()
-                    .expect("dns_servers list")
-                    .iter()
-                    .map(DnsTable::from_json)
-                    .collect()
-            })
-            .unwrap_or_default();
+        // only page scenarios may leave out `dns_servers` (they have none)
+        let dns_servers = match json.get("dns_servers") {
+            None if name.starts_with(PAGE_PREFIX) => Vec::new(),
+            v => v
+                .and_then(Value::as_array)
+                .unwrap_or_else(|| panic!("{name}: dns_servers list"))
+                .iter()
+                .map(DnsTable::from_json)
+                .collect(),
+        };
         Scenario {
             name: json["name"].as_str().expect("name").to_string(),
             json,
@@ -1278,20 +1277,22 @@ impl Write for Conn {
 }
 
 impl Conn {
-    /// Reads a request head (up to the blank line); `None` on EOF, error
-    /// or shutdown before it is complete.
+    /// Reads a request head, as `fakes.py` `recv_until(conn, CRLFCRLF, 3 s)`
+    /// does: until the blank line, EOF, an error or 3 s, returning what
+    /// arrived, complete or not; `None` only on shutdown.
     fn read_head(&mut self, stopper: &Stopper) -> Option<Vec<u8>> {
+        let end = Instant::now() + Duration::from_secs(3);
         let mut head = Vec::new();
         let mut buf = [0u8; 1024];
-        while !head.windows(4).any(|w| w == b"\r\n\r\n") {
+        while !head.windows(4).any(|w| w == b"\r\n\r\n") && Instant::now() < end {
             if stopper.stopped() {
                 return None;
             }
             match self.read(&mut buf) {
-                Ok(0) => return None,
+                Ok(0) => break,
                 Ok(n) => head.extend_from_slice(&buf[..n]),
                 Err(e) if is_tick(&e) => {}
-                Err(_) => return None,
+                Err(_) => break,
             }
         }
         Some(head)
@@ -1313,7 +1314,9 @@ impl Conn {
     }
 
     /// [`finish`] for either kind: half-close (TLS: close_notify), then
-    /// wait (bounded) for the peer to close.
+    /// wait (bounded) for the peer to close. A plain connection records
+    /// that drain; a TLS one stops recording at its close_notify, as
+    /// `fakes.py` does (its `unwrap()` reads the peer's shutdown itself).
     fn finish(mut self, stopper: &Stopper) {
         match &mut self.io {
             Io::Plain(s) => {
@@ -1322,6 +1325,7 @@ impl Conn {
             Io::Tls(s) => {
                 s.conn.send_close_notify();
                 let _ = s.flush();
+                self.recording = false;
             }
         }
         self.drain(stopper, Some(Duration::from_secs(3)));
@@ -1337,9 +1341,11 @@ pub fn request_target(head: &[u8]) -> Option<String> {
 }
 
 /// Copies `from` to `to` until EOF, an error or shutdown, then half-closes
-/// `to`.
+/// `to`. A write that cannot finish in 3 s (a peer that stopped reading)
+/// ends the copy, so a stuck peer cannot stall the fake's shutdown.
 fn pump(mut from: TcpStream, mut to: TcpStream, stopper: &Stopper) {
     let _ = from.set_read_timeout(Some(TICK));
+    let _ = to.set_write_timeout(Some(Duration::from_secs(3)));
     let mut buf = [0u8; 16384];
     while !stopper.stopped() {
         match from.read(&mut buf) {
@@ -1513,8 +1519,11 @@ fn serve_proxy(
         let Ok(port) = port.parse::<u16>() else {
             return;
         };
-        let end = head.windows(4).position(|w| w == b"\r\n\r\n").unwrap() + 4;
-        (host.to_string(), port, head[end..].to_vec())
+        let rest = head
+            .windows(4)
+            .position(|w| w == b"\r\n\r\n")
+            .map_or_else(Vec::new, |at| head[at + 4..].to_vec());
+        (host.to_string(), port, rest)
     } else {
         // urlsplit(target).netloc, then rpartition(':') as fakes.py does
         let rest = target.split_once("://").map_or("", |(_, r)| r);

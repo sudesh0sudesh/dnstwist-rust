@@ -155,11 +155,10 @@ fn fakes_serve_routes_and_tls() {
     drop(stream);
     sent_www.push(req);
 
-    // TLS, verified against the test certificate. Through its `localhost`
-    // SAN: webpki does not match `*.test` to `secure.test` (a wildcard over
-    // a single-label suffix); OpenSSL and verify=False clients do not care.
+    // TLS, verified against the test certificate (it names every TLS host
+    // of the page scenarios: secure.test, www.example.test, other.test)
     let req = get("/", "secure.test");
-    let reply = exchange(tls(connect(addr(&fakes, SECURE)), "localhost"), &req);
+    let reply = exchange(tls(connect(addr(&fakes, SECURE)), "secure.test"), &req);
     assert_eq!(reply, b"HTTP/1.1 200 OK\r\nContent-Length: 6\r\n\r\nsecure");
     sent_secure.push(req);
 
@@ -180,7 +179,7 @@ fn fakes_serve_routes_and_tls() {
     tunnel.read_exact(&mut ok).unwrap();
     assert_eq!(ok, CONNECT_OK);
     let req = get("/tunnelled", "secure.test");
-    let reply = exchange(tls(tunnel, "localhost"), &req);
+    let reply = exchange(tls(tunnel, "secure.test"), &req);
     assert_eq!(reply, b"HTTP/1.1 200 OK\r\nContent-Length: 6\r\n\r\nsecure");
     sent_secure.push(req);
     sent_proxy.push(connect_req);
@@ -203,6 +202,39 @@ fn fakes_serve_routes_and_tls() {
     assert_eq!(recorded[WWW], sent_www);
     assert_eq!(recorded[SECURE], sent_secure);
     assert_eq!(recorded[PROXY], sent_proxy);
+}
+
+/// As `fakes.py`: a head cut short by EOF still gets the (fallback)
+/// response, and bytes sent after the reply are recorded too.
+#[test]
+fn partial_head_and_drain() {
+    let fakes = start(json!({
+        WWW: {"kind": "http", "response": "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok"},
+    }));
+    let mut tcp = connect(addr(&fakes, WWW));
+    tcp.write_all(b"GET /cut HTTP/1.1\r\nHost: x").unwrap();
+    tcp.shutdown(std::net::Shutdown::Write).unwrap();
+    let mut reply = Vec::new();
+    tcp.read_to_end(&mut reply).unwrap();
+    assert_eq!(reply, b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok");
+    drop(tcp);
+
+    let mut tcp = connect(addr(&fakes, WWW));
+    tcp.write_all(b"GET / HTTP/1.1\r\n\r\n").unwrap();
+    let mut reply = Vec::new();
+    tcp.read_to_end(&mut reply).unwrap(); // the fake has half-closed
+    tcp.write_all(b"late").unwrap();
+    drop(tcp);
+
+    let want = vec![
+        b"GET /cut HTTP/1.1\r\nHost: x".to_vec(),
+        b"GET / HTTP/1.1\r\n\r\nlate".to_vec(),
+    ];
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while fakes.requests()[WWW] != want && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert_eq!(fakes.requests()[WWW], want);
 }
 
 /// A failed TLS handshake is recorded as an empty request.

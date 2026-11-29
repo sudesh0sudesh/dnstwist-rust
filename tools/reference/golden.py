@@ -1872,9 +1872,17 @@ def gen_proxy(out):
 # state of the last page fetched, and every enclosing __init__ frame
 # re-normalises that page's content, as an unwound recursion would.
 # ``meta_hops`` is the number of refreshes fetched.
+#
+# A deviation-7 scenario (a refresh chain longer than the port's cap) is run
+# a second time with the cut after PORT_META_CAP refreshes; that run's
+# result (no requests) is stored as ``port_cap_8``: exactly what the port
+# must return, computed by upstream's own code.
 
 PAGE_TIMEOUT = 1.0
 PAGE_META_LIMIT = 9
+PORT_META_CAP = 8
+PORT_CAP_FIELDS = ("url", "code", "reason", "content_b64", "normalized_b64", "error",
+                   "error_type", "meta_hops", "meta_cut")
 PAGE_KEYS = ({"name", "url", "verify", "useragent", "connect"},
              {"proxies", "deviation", "note"})
 
@@ -1890,7 +1898,7 @@ def load_page_scenario(path):
     return sc
 
 
-def capture_page(M, sc):
+def capture_page(M, sc, limit=PAGE_META_LIMIT):
     import urllib.request as ur
     proxies = dict(sc.get("proxies", {}))
     calls = {"n": 0, "cut": None}
@@ -1898,7 +1906,7 @@ def capture_page(M, sc):
 
     def init(self, url, *args, **kwargs):
         calls["n"] += 1
-        if calls["n"] > PAGE_META_LIMIT + 1:
+        if calls["n"] > limit + 1:
             calls["cut"] = url
             return
         orig_init(self, url, *args, **kwargs)
@@ -1928,9 +1936,9 @@ def capture_page(M, sc):
         M.UrlOpener.__init__ = orig_init
     assert not errors, "thread raised: %r" % [(e.exc_type, e.exc_value) for e in errors]
 
-    fixture = {"scenario": sc["name"], "timeout": PAGE_TIMEOUT, "meta_limit": PAGE_META_LIMIT}
+    fixture = {"scenario": sc["name"], "timeout": PAGE_TIMEOUT, "meta_limit": limit}
     fixture.update(result)
-    fixture["meta_hops"] = min(calls["n"], PAGE_META_LIMIT + 1) - 1
+    fixture["meta_hops"] = min(calls["n"], limit + 1) - 1
     if calls["cut"] is not None:
         fixture["meta_cut"] = calls["cut"]
     fixture["requests"] = {k: [b64(x) for x in v] for k, v in sorted(net.requests().items())}
@@ -1951,6 +1959,9 @@ def gen_page(M, out, only=None):
         if only and sc["name"] not in only:
             continue
         fixture = capture_page(M, sc)
+        if sc.get("deviation") == 7:
+            capped = capture_page(M, sc, PORT_META_CAP)
+            fixture["port_cap_8"] = {k: capped[k] for k in PORT_CAP_FIELDS if k in capped}
         write_text(out / "page" / (sc["name"] + ".json"),
                    json.dumps(fixture, ensure_ascii=False, indent=1) + "\n")
         count += 1
