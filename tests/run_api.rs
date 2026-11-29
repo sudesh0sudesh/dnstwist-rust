@@ -7,8 +7,8 @@ mod support;
 use dnstwist::cli::args::{self, Parsed};
 use dnstwist::cli::options_from_args;
 use dnstwist::{
-    CancelToken, Error, Format, Fuzzer, Options, Permutation, ScanCallbacks, ScanError, ScanReport,
-    run, sort_permutations, validate_post_output, validate_pre_output,
+    CancelToken, Error, FetchErrorKind, Format, Fuzzer, Options, Permutation, ScanCallbacks,
+    ScanError, ScanReport, run, sort_permutations, validate_post_output, validate_pre_output,
 };
 use serde_json::{Value, json};
 use std::cell::RefCell;
@@ -17,11 +17,13 @@ use std::fs;
 use std::net::UdpSocket;
 use std::path::PathBuf;
 use std::rc::Rc;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use support::cli::{Placeholders, fixtures};
 use support::fakes::rdap_domain;
-use support::fakes::{DnsTable, Endpoint, FakeDns, FakeEndpoint, FakeRdap, RdapReply, Scenario};
+use support::fakes::{
+    DnsTable, Endpoint, FakeDns, FakeEndpoint, FakeRdap, RdapReply, Scenario, ScriptedTcp,
+};
 use support::scan::{fixture, options, row_json};
 
 const USAGE: &str = "usage: dnstwist [OPTION]... DOMAIN\ndnstwist: error: ";
@@ -419,9 +421,11 @@ fn lsh_choices_are_validated_like_argparse() {
         o.lsh = Some(value.into());
         o.format = Some("list".into());
         assert!(run(&o, &CancelToken::new(), ScanCallbacks::default()).is_ok());
+        // Accepted: a scan fetches the reference (refused, offline).
+        offline(&mut o);
         o.format = None;
         let err = run(&o, &CancelToken::new(), ScanCallbacks::default()).unwrap_err();
-        assert!(matches!(err, Error::Unsupported(_)), "{err:?}");
+        assert!(matches!(err, Error::Fetch(_)), "{err:?}");
     }
 }
 
@@ -535,4 +539,124 @@ fn serde_matches_upstream_json() {
             serde_json::json!({"fuzzer": "addition", "domain": "a.test", "dns_status": name})
         );
     }
+}
+
+/// No DNS answers and no connection allowed.
+fn offline(o: &mut Options) {
+    o.scan.test_hooks.dns_servers = vec![closed_port()];
+    o.scan.test_hooks.connect_map = Some(Vec::new());
+}
+
+#[test]
+fn lsh_reference_error_is_fetch_error() {
+    // Refused (the connect map has no route): upstream's CLI prints
+    // `str(e)` and exits 1; the library returns it, with its class.
+    let mut o = Options::new("example.test");
+    o.lsh = Some("ssdeep".into());
+    offline(&mut o);
+    let err = run(&o, &CancelToken::new(), ScanCallbacks::default()).unwrap_err();
+    let Error::Fetch(e) = &err else {
+        panic!("{err:?}")
+    };
+    assert_eq!(e.kind(), FetchErrorKind::Connect);
+    assert!(err.to_string().starts_with("<urlopen error "), "{err}");
+    assert!(std::error::Error::source(&err).is_some());
+}
+
+#[test]
+fn phash_probe_failure_is_usage() {
+    // An explicit chrome_path that is not an executable file (Plan 3 ruling R16):
+    // the probe's error is a usage error, as upstream's parser.error(str(e)).
+    let mut o = Options::new("example.test");
+    o.phash = true;
+    o.scan.chrome_path = Some(PathBuf::from("/nonexistent/dnstwist-chrome"));
+    let prepared = validate_pre_output(&o).unwrap();
+    let err = validate_post_output(&o, prepared).unwrap_err();
+    assert!(
+        matches!(&err, Error::Usage(m)
+            if m == "Chrome not found at /nonexistent/dnstwist-chrome (not an executable file)"),
+        "{err:?}"
+    );
+}
+
+#[test]
+fn screenshots_access_checked_after_probe() {
+    let missing = std::env::temp_dir()
+        .join(format!("dnstwist-run-api-{}", std::process::id()))
+        .join("no-such-dir");
+    let mut o = Options::new("example.test");
+    o.phash = true;
+    o.screenshots = Some(missing.clone());
+    o.phash_url = Some("bad..url".into());
+    // The probe first.
+    o.scan.test_hooks.browser_probe = Some(Err("probe failed".into()));
+    let err = validate_post_output(&o, validate_pre_output(&o).unwrap()).unwrap_err();
+    assert!(
+        matches!(&err, Error::Usage(m) if m == "probe failed"),
+        "{err:?}"
+    );
+    // Then the directory.
+    o.scan.test_hooks.browser_probe = Some(Ok(()));
+    let err = validate_post_output(&o, validate_pre_output(&o).unwrap()).unwrap_err();
+    let want = format!("insufficient access permissions: {}", missing.display());
+    assert!(matches!(&err, Error::Usage(m) if *m == want), "{err:?}");
+    // Then phash_url.
+    o.screenshots = Some(std::env::temp_dir());
+    let err = validate_post_output(&o, validate_pre_output(&o).unwrap()).unwrap_err();
+    assert!(
+        matches!(&err, Error::Usage(m) if m == "invalid domain name: bad..url"),
+        "{err:?}"
+    );
+    o.phash_url = Some("http://ok.test/".into());
+    assert!(validate_post_output(&o, validate_pre_output(&o).unwrap()).is_ok());
+    // Without phash none of it is checked (screenshots needs phash first).
+    o.phash = false;
+    o.screenshots = None;
+    o.phash_url = None;
+    o.scan.test_hooks.browser_probe = Some(Err("probe failed".into()));
+    assert!(validate_post_output(&o, validate_pre_output(&o).unwrap()).is_ok());
+}
+
+#[test]
+fn list_format_still_probes_browser() {
+    // Upstream's `_ = HeadlessBrowser()` runs before `-f list` returns.
+    let mut o = Options::new("example.test");
+    o.format = Some("list".into());
+    o.phash = true;
+    o.scan.test_hooks.browser_probe = Some(Err("the probe ran".into()));
+    let err = run(&o, &CancelToken::new(), ScanCallbacks::default()).unwrap_err();
+    assert!(
+        matches!(&err, Error::Usage(m) if m == "the probe ran"),
+        "{err:?}"
+    );
+    o.scan.test_hooks.browser_probe = Some(Ok(()));
+    let out = run(&o, &CancelToken::new(), ScanCallbacks::default()).unwrap();
+    assert!(out.rows.len() > 1);
+}
+
+#[test]
+fn cancel_during_reference_fetch() {
+    // The reference server accepts and never answers.
+    let silent =
+        ScriptedTcp::start(|_conn, stopper| while !stopper.sleep(Duration::from_secs(1)) {});
+    let mut o = Options::new("example.test");
+    o.lsh = Some("tlsh".into());
+    o.scan.tunables.http_timeout = 30.0;
+    o.scan.test_hooks.dns_servers = vec![closed_port()];
+    o.scan.test_hooks.connect_map = Some(vec![(("example.test".to_string(), 80), silent.addr)]);
+    let cancel = CancelToken::new();
+    let canceller = cancel.clone();
+    let cancelled_at = Arc::new(Mutex::new(None));
+    let at = cancelled_at.clone();
+    let t = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(300));
+        *at.lock().unwrap() = Some(Instant::now());
+        canceller.cancel();
+    });
+    let err = run(&o, &cancel, ScanCallbacks::default()).unwrap_err();
+    let returned = Instant::now();
+    t.join().unwrap();
+    assert!(matches!(err, Error::Cancelled), "{err:?}");
+    let took = returned - cancelled_at.lock().unwrap().unwrap();
+    assert!(took < Duration::from_millis(500), "{took:?}");
 }

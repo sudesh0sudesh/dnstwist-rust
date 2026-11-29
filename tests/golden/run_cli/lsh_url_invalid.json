@@ -1,0 +1,24 @@
+{
+ "name": "lsh_url_invalid",
+ "scenario": "lsh_ssdeep",
+ "connect": {},
+ "args": [
+  "http://ref.test/",
+  "-t",
+  "2",
+  "--lsh",
+  "--lsh-url",
+  "bad..url",
+  "-f",
+  "json"
+ ],
+ "tunables": {
+  "REQUEST_TIMEOUT_DNS": 0.3,
+  "REQUEST_RETRIES_DNS": 2,
+  "REQUEST_TIMEOUT_HTTP": 1.0,
+  "REQUEST_TIMEOUT_SMTP": 0.5
+ },
+ "stdout": "",
+ "stderr": "usage: dnstwist [OPTION]... DOMAIN\ndnstwist: error: invalid domain name: bad..url\n",
+ "exit": 2
+}

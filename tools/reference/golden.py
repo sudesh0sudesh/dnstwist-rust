@@ -21,6 +21,12 @@ rewrites only tests/golden/page/ from tools/reference/scenarios/page_*.json:
 upstream's UrlOpener fetching each scenario's URL from the same fakes, with
 the raw request bytes every fake received (see gen_page).
 
+    ... golden.py --upstream DEST --out tests/golden --run-cli-only
+
+rewrites only tests/golden/run_cli/: upstream's real run(), from its command
+line, for --lsh/--lsh-url and the --phash checks after the browser probe,
+against the scan scenarios' fakes (see capture_run_cli).
+
     ... golden.py --upstream DEST --out tests/golden --signals-only
 
 rewrites only tests/golden/signals.json: upstream's CLI interrupted by
@@ -1017,6 +1023,108 @@ def gen_scan(M, out, only=None):
     return count
 
 
+# ---------------------------------------------------------------- run_cli
+
+RUN_CLI_404 = {"kind": "http", "response":
+               "HTTP/1.1 404 Gone Fishing\r\nContent-Type: text/html\r\n"
+               "Content-Length: 9\r\nConnection: close\r\n\r\nnot here\n"}
+RUN_CLI_BLANK = {"kind": "http", "response":
+                 "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n"
+                 "Content-Length: 0\r\nConnection: close\r\n\r\n"}
+# (name, scan scenario, connect entries replaced, arguments after the
+# origin). {NOSUCHDIR} is a path that does not exist (os.access fails, for
+# root too).
+RUN_CLI_CASES = [
+    ("lsh_ssdeep_json", "lsh_ssdeep", {}, ["--lsh", "-f", "json"]),
+    ("lsh_ssdeep_csv", "lsh_ssdeep", {}, ["--lsh", "ssdeep", "-f", "csv"]),
+    ("lsh_tlsh_json", "lsh_tlsh", {}, ["--lsh", "tlsh", "-f", "json"]),
+    ("lsh_tlsh_csv", "lsh_tlsh", {}, ["--lsh", "tlsh", "-f", "csv"]),
+    ("lsh_url_other", "lsh_ssdeep", {}, ["--lsh", "--lsh-url", "http://other.test/", "-f", "json"]),
+    ("lsh_reference_404", "lsh_ssdeep", {"ref.test:80": RUN_CLI_404}, ["--lsh", "-f", "json"]),
+    ("lsh_reference_blank", "lsh_ssdeep", {"ref.test:80": RUN_CLI_BLANK}, ["--lsh", "-f", "json"]),
+    ("lsh_url_invalid", "lsh_ssdeep", {}, ["--lsh", "--lsh-url", "bad..url", "-f", "json"]),
+    ("phash_screenshots_no_access", "lsh_ssdeep", {},
+     ["--phash", "--screenshots", "{NOSUCHDIR}", "-f", "json"]),
+    ("phash_url_invalid", "lsh_ssdeep", {}, ["--phash", "--phash-url", "bad..url", "-f", "json"]),
+]
+
+
+def capture_run_cli(M, name, base, connect, extra, nosuchdir, pristine_whois):
+    """Upstream's real run(), from its command line, against the scenario's
+    fakes under NetworkGuard: the Fuzzer gives the scenario's rows,
+    getproxies/proxy_bypass are stubbed (no proxies), and for the pHash
+    cases HeadlessBrowser is a no-op class (the checks after the probe)."""
+    import contextlib
+    import io
+    import signal
+    import urllib.request as ur
+    sc = copy.deepcopy(load_scenario(SCENARIOS / (base + ".json")))
+    sc["connect"].update(copy.deepcopy(connect))
+    rows = sc["rows"]
+
+    class FixedFuzzer(M.Fuzzer):
+        def generate(self, fuzzers=[]):
+            self.domains = set(M.Permutation(fuzzer=r["fuzzer"], domain=r["domain"]) for r in rows)
+
+    class NoBrowser:
+        def __init__(self, *args, **kwargs):
+            pass
+
+    args = [sc["origin"], "-t", "2"] + extra
+    real = [a.replace("{NOSUCHDIR}", nosuchdir) for a in args]
+    saved = {k: getattr(M, k) for k in ("Fuzzer", "HeadlessBrowser", "MODULE_PIL", "MODULE_SELENIUM")}
+    saved_proxies = (ur.getproxies, ur.proxy_bypass)
+    saved_signals = {s: signal.getsignal(s) for s in (signal.SIGINT, signal.SIGTERM)}
+    saved_argv, saved_cols = sys.argv, os.environ.get("COLUMNS")
+    out, err = io.StringIO(), io.StringIO()
+    code = 0
+    try:
+        M.Fuzzer = FixedFuzzer
+        M.HeadlessBrowser = NoBrowser
+        M.MODULE_PIL = M.MODULE_SELENIUM = True
+        ur.getproxies = lambda: {}
+        ur.proxy_bypass = lambda host: False
+        sys.argv = ["dnstwist"] + real
+        os.environ["COLUMNS"] = "80"
+        with fakes.FakeNet(sc) as net:
+            guard = fakes.NetworkGuard(net)
+            with ScanPatches(M, sc, net.dns_ports, pristine_whois), guard, \
+                    contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                try:
+                    M.run()
+                except SystemExit as e:
+                    code = e.code if isinstance(e.code, int) else 1
+            guard.check(net)
+    finally:
+        for k, v in saved.items():
+            setattr(M, k, v)
+        ur.getproxies, ur.proxy_bypass = saved_proxies
+        for s, h in saved_signals.items():
+            signal.signal(s, h)
+        sys.argv = saved_argv
+        if saved_cols is None:
+            os.environ.pop("COLUMNS", None)
+        else:
+            os.environ["COLUMNS"] = saved_cols
+    print("  %-28s exit %d connects %d" % (name, code, len(guard.connected)), file=sys.stderr)
+    return {"name": name, "scenario": base, "connect": connect, "args": args,
+            "tunables": scan_tunables(sc), "stdout": out.getvalue().replace(nosuchdir, "{NOSUCHDIR}"),
+            "stderr": err.getvalue().replace(nosuchdir, "{NOSUCHDIR}"), "exit": code}
+
+
+def gen_run_cli(M, out):
+    """tests/golden/run_cli/: the CLI's LSH and pHash paths through
+    upstream's real run() (see capture_run_cli)."""
+    pristine_whois = dict(M.Whois.WHOIS_TLD)
+    with tempfile.TemporaryDirectory() as td:
+        nosuchdir = str(Path(td).resolve() / "no-such-dir")
+        for name, base, connect, extra in RUN_CLI_CASES:
+            record = capture_run_cli(M, name, base, connect, extra, nosuchdir, pristine_whois)
+            write_text(out / "run_cli" / (name + ".json"),
+                       json.dumps(record, ensure_ascii=False, indent=1) + "\n")
+    return len(RUN_CLI_CASES)
+
+
 # ---------------------------------------------------------------- lsh
 
 # Upstream's meta-refresh pattern (UrlOpener, L297), checked against the
@@ -1612,6 +1720,11 @@ def gen_phash(M, out):
     assert PIL.__version__ == "13.0.0", PIL.__version__
     assert selenium.__version__ == "4.54.0", selenium.__version__
     assert M.MODULE_PIL
+    import warnings
+    # convert('L') of a palette image with tRNS bytes warns that it should
+    # go through RGBA; the result is what upstream gets either way.
+    warnings.filterwarnings("ignore", message="Palette images with Transparency",
+                            category=UserWarning)
     rnd = random.Random(20261130)
     d = out / "phash"
     images = d / "images"
@@ -2106,6 +2219,7 @@ def main():
     ap.add_argument("--phash-only", action="store_true",
                     help="only write tests/golden/phash (runs under DEST/venv-phash)")
     ap.add_argument("--proxy-only", action="store_true", help="only write tests/golden/proxy.json")
+    ap.add_argument("--run-cli-only", action="store_true", help="only write tests/golden/run_cli")
     a = ap.parse_args()
     out = Path(a.out)
     if a.phash_only:
@@ -2135,6 +2249,9 @@ def main():
     if a.proxy_only:
         print("%-12s %d" % ("proxy", gen_proxy(out)))
         return
+    if a.run_cli_only:
+        print("%-12s %d" % ("run_cli", gen_run_cli(M, out)))
+        return
     import tld
     psl_path = Path(tld.__file__).parent / "res" / "effective_tld_names.dat.txt"
 
@@ -2150,6 +2267,7 @@ def main():
     counts["format rows"] = gen_format(M, out)
     counts["cli"] = gen_cli(M, script, out)
     counts["scan"] = gen_scan(M, out)
+    counts["run_cli"] = gen_run_cli(M, out)
     counts["page"] = gen_page(M, out)
     counts["signals"] = gen_signals(script, out)
     counts["lsh"] = gen_lsh(M, out)

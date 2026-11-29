@@ -151,7 +151,7 @@ fn single_responses_match_upstream() {
         let deviation = sc.json.get("deviation").and_then(Value::as_u64);
         match (g.get("error").and_then(Value::as_str), result) {
             // deviation 22: rustls's text inside urllib's wrapper
-            (Some(_), Err(FetchError::Url(reason))) if deviation == Some(22) => {
+            (Some(_), Err(FetchError::Tls(reason))) if deviation == Some(22) => {
                 assert!(
                     reason.starts_with("invalid peer certificate: "),
                     "{name}: {reason}"

@@ -39,6 +39,73 @@ pub enum FetchError {
     TooLarge,
     /// The cancel token was cancelled: `cancelled`.
     Cancelled,
+    /// The TLS handshake failed: `<urlopen error {0}>`, as [`Url`](Self::Url)
+    /// displays it (rustls's text, deviation 22).
+    Tls(String),
+    /// The gzip body could not be decompressed: gzip's error, unwrapped,
+    /// as [`Raw`](Self::Raw) displays it.
+    Decode(String),
+}
+
+/// What kind of failure a [`FetchError`] is (see [`FetchError::kind`]), for
+/// callers that act on the class of a failure rather than its text.
+#[non_exhaustive]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum FetchErrorKind {
+    /// A socket operation, the connect or the whole fetch timed out.
+    Timeout,
+    /// The host could not be resolved or reached (refused, reset,
+    /// unreachable, a non-public address refused by the guard, a proxy
+    /// tunnel that failed).
+    Connect,
+    /// The TLS handshake failed (certificate, protocol, server name).
+    Tls,
+    /// The server answered with this non-2xx status (a redirect error
+    /// included).
+    HttpStatus(u16),
+    /// The request could not be made or the response not read as HTTP: a
+    /// bad URL or scheme, a malformed status line or header, a body cut
+    /// short, the server closing without a response.
+    Protocol,
+    /// The gzip body could not be decompressed.
+    Decode,
+    /// The body passed the size cap.
+    TooLarge,
+    /// The cancel token fired.
+    Cancelled,
+}
+
+impl FetchError {
+    /// The class of this failure. The text ([`Display`](fmt::Display)) is
+    /// upstream's and may change between releases; the kind is stable.
+    pub fn kind(&self) -> FetchErrorKind {
+        match self {
+            FetchError::Http { code, .. } => FetchErrorKind::HttpStatus(*code),
+            FetchError::Tls(_) => FetchErrorKind::Tls,
+            FetchError::Decode(_) => FetchErrorKind::Decode,
+            FetchError::TooLarge => FetchErrorKind::TooLarge,
+            FetchError::Cancelled => FetchErrorKind::Cancelled,
+            FetchError::Url(reason) if reason == "timed out" => FetchErrorKind::Timeout,
+            // Refused before connecting: the URL or its scheme.
+            FetchError::Url(reason)
+                if [
+                    "unknown url type",
+                    "ftp not supported",
+                    "non-ASCII host",
+                    "no host given",
+                ]
+                .iter()
+                .any(|p| reason.starts_with(p)) =>
+            {
+                FetchErrorKind::Protocol
+            }
+            FetchError::Url(_) => FetchErrorKind::Connect,
+            FetchError::Raw(text) if text == "timed out" => FetchErrorKind::Timeout,
+            // An OSError after the request was sent (a reset).
+            FetchError::Raw(text) if text.starts_with("[Errno ") => FetchErrorKind::Connect,
+            FetchError::Raw(_) => FetchErrorKind::Protocol,
+        }
+    }
 }
 
 impl fmt::Display for FetchError {
@@ -46,7 +113,8 @@ impl fmt::Display for FetchError {
         match self {
             FetchError::Http { code, msg } => write!(f, "HTTP Error {code}: {msg}"),
             FetchError::Url(reason) => write!(f, "<urlopen error {reason}>"),
-            FetchError::Raw(text) => f.write_str(text),
+            FetchError::Raw(text) | FetchError::Decode(text) => f.write_str(text),
+            FetchError::Tls(reason) => write!(f, "<urlopen error {reason}>"),
             FetchError::TooLarge => f.write_str("response too large"),
             FetchError::Cancelled => f.write_str("cancelled"),
         }
@@ -895,7 +963,12 @@ impl Connection<'_> {
         }
         if self.https {
             let server_name = tunnel.map_or(host, |t| t.host.as_str());
-            wire = wire.start_tls(server_name, self.verify).map_err(wrapped)?;
+            wire = wire
+                .start_tls(server_name, self.verify)
+                .map_err(|e| match e {
+                    IoFail::Io(e) => FetchError::Tls(os_error_text(&e)),
+                    other => wrapped(other),
+                })?;
         }
         Ok(wire)
     }
@@ -955,6 +1028,81 @@ mod tests {
     use super::*;
 
     // Expected values below come from CPython 3.12.16.
+
+    #[test]
+    fn kinds_follow_the_cause() {
+        use FetchErrorKind as K;
+        let cases = [
+            (
+                FetchError::Http {
+                    code: 404,
+                    msg: "Not Found".into(),
+                },
+                K::HttpStatus(404),
+            ),
+            (FetchError::Url("timed out".into()), K::Timeout),
+            (FetchError::Raw("timed out".into()), K::Timeout),
+            (
+                FetchError::Url("[Errno 61] Connection refused".into()),
+                K::Connect,
+            ),
+            (
+                FetchError::Url("[Errno 8] nodename nor servname provided, or not known".into()),
+                K::Connect,
+            ),
+            (
+                FetchError::Url(
+                    "Tunnel connection failed: 407 Proxy Authentication Required".into(),
+                ),
+                K::Connect,
+            ),
+            (
+                FetchError::Raw("[Errno 54] Connection reset by peer".into()),
+                K::Connect,
+            ),
+            (
+                FetchError::Url("unknown url type: socks5".into()),
+                K::Protocol,
+            ),
+            (FetchError::Url("ftp not supported".into()), K::Protocol),
+            (
+                FetchError::Raw("Remote end closed connection without response".into()),
+                K::Protocol,
+            ),
+            (
+                FetchError::Raw("IncompleteRead(3 bytes read, 7 more expected)".into()),
+                K::Protocol,
+            ),
+            (
+                FetchError::Tls("invalid peer certificate: UnknownIssuer".into()),
+                K::Tls,
+            ),
+            (
+                FetchError::Decode("Not a gzipped file (b'xx')".into()),
+                K::Decode,
+            ),
+            (FetchError::TooLarge, K::TooLarge),
+            (FetchError::Cancelled, K::Cancelled),
+        ];
+        for (e, want) in cases {
+            assert_eq!(e.kind(), want, "{e}");
+        }
+        // The new variants display as before.
+        assert_eq!(
+            FetchError::Tls("invalid dns name".into()).to_string(),
+            "<urlopen error invalid dns name>"
+        );
+        assert_eq!(
+            FetchError::Decode("CRC check failed".into()).to_string(),
+            "CRC check failed"
+        );
+        assert_eq!(
+            super::super::gzip::decompress(b"xx", 100, &CancelToken::new())
+                .unwrap_err()
+                .kind(),
+            K::Decode
+        );
+    }
 
     #[test]
     fn hostport_like_http_client() {

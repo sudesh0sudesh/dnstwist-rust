@@ -16,8 +16,15 @@
 //!   rounded half away from zero; each pass clipped to `u8`.
 //!
 //! Decoding is limited to 8192x8192 pixels and a 256 MiB allocation
-//! (deviation 4); Pillow refuses only above 178,956,970 pixels
-//! (`DecompressionBombError`).
+//! (deviation 4; the `png` decoder's internal buffers have a separate
+//! 256 MiB budget of their own); Pillow refuses only above 178,956,970
+//! pixels (`DecompressionBombError`).
+//!
+//! The Lanczos weights use the platform's libm `sin` and the score its
+//! `powf`, as CPython's `math`/`**` and Pillow's C code use the C
+//! library's: a libm whose results differ in the last bit could move a
+//! weight's 22-bit rounding or a score across an integer (the goldens
+//! were recorded and pass on macOS).
 
 use image::{DynamicImage, ImageError, ImageFormat, ImageReader, Limits};
 use std::fmt;

@@ -594,6 +594,9 @@ fn scenario_args(scenario: &Scenario, extra: &[&str]) -> Vec<String> {
             args.push(flag.to_string());
         }
     }
+    if let Some(algorithm) = lsh(scenario) {
+        args.extend(strings(&["--lsh", algorithm]));
+    }
     args.extend(strings(extra));
     args.push(scenario.json["origin"].as_str().unwrap().to_string());
     args
@@ -658,14 +661,10 @@ fn printed(name: &str) -> String {
     }
 }
 
-/// Every scan scenario name (not the `page_*` ones), sorted, but the LSH
-/// ones: they need `--lsh`, which the CLI does not offer yet
-/// (`cli_lsh_and_phash_are_not_available_yet`).
+/// Every scan scenario name (not the `page_*` ones), sorted; the LSH ones
+/// run with `--lsh <algorithm>`.
 fn all_scenarios() -> Vec<String> {
     support::fakes::scenario_names(false)
-        .into_iter()
-        .filter(|n| lsh(&Scenario::load(n)).is_none())
-        .collect()
 }
 
 #[test]
@@ -774,46 +773,138 @@ fn offline_hooks() -> TestHooks {
     }
 }
 
+/// `tests/golden/run_cli`: upstream's real run() from its command line,
+/// for the LSH reference (`--lsh`, `--lsh-url`, a 404, a blank page) and
+/// the `--phash` checks after the browser probe, which the
+/// `browser_probe` hook passes here (upstream's HeadlessBrowser was a
+/// no-op class).
 #[test]
-fn cli_lsh_and_phash_are_not_available_yet() {
-    for extra in [
-        &["--lsh"][..],
-        &["--lsh", "tlsh"],
-        &["-p"],
-        &["--phash", "-f", "json"],
-    ] {
-        // The domain first: `--lsh` would take it as its value.
-        let mut args = strings(&["example.test"]);
-        args.extend(strings(extra));
-        let got = cli(&args, &[], false, offline_hooks());
+fn cli_reference_paths_match_upstream() {
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/golden/run_cli");
+    let mut files: Vec<_> = std::fs::read_dir(&dir)
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .collect();
+    files.sort();
+    assert_eq!(files.len(), 10);
+    let nosuchdir = std::env::temp_dir()
+        .join(format!("dnstwist-run-cli-{}", std::process::id()))
+        .join("no-such-dir");
+    let nosuchdir = nosuchdir.to_str().unwrap();
+    thread::scope(|s| {
+        for path in &files {
+            s.spawn(move || {
+                let case: Value =
+                    serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+                let name = case["name"].as_str().unwrap();
+                let mut scenario = Scenario::load(case["scenario"].as_str().unwrap());
+                for (key, ep) in case["connect"].as_object().unwrap() {
+                    scenario.json["connect"][key] = ep.clone();
+                }
+                let fakes = scenario.start_dns();
+                let connect = scenario.start_connect();
+                let hooks = TestHooks {
+                    dns_servers: fakes.iter().map(|f| f.addr).collect(),
+                    connect_map: Some(connect.map.clone()),
+                    shuffle_seed: Some(7),
+                    candidates: Some(candidates(&scenario)),
+                    browser_probe: Some(Ok(())),
+                    ..TestHooks::default()
+                };
+                let subst = |v: &Value| v.as_str().unwrap().replace("{NOSUCHDIR}", nosuchdir);
+                let args: Vec<String> =
+                    case["args"].as_array().unwrap().iter().map(subst).collect();
+                let got = cli(&args, &tunables_env(&case), false, hooks);
+                assert_eq!(got.stdout, subst(&case["stdout"]), "{name}: stdout");
+                assert_eq!(got.stderr, subst(&case["stderr"]), "{name}: stderr");
+                assert_eq!(
+                    i64::from(got.code),
+                    case["exit"].as_i64().unwrap(),
+                    "{name}"
+                );
+            });
+        }
+    });
+}
+
+#[test]
+fn cli_phash_probe_comes_first_even_for_list() {
+    // Upstream's `_ = HeadlessBrowser()` runs during validation, before
+    // `-f list` returns: its error is a usage error.
+    for format in ["list", "json"] {
+        let mut hooks = offline_hooks();
+        hooks.browser_probe = Some(Err("no browser here".to_string()));
+        let got = cli(
+            &strings(&["-f", format, "-p", "example.test"]),
+            &[],
+            false,
+            hooks,
+        );
         assert_eq!(
-            (got.code, got.stdout.as_str(), got.stderr.as_str()),
-            (1, "", "error: LSH and pHash are not available yet\n"),
-            "{extra:?}"
+            (got.code, got.stdout.as_str()),
+            (2, ""),
+            "{format}: {}",
+            got.stderr
+        );
+        assert!(
+            got.stderr.ends_with("dnstwist: error: no browser here\n"),
+            "{}",
+            got.stderr
         );
     }
-    // Usage errors come first.
+    // A --chrome that is not an executable file (Plan 3 ruling R16).
     let got = cli(
-        &strings(&["--lsh", "-r", "-u", "example.test"]),
+        &strings(&["-p", "--chrome", "/nonexistent/chrome", "example.test"]),
         &[],
         false,
         offline_hooks(),
     );
-    assert_eq!(got.code, 2);
+    assert_eq!(got.code, 2, "{}", got.stderr);
     assert!(
-        got.stderr.ends_with("mutually exclusive\n"),
+        got.stderr
+            .ends_with("error: Chrome not found at /nonexistent/chrome (not an executable file)\n"),
         "{}",
         got.stderr
     );
-    // `-f list` ignores them.
-    let got = cli(
-        &strings(&["-f", "list", "--lsh", "-p", "example.test"]),
-        &[],
-        false,
-        offline_hooks(),
+}
+
+#[test]
+fn cli_tty_prints_the_reference_lines() {
+    // p_cli's lines (L1484-1530) on a terminal; nothing of them otherwise.
+    let tty = cli_scenario("lsh_ssdeep", &["-f", "cli", "-t", "2"], &[], true);
+    assert_eq!(tty.code, 0, "{}", tty.stderr);
+    let text = strip_ansi(&tty.stdout);
+    assert!(
+        text.contains("fetching content from: http://ref.test/ > http://ref.test/ [3.0 KB]\n"),
+        "{text}"
     );
-    assert_eq!((got.code, got.stderr.as_str()), (0, ""));
-    assert!(got.stdout.starts_with("example.test\n"));
+    assert!(!text.contains("using proxy"), "{text}");
+    let plain = cli_scenario("lsh_ssdeep", &["-f", "json", "-t", "2"], &[], true);
+    assert!(!plain.stdout.contains("fetching"), "{}", plain.stdout);
+    // With proxies (deviation 24: the distinct values, first-seen order).
+    // None of them is for http, so the fetch is direct.
+    let proxied = cli_scenario_with("lsh_ssdeep", &["-f", "cli", "-t", "2"], &[], true, |h| {
+        h.proxies = Some(
+            [
+                ("ftp", "http://p.test:3128"),
+                ("gopher", "http://p.test:3128"),
+                ("no", "localhost"),
+            ]
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .to_vec(),
+        );
+    });
+    assert_eq!(proxied.code, 0, "{}", proxied.stderr);
+    let text = strip_ansi(&proxied.stdout);
+    assert!(
+        text.contains("using proxy: http://p.test:3128 localhost\nfetching content from: "),
+        "{text}"
+    );
+    // Without --lsh or -p, no proxy line.
+    let basic = cli_scenario_with("basic", &["-f", "cli", "-t", "2"], &[], true, |h| {
+        h.proxies = Some(vec![("http".to_string(), "http://p.test:3128".to_string())]);
+    });
+    assert!(!strip_ansi(&basic.stdout).contains("using proxy"));
 }
 
 #[test]

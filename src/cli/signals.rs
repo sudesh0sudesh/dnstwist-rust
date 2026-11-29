@@ -3,9 +3,11 @@
 //! then the `KeyboardInterrupt` that Python prints for the exception the
 //! handler raises, and death by SIGINT (Python's exit for an uncaught
 //! KeyboardInterrupt, whichever of the two signals came). No result is
-//! printed and the workers are not waited for.
+//! printed and the workers are not waited for. The run's browsers (the
+//! pHash probe, the reference render, the scan's) are killed and their
+//! profile directories removed before the process dies.
 
-use crate::scanner::CancelToken;
+use crate::scanner::{BrowserRegistry, CancelToken};
 use signal_hook::consts::{SIGINT, SIGTERM};
 use signal_hook::iterator::Signals;
 use std::io::{self, Write};
@@ -24,6 +26,8 @@ pub(super) struct Interrupt {
     pub started: Arc<AtomicBool>,
     /// A signal came: the handler owns the rest of the run.
     pub interrupted: Arc<AtomicBool>,
+    /// The run's browsers, killed by the handler.
+    pub registry: BrowserRegistry,
 }
 
 impl Interrupt {
@@ -61,6 +65,9 @@ pub(super) fn install(interrupt: &Interrupt, write_delay: Option<Duration>) {
                 // cancelled scan can return.
                 interrupt.interrupted.store(true, Ordering::SeqCst);
                 interrupt.cancel.cancel();
+                // Chrome runs in process groups of its own: SIGINT would
+                // not reach it.
+                interrupt.registry.kill_all();
                 if let Some(delay) = write_delay {
                     thread::sleep(delay);
                 }

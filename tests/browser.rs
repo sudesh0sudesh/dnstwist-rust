@@ -235,7 +235,7 @@ fn find_chrome_explicit_path() {
     assert_eq!(find_chrome_among(Some(&exe), &[]).unwrap(), exe);
 
     // Not executable, a directory, missing: an error naming the path, never
-    // a fallback to the standard locations (ruling R16).
+    // a fallback to the standard locations (Plan 3 ruling R16).
     let plain = dir.join("plain");
     fs::write(&plain, "").unwrap();
     for bad in [plain.as_path(), dir.as_path(), &dir.join("missing")] {
@@ -376,7 +376,7 @@ fn unparsable_reply_fails_the_call_at_once() {
 
 #[test]
 fn page_is_off_the_record() {
-    // R15: the attached tab is in --incognito's off-the-record context,
+    // Plan 3 ruling R15: the attached tab is in --incognito's off-the-record context,
     // not Chrome's default context, as chromedriver's tab is.
     let Some(chrome) = chrome() else { return };
     let registry = BrowserRegistry::default();
@@ -819,7 +819,7 @@ fn guard_refusal_is_a_navigation_error() {
 }
 
 /// An upstream proxy that answers every request `407` (credentials are
-/// never sent, ruling R11): for absolute-form the guard relays the 407,
+/// never sent, Plan 3 ruling R11): for absolute-form the guard relays the 407,
 /// for `CONNECT` it becomes 502. Either way `get` must fail, or at least
 /// not show the candidate, and must not wait for the page-load timeout.
 #[test]

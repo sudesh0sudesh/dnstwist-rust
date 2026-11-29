@@ -551,7 +551,7 @@ fn chains_to_upstream_proxy_without_bypass() {
     assert!(head.starts_with("HTTP/1.1 200 "), "{head}");
     exchange_tunnel(&mut t, b"through the upstream");
 
-    // The upstream wants credentials (ruling R11: never sent). For
+    // The upstream wants credentials (Plan 3 ruling R11: never sent). For
     // absolute-form its 407 is relayed; for CONNECT it becomes 502.
     let mut s = client(&g);
     s.write_all(b"GET http://denied.test/ HTTP/1.1\r\n\r\n")

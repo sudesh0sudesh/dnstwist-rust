@@ -80,7 +80,7 @@ pub(crate) mod registration;
 
 pub use browser::{BrowserError, BrowserRegistry};
 pub use geoip::default_geoip_path;
-pub use http::{FetchError, FetchOptions, Page, fetch_page};
+pub use http::{FetchError, FetchErrorKind, FetchOptions, Page, fetch_page};
 pub use lsh::{ssdeep_compare, ssdeep_hash, tlsh_diff, tlsh_hash, tlsh_score};
 pub use options::{ScanOptions, Tunables};
 pub use page::{
@@ -633,6 +633,8 @@ pub struct Scanner {
     /// Where the scan's browsers are registered; `None`: a fresh registry
     /// per scan call.
     registry: Option<browser::BrowserRegistry>,
+    /// The run's proxy settings, read once; `None`: read per scan call.
+    proxies: Option<Arc<proxy::Proxies>>,
     /// Panics while processing this domain (the panic-isolation test).
     #[cfg(test)]
     panic_on: Option<String>,
@@ -719,6 +721,7 @@ impl Scanner {
             geoip,
             page_refs: PageReferences::default(),
             registry: None,
+            proxies: None,
             #[cfg(test)]
             panic_on: None,
             #[cfg(test)]
@@ -741,6 +744,13 @@ impl Scanner {
     #[doc(hidden)]
     pub fn with_browser_registry(mut self, registry: BrowserRegistry) -> Scanner {
         self.registry = Some(registry);
+        self
+    }
+
+    /// Uses the run's proxy settings, read once, instead of reading them
+    /// per scan call.
+    pub(crate) fn with_proxies(mut self, proxies: Arc<proxy::Proxies>) -> Scanner {
+        self.proxies = Some(proxies);
         self
     }
 
@@ -794,6 +804,7 @@ impl Scanner {
             &self.origin,
             &self.page_refs,
             self.registry.as_ref(),
+            self.proxies.as_ref(),
         );
         let ctx = Ctx {
             snapshot: &snapshot,

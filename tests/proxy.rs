@@ -236,7 +236,7 @@ fn chrome_argument_order() {
 }
 
 /// Chromium uses a `socks=` entry for every scheme without its own, which
-/// the guard proxy cannot chain to (ruling R7).
+/// the guard proxy cannot chain to (Plan 3 ruling R7).
 #[test]
 fn socks_entry_is_reported() {
     let p = |vars: &[(&str, &str)]| Proxies::from_parts(&env(vars), None);

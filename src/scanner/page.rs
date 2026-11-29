@@ -112,14 +112,30 @@ pub fn lsh_reference(
     options: &ScanOptions,
     cancel: &CancelToken,
 ) -> Result<ReferencePage, FetchError> {
-    let hooks = options.test_hooks.clone();
+    lsh_reference_with(
+        url,
+        algorithm,
+        options,
+        &Proxies::system(&options.test_hooks),
+        cancel,
+    )
+}
+
+/// [`lsh_reference`] with the run's proxy settings, read once.
+pub(crate) fn lsh_reference_with(
+    url: &str,
+    algorithm: LshAlgorithm,
+    options: &ScanOptions,
+    proxies: &Proxies,
+    cancel: &CancelToken,
+) -> Result<ReferencePage, FetchError> {
     let opts = fetch_options(
         options.tunables.http_timeout(),
         &options.useragent,
         true,
         false,
-        Proxies::system(&hooks),
-        hooks,
+        proxies.clone(),
+        options.test_hooks.clone(),
     );
     let page = fetch_page(url, &opts, cancel)?;
     let digest = algorithm.hash(&page.normalized_content);
@@ -140,7 +156,18 @@ pub fn phash_reference(
     cancel: &CancelToken,
 ) -> Result<PHash, BrowserError> {
     let proxies = Proxies::system(&options.test_hooks);
-    let cfg = unguarded_config(options, Some(options.useragent.clone()), &proxies)?;
+    phash_reference_with(url, options, &proxies, registry, cancel)
+}
+
+/// [`phash_reference`] with the run's proxy settings, read once.
+pub(crate) fn phash_reference_with(
+    url: &str,
+    options: &ScanOptions,
+    proxies: &Proxies,
+    registry: &BrowserRegistry,
+    cancel: &CancelToken,
+) -> Result<PHash, BrowserError> {
+    let cfg = unguarded_config(options, Some(options.useragent.clone()), proxies)?;
     let mut b = Browser::launch(&cfg, registry, cancel)?;
     let png = b.get(url, cancel).and_then(|()| b.screenshot(cancel))?;
     b.close_unless(cancel);
@@ -154,11 +181,20 @@ pub fn probe_browser(
     options: &ScanOptions,
     registry: &BrowserRegistry,
 ) -> Result<(), BrowserError> {
+    probe_browser_with(options, || Proxies::system(&options.test_hooks), registry)
+}
+
+/// [`probe_browser`] with the run's proxy settings, read (by `proxies`)
+/// only when Chrome is launched.
+pub(crate) fn probe_browser_with(
+    options: &ScanOptions,
+    proxies: impl FnOnce() -> Proxies,
+    registry: &BrowserRegistry,
+) -> Result<(), BrowserError> {
     if let Some(result) = &options.test_hooks.browser_probe {
         return result.clone().map_err(browser::error);
     }
-    let proxies = Proxies::system(&options.test_hooks);
-    let cfg = unguarded_config(options, None, &proxies)?;
+    let cfg = unguarded_config(options, None, &proxies())?;
     Browser::launch(&cfg, registry, &CancelToken::new())?.close();
     Ok(())
 }
@@ -184,7 +220,7 @@ fn cut_query(url: &str) -> &str {
 }
 
 /// Whether the guard proxy can stand in for the user's proxies in Chrome
-/// (rulings R7, R7b): no `socks` entry, and every proxy URL (the `no`
+/// (Plan 3 rulings R7, R7b): no `socks` entry, and every proxy URL (the `no`
 /// bypass list aside) is `http` or has no scheme. One it cannot parse
 /// keeps the guard, which refuses it: the render fails, closed.
 fn guard_can_chain(proxies: &Proxies) -> bool {
@@ -223,12 +259,14 @@ pub(crate) struct PageRun {
 
 impl PageRun {
     /// The page steps for `refs`, or `None` when there is nothing to do.
-    /// Reads the proxy settings and starts the guard proxy when needed.
+    /// Reads the proxy settings (unless `proxies` gives the run's) and
+    /// starts the guard proxy when needed.
     pub(crate) fn new(
         options: &ScanOptions,
         origin: &Url,
         refs: &PageReferences,
         registry: Option<&BrowserRegistry>,
+        proxies: Option<&Arc<Proxies>>,
     ) -> Option<PageRun> {
         let lsh = refs.lsh.as_ref().is_some_and(|(_, r)| r.digest.is_some());
         let rendered = refs.phash.is_some() || refs.screenshot_dir.is_some();
@@ -236,7 +274,9 @@ impl PageRun {
             return None;
         }
         let hooks = &options.test_hooks;
-        let proxies = Arc::new(Proxies::system(hooks));
+        let proxies = proxies
+            .cloned()
+            .unwrap_or_else(|| Arc::new(Proxies::system(hooks)));
         let guarded = !options.allow_private_targets;
         let fetch = lsh.then(|| {
             fetch_options(
@@ -523,7 +563,7 @@ mod tests {
             ("HTTPS", "HTTP://u:p@proxy.test"),
             ("no", "localhost,.internal"),
         ])));
-        // ruling R7: a socks entry; R7b: any other scheme
+        // Plan 3 ruling R7: a socks entry; R7b: any other scheme
         assert!(!guard_can_chain(&proxies(&[("socks", "proxy.test:1080")])));
         assert!(!guard_can_chain(&proxies(&[("SOCKS", "proxy.test:1080")])));
         assert!(!guard_can_chain(&proxies(&[(

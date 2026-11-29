@@ -1,0 +1,27 @@
+{
+ "name": "lsh_reference_404",
+ "scenario": "lsh_ssdeep",
+ "connect": {
+  "ref.test:80": {
+   "kind": "http",
+   "response": "HTTP/1.1 404 Gone Fishing\r\nContent-Type: text/html\r\nContent-Length: 9\r\nConnection: close\r\n\r\nnot here\n"
+  }
+ },
+ "args": [
+  "http://ref.test/",
+  "-t",
+  "2",
+  "--lsh",
+  "-f",
+  "json"
+ ],
+ "tunables": {
+  "REQUEST_TIMEOUT_DNS": 0.3,
+  "REQUEST_RETRIES_DNS": 2,
+  "REQUEST_TIMEOUT_HTTP": 1.0,
+  "REQUEST_TIMEOUT_SMTP": 0.5
+ },
+ "stdout": "",
+ "stderr": "HTTP Error 404: Gone Fishing\n",
+ "exit": 1
+}

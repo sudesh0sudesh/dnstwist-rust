@@ -93,7 +93,9 @@ fn broken_pipe_exits_quietly() {
 /// `DNSTWIST_RUST_TEST_HOOKS`, which only a `test-hooks` build honours.
 #[cfg(feature = "test-hooks")]
 mod signals {
-    use super::support::fakes::{DnsControls, DnsTable, FakeDns};
+    use super::support::fakes::{
+        DnsControls, DnsEntry, DnsTable, FakeDns, FakeHttp, HttpReply, Rr, http_response,
+    };
     use super::*;
     use serde_json::json;
     use std::os::unix::process::ExitStatusExt;
@@ -143,6 +145,17 @@ mod signals {
         signal: i32,
         ready: impl Fn() -> bool,
     ) -> Interrupted {
+        interrupt_env(args, hooks, signal, ready, &[])
+    }
+
+    /// [`interrupt`] with `env` added to the binary's environment.
+    fn interrupt_env(
+        args: &[String],
+        hooks: &str,
+        signal: i32,
+        ready: impl Fn() -> bool,
+        env: &[(&str, &str)],
+    ) -> Interrupted {
         // The first start of a freshly built binary can be slow (macOS
         // checks it); pay that here.
         let warm = Command::new(EXE).arg("--version").output().unwrap();
@@ -151,6 +164,7 @@ mod signals {
             .args(args)
             .env("DNSTWIST_RUST_TEST_HOOKS", hooks)
             .env("REQUEST_TIMEOUT_DNS", "30")
+            .envs(env.iter().copied())
             .env_remove("DEBUG")
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
@@ -160,7 +174,14 @@ mod signals {
         std::thread::sleep(Duration::from_millis(300));
         let waiting = Instant::now();
         while !ready() {
-            assert!(waiting.elapsed() < Duration::from_secs(10), "never ready");
+            if waiting.elapsed() > Duration::from_secs(10) {
+                let _ = child.kill();
+                let out = child.wait_with_output().unwrap();
+                panic!(
+                    "never ready; stderr: {}",
+                    String::from_utf8_lossy(&out.stderr)
+                );
+            }
             std::thread::sleep(Duration::from_millis(10));
         }
         assert!(
@@ -366,5 +387,202 @@ mod signals {
             || !fake.queries().is_empty(),
         );
         assert_eq!((got.stdout.as_str(), got.signal), ("", Some(libc::SIGINT)));
+    }
+
+    // ------------------------------------------------- with Chrome
+
+    /// The Chrome tests run one at a time (they count processes).
+    static CHROME: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    /// The Chrome lock, or `None` (and the skip line) without the gate.
+    fn chrome() -> Option<std::sync::MutexGuard<'static, ()>> {
+        if std::env::var_os("DNSTWIST_RUST_CHROME_TESTS").is_none_or(|v| v != "1") {
+            println!("skipped: DNSTWIST_RUST_CHROME_TESTS not set");
+            return None;
+        }
+        Some(CHROME.lock().unwrap_or_else(|e| e.into_inner()))
+    }
+
+    /// The binary's temporary directory (its `TMPDIR`): Chrome's profile
+    /// directories go there, and its command lines name it.
+    struct RunTmp(std::path::PathBuf);
+
+    impl RunTmp {
+        fn new(name: &str) -> RunTmp {
+            let dir =
+                std::env::temp_dir().join(format!("dnstwist-sig-{name}-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            RunTmp(dir.canonicalize().unwrap())
+        }
+
+        fn path(&self) -> &str {
+            self.0.to_str().unwrap()
+        }
+
+        /// Processes whose command line names this directory.
+        fn processes(&self) -> usize {
+            let out = Command::new("pgrep")
+                .args(["-f", self.path()])
+                .output()
+                .unwrap();
+            String::from_utf8_lossy(&out.stdout).lines().count()
+        }
+
+        fn profiles(&self) -> Vec<String> {
+            std::fs::read_dir(&self.0)
+                .unwrap()
+                .map(|e| e.unwrap().file_name().into_string().unwrap())
+                .filter(|n| n.starts_with("dnstwist-chrome-"))
+                .collect()
+        }
+
+        /// No Chrome is left (killed process groups take a moment to go)
+        /// and no profile directory.
+        fn assert_clean(&self) {
+            let deadline = Instant::now() + Duration::from_secs(1);
+            while self.processes() > 0 && Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            assert_eq!(self.processes(), 0, "Chrome left running");
+            assert_eq!(self.profiles(), Vec::<String>::new(), "profiles left");
+        }
+    }
+
+    impl Drop for RunTmp {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn sigint_case() -> Value {
+        recorded()
+            .into_iter()
+            .find(|c| c["name"] == "sigint")
+            .unwrap()
+    }
+
+    /// A DNS fake answering A for `names` (192.0.2.10; the guard's
+    /// connect map routes them).
+    fn zones(names: &[String]) -> FakeDns {
+        let entry = |lines: Vec<String>| DnsEntry {
+            answer: lines.iter().map(|l| Rr::parse(l)).collect(),
+            ..DnsEntry::default()
+        };
+        let mut table = DnsTable::default();
+        for n in names {
+            let t = &mut table.0;
+            t.insert(
+                format!("{n} NS"),
+                entry(vec![format!("{n}. 300 IN NS ns.{n}.")]),
+            );
+            t.insert(
+                format!("{n} A"),
+                entry(vec![format!("{n}. 300 IN A 192.0.2.10")]),
+            );
+            t.insert(format!("{n} AAAA"), entry(vec![]));
+            t.insert(format!("{n} MX"), entry(vec![]));
+        }
+        FakeDns::start(table)
+    }
+
+    // The reference page is rendered unguarded, straight from the fakes:
+    // Chrome resolves `*.localhost` to loopback itself (and an IP address
+    // is no valid domain for upstream's UrlParser).
+
+    fn assert_interrupted(got: &Interrupted, stderr: &str, what: &str) {
+        assert_eq!(got.stdout, "", "{what}");
+        assert_eq!(got.stderr, stderr, "{what}");
+        assert_eq!(got.signal, Some(libc::SIGINT), "{what}");
+        assert!(
+            got.died_in < Duration::from_secs(1),
+            "{what}: {:?}",
+            got.died_in
+        );
+    }
+
+    #[test]
+    fn ctrl_c_during_probe_kills_chrome() {
+        let Some(_lock) = chrome() else { return };
+        let tmp = RunTmp::new("probe");
+        let fake = silent_dns();
+        // If the probe ended first, the reference render would wait here.
+        let silent = FakeHttp::start(|_| HttpReply::Silent);
+        let origin = format!("http://ref.localhost:{}/", silent.addr.port());
+        let args = ["-p", "-f", "json", "--fuzzers", "addition", origin.as_str()].map(String::from);
+        let got = interrupt_env(
+            &args,
+            &hooks(&fake, json!({})),
+            libc::SIGINT,
+            || tmp.processes() > 0 && silent.connections() == 0,
+            &[("TMPDIR", tmp.path())],
+        );
+        assert_eq!(silent.connections(), 0, "signalled after the probe");
+        // Threads have not started: no "stopping threads".
+        assert_interrupted(&got, "KeyboardInterrupt\n", "probe");
+        tmp.assert_clean();
+    }
+
+    #[test]
+    fn ctrl_c_during_reference_render_kills_chrome() {
+        let Some(_lock) = chrome() else { return };
+        let tmp = RunTmp::new("render");
+        let fake = silent_dns();
+        let silent = FakeHttp::start(|_| HttpReply::Silent);
+        let origin = format!("http://ref.localhost:{}/", silent.addr.port());
+        let args = ["-p", "-f", "json", "--fuzzers", "addition", origin.as_str()].map(String::from);
+        let got = interrupt_env(
+            &args,
+            &hooks(&fake, json!({})),
+            libc::SIGINT,
+            || silent.connections() > 0,
+            &[("TMPDIR", tmp.path())],
+        );
+        assert!(fake.queries().is_empty(), "the scan never started");
+        assert_interrupted(&got, "KeyboardInterrupt\n", "render");
+        tmp.assert_clean();
+    }
+
+    #[test]
+    fn ctrl_c_mid_scan_kills_chrome() {
+        let Some(_lock) = chrome() else { return };
+        let tmp = RunTmp::new("scan");
+        let names: Vec<String> = (0..3).map(|i| format!("s{i}.test")).collect();
+        let dns = zones(&names);
+        let reference = FakeHttp::start(|_| {
+            HttpReply::Bytes(http_response(
+                200,
+                "OK",
+                "text/html",
+                b"<html><body>ref</body></html>",
+            ))
+        });
+        // The candidates' pages never load.
+        let silent = FakeHttp::start(|_| HttpReply::Silent);
+        let origin = format!("http://ref.localhost:{}/", reference.addr.port());
+        let routes: Vec<Value> = names
+            .iter()
+            // `full_uri(domain)` keeps the origin's port.
+            .map(|n| json!([[n, reference.addr.port()], silent.addr.to_string()]))
+            .collect();
+        let candidates: Vec<Value> = names.iter().map(|n| json!(["addition", n])).collect();
+        let hooks = json!({
+            "dns_servers": [dns.addr.to_string()],
+            "connect_map": routes,
+            "candidates": candidates,
+        })
+        .to_string();
+        let case = sigint_case();
+        let args = ["-p", "-t", "3", "-f", "json", origin.as_str()].map(String::from);
+        let got = interrupt_env(
+            &args,
+            &hooks,
+            libc::SIGINT,
+            || silent.connections() >= 3,
+            &[("TMPDIR", tmp.path())],
+        );
+        assert!(reference.connections() > 0, "reference rendered");
+        assert_interrupted(&got, case["stderr"].as_str().unwrap(), "mid-scan");
+        tmp.assert_clean();
     }
 }

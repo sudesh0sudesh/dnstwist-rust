@@ -3,8 +3,9 @@
 //!
 //! Command-line entry point: upstream `run()` (L1250-1626). The option
 //! checks are the library's ([`validate_pre_output`] and
-//! [`validate_post_output`]); this module parses argv, prints, and opens
-//! `-o` between the two steps as upstream does. The scan itself, with
+//! [`validate_post_output`](crate::validate_post_output)); this module
+//! parses argv, prints, and opens `-o` between the two steps as upstream
+//! does. The scan itself, with
 //! upstream's terminal output, is in `scan`; the SIGINT/SIGTERM handler
 //! in `signals`.
 
@@ -17,7 +18,7 @@ pub use args::{Args, Parsed, default_threads, default_useragent, help_text, pyth
 use crate::format::Format;
 use crate::fuzzer::Permutation;
 use crate::py::os_reason;
-use crate::run::{Error, Options, validate_post_output, validate_pre_output};
+use crate::run::{Error, Options, validate_post_output_with, validate_pre_output};
 use crate::scanner::geoip::geoip_path_from;
 use crate::scanner::options::TestHooks;
 use crate::scanner::{ScanError, Tunables};
@@ -72,6 +73,10 @@ impl From<Error> for Exit {
             Error::Usage(msg) => Exit::Usage(msg),
             Error::Input(e) => Exit::Usage(e.to_string()),
             Error::Scan(ScanError::GeoipDatabase(_)) => Exit::Usage(GEOIP_MISSING.to_string()),
+            // Upstream's `p_err(e)` and `sys.exit(1)` (L1495-1499,
+            // L1521-1525).
+            Error::Fetch(e) => Exit::Fail(e.to_string()),
+            Error::Browser(e) => Exit::Fail(e.to_string()),
             other => Exit::Fail(format!("error: {other}")),
         }
     }
@@ -261,6 +266,7 @@ pub fn options_from_args(args: &Args, env: &HashMap<String, String>) -> Options 
         scan.dns_outage_budget = outage_budget(seconds);
     }
     scan.allow_private_targets = args.allow_private_targets;
+    scan.chrome_path = given(&args.chrome).map(PathBuf::from);
     o
 }
 
@@ -423,11 +429,22 @@ fn run_inner(
         );
     }
 
-    let validated = validate_post_output(&options, prepared)?;
-
-    // Upstream installs its SIGINT/SIGTERM handler here (L1450-1452).
-    if ctx.signals {
-        signals::install(interrupt, options.scan.test_hooks.signal_write_delay);
+    // Upstream installs its SIGINT/SIGTERM handler after validation
+    // (L1450-1452). With pHash it is installed first here: the browser
+    // probe launches Chrome, in a process group of its own, which only
+    // the handler can kill (upstream's Python dies there with a
+    // traceback; deviation 23).
+    let install = |interrupt: &signals::Interrupt| {
+        if ctx.signals {
+            signals::install(interrupt, options.scan.test_hooks.signal_write_delay);
+        }
+    };
+    if options.phash {
+        install(interrupt);
+    }
+    let validated = validate_post_output_with(&options, prepared, interrupt.registry.clone())?;
+    if !options.phash {
+        install(interrupt);
     }
 
     let mut rows = validated.generate()?;
@@ -444,13 +461,6 @@ fn run_inner(
         output.write(&text)?;
         return Ok(0);
     }
-    if given(&options.lsh).is_some() || options.phash {
-        // Until LSH and pHash are ported (Plan 3).
-        return Err(Exit::from(Error::Unsupported(
-            "LSH and pHash are not available yet".to_string(),
-        )));
-    }
-
     let run = scan::ScanRun {
         args: &args,
         options: &options,

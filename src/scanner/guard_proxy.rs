@@ -22,7 +22,7 @@
 //! chained to it: `CONNECT` through it, or forwarded to it in absolute
 //! form. Upstream's Chrome applies no bypass list, so neither does the
 //! guard, and the upstream proxy resolves the target (deviation 21: not
-//! covered). The proxy URL's credentials are never sent (ruling R11):
+//! covered). The proxy URL's credentials are never sent (Plan 3 ruling R11):
 //! the guard is an unauthenticated local listener and must not lend the
 //! user's proxy identity to other local users; upstream's Chrome does not
 //! use them either. A `407` from the upstream proxy is relayed for
@@ -40,8 +40,11 @@
 //! **Bounds.** At most `min(256, max(16, soft RLIMIT_NOFILE / 8))` client
 //! connections are served at once (more wait in the listen backlog); each
 //! holds two descriptors (client and target socket, never duplicated), so
-//! the guard stays within a quarter of the descriptor limit and leaves
-//! the rest to DNS, WHOIS, banners and Chrome. The limit is read when the
+//! with a soft limit of 128 or more the guard stays within a quarter of
+//! it and leaves the rest to DNS, WHOIS, banners and Chrome (below 128 the
+//! floor of 16 connections, 32 descriptors, is more). The cap is per
+//! guard: each scan call that renders starts its own, so concurrent scans
+//! in one process add up. The limit is read when the
 //! guard starts and never changed (it is process-wide); a request head may have 64 KiB, a
 //! response head 256 KiB (Chrome's own limit); connecting gives up after
 //! the `timeout` given to [`GuardProxy::start`] (the scanner's
@@ -100,7 +103,8 @@ impl Limits {
 
 /// The concurrent-connection cap for a soft `RLIMIT_NOFILE` of `soft`
 /// (`None`: unlimited): `min(256, max(16, soft / 8))`. Each connection
-/// holds two descriptors, so the guard uses at most a quarter of them.
+/// holds two descriptors, so from a soft limit of 128 up the guard uses
+/// at most a quarter of them; below it the floor of 16 is more.
 pub(crate) fn connection_cap(soft: Option<u64>) -> usize {
     let Some(soft) = soft else {
         return Limits::DEFAULT.connections;
@@ -815,7 +819,7 @@ fn http_url(target: &str) -> Option<HttpUrl<'_>> {
 enum Route {
     Direct,
     /// An upstream `http` proxy's host and port; its URL's credentials are
-    /// deliberately not kept (ruling R11).
+    /// deliberately not kept (Plan 3 ruling R11).
     Upstream {
         host: String,
         port: i64,
@@ -893,7 +897,7 @@ fn tunnel_request(cx: &Ctx<'_>, client: Peer, target: &str) {
         let registered = shared.register(&stream);
         let mut server = Peer::new(stream);
         if chained {
-            // No `Proxy-Authorization` (ruling R11): a 407 becomes 502.
+            // No `Proxy-Authorization` (Plan 3 ruling R11): a 407 becomes 502.
             let msg = format!("CONNECT {target} HTTP/1.1\r\nHost: {target}\r\n\r\n");
             cx.write(&server.stream, msg.as_bytes())?;
             let raw = server.head(cx, MAX_RESPONSE_HEAD)?.ok_or(Closed)?;
@@ -976,7 +980,7 @@ fn forward(
     let url = http_url(target).ok_or(Closed)?;
     let body = request_body(head).ok_or(Closed)?;
     let route = route(&cx.shared.proxies, "http").ok_or(Closed)?;
-    // Chained: absolute form, without `Proxy-Authorization` (ruling R11);
+    // Chained: absolute form, without `Proxy-Authorization` (Plan 3 ruling R11);
     // the upstream's 407, if any, is relayed like any response.
     let (stream, request_target) = match route {
         Route::Direct => (
@@ -1276,7 +1280,7 @@ mod tests {
             })
         };
         let p = proxies(&[("http", "http://u:p@h:1"), ("https", "h2"), ("no", "*")]);
-        // The credentials are dropped (ruling R11); no bypass applies.
+        // The credentials are dropped (Plan 3 ruling R11); no bypass applies.
         let upstream = |host: &str, port| {
             Some(Route::Upstream {
                 host: host.to_string(),

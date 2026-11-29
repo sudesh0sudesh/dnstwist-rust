@@ -14,17 +14,19 @@ use crate::fuzzer::{
     read_tld_dictionary, sort_permutations,
 };
 use crate::py::{py_lower, py_repr, read_text_file, strip as py_strip};
-use crate::scanner::ScanReport;
 use crate::scanner::geoip::GeoIp;
+use crate::scanner::page::{lsh_reference_with, phash_reference_with, probe_browser_with};
+use crate::scanner::proxy::Proxies;
 use crate::scanner::{
-    CancelToken, Registration, ScanCallbacks, ScanError, ScanOptions, Scanner,
+    BrowserError, BrowserRegistry, CancelToken, FetchError, LshAlgorithm, PageReferences,
+    ReferencePage, Registration, ScanCallbacks, ScanError, ScanOptions, ScanReport, Scanner,
     fill_registration_debug,
 };
 use crate::tld::SuffixList;
 use crate::url::Url;
 use std::fmt;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 const LSH_CHOICES: [&str; 2] = ["ssdeep", "tlsh"];
 
@@ -74,13 +76,16 @@ pub struct Options {
     /// `cli`, `csv`, `json` or `list` (`--format`). `list` returns the
     /// generated rows without scanning; the others scan. `None` scans.
     pub format: Option<String>,
-    /// LSH algorithm, `ssdeep` or `tlsh` (`--lsh`). Not available yet: a
-    /// scan with it fails with [`Error::Unsupported`].
+    /// LSH algorithm, `ssdeep` or `tlsh` (`--lsh`): the reference page
+    /// (`lsh_url`, else `domain`) is fetched before the scan and each row
+    /// whose page could be fetched gets `ssdeep` or `tlsh`.
     pub lsh: Option<String>,
     /// The page whose content LSH compares against (`--lsh-url`).
     pub lsh_url: Option<String>,
-    /// Perceptual hashing of screenshots (`--phash`). Not available yet:
-    /// a scan with it fails with [`Error::Unsupported`].
+    /// Perceptual hashing of screenshots (`--phash`): needs Chrome
+    /// ([`ScanOptions::chrome_path`] or the standard locations). The
+    /// reference page (`phash_url`, else `domain`) is rendered before the
+    /// scan and each rendered row gets `phash`.
     pub phash: bool,
     /// The page pHash compares against (`--phash-url`).
     pub phash_url: Option<String>,
@@ -132,8 +137,15 @@ pub enum Error {
     /// The scan could not start (no resolvers, a bad nameserver, or a
     /// GeoIP database that cannot be opened).
     Scan(ScanError),
-    /// A feature this port does not have yet (LSH and pHash).
+    /// No longer returned: LSH and pHash are available. Kept so that
+    /// matches on it still compile.
     Unsupported(String),
+    /// The LSH reference page could not be fetched (upstream prints
+    /// `str(e)` and exits 1; [`FetchError::kind`] gives its class).
+    Fetch(FetchError),
+    /// The pHash reference page could not be rendered (upstream prints
+    /// `str(e)` and exits 1).
+    Browser(BrowserError),
     /// The cancel token fired before the run finished (see [`run`]).
     Cancelled,
 }
@@ -144,6 +156,8 @@ impl fmt::Display for Error {
             Error::Usage(msg) | Error::Unsupported(msg) => f.write_str(msg),
             Error::Input(e) => e.fmt(f),
             Error::Scan(e) => e.fmt(f),
+            Error::Fetch(e) => e.fmt(f),
+            Error::Browser(e) => e.fmt(f),
             Error::Cancelled => f.write_str("cancelled"),
         }
     }
@@ -154,6 +168,8 @@ impl std::error::Error for Error {
         match self {
             Error::Input(e) => Some(e),
             Error::Scan(e) => Some(e),
+            Error::Fetch(e) => Some(e),
+            Error::Browser(e) => Some(e),
             Error::Usage(_) | Error::Unsupported(_) | Error::Cancelled => None,
         }
     }
@@ -213,11 +229,18 @@ pub struct Validated {
     /// `domain` as given, for error messages.
     input: String,
     url: Url,
-    /// The parsed `lsh_url` (used once LSH arrives).
-    #[allow(dead_code)]
+    /// The parsed `lsh_url`.
     lsh_url: Option<Url>,
+    /// The parsed `phash_url`.
+    phash_url: Option<Url>,
     /// Shared with every [`Scanner`] built from this.
     geoip: Option<Arc<GeoIp>>,
+    /// Where the run's browsers (the probe, the reference, the scan's) are
+    /// registered, so that a signal handler can kill them.
+    registry: BrowserRegistry,
+    /// The proxy settings, read once per run, the first time they are
+    /// needed (`scutil` can take up to 2 s on macOS).
+    proxies: OnceLock<Arc<Proxies>>,
 }
 
 impl fmt::Debug for Validated {
@@ -258,6 +281,105 @@ impl Validated {
         self.prepared.suffixes.clone()
     }
 
+    /// The run's proxy settings, read the first time.
+    pub(crate) fn proxies(&self, o: &ScanOptions) -> Arc<Proxies> {
+        self.proxies
+            .get_or_init(|| Arc::new(Proxies::system(&o.test_hooks)))
+            .clone()
+    }
+
+    /// The pHash and LSH references of the run (L1484-1530), reported to
+    /// `step` as upstream's CLI prints them:
+    ///
+    /// 1. with `lsh` or `phash`, the proxies in use (when there are any);
+    /// 2. with `lsh`: the reference fetch (`lsh_url`, else `domain`) and,
+    ///    once fetched, the page; a blank digest leaves LSH off;
+    /// 3. with `phash`: the reference render (`phash_url`, else `domain`).
+    ///
+    /// A failed fetch is [`Error::Fetch`], a failed render
+    /// [`Error::Browser`]; either one cut short by `cancel` is
+    /// [`Error::Cancelled`]. A `step` error stops here and is returned.
+    pub(crate) fn page_references<E: From<Error>>(
+        &self,
+        o: &Options,
+        cancel: &CancelToken,
+        step: &mut dyn FnMut(RefStep<'_>) -> Result<(), E>,
+    ) -> Result<PageReferences, E> {
+        let mut refs = PageReferences::default();
+        let lsh = given(&o.lsh);
+        if lsh.is_none() && !o.phash {
+            return Ok(refs);
+        }
+        let proxies = self.proxies(&o.scan);
+        if !proxies.is_empty() {
+            step(RefStep::Proxies(&proxies.distinct_values().join(" ")))?;
+        }
+        if let Some(name) = lsh {
+            let algorithm = if name == "tlsh" {
+                LshAlgorithm::Tlsh
+            } else {
+                LshAlgorithm::Ssdeep
+            };
+            let url = self.lsh_url.as_ref().unwrap_or(&self.url).full_uri(None);
+            step(RefStep::Fetching(&url))?;
+            let page = lsh_reference_with(&url, algorithm, &o.scan, &proxies, cancel).map_err(
+                |e| match e {
+                    FetchError::Cancelled => Error::Cancelled,
+                    _ if cancel.is_cancelled() => Error::Cancelled,
+                    e => Error::Fetch(e),
+                },
+            )?;
+            step(RefStep::Fetched(&page))?;
+            refs.lsh = Some((algorithm, page));
+        }
+        if o.phash {
+            let url = self.phash_url.as_ref().unwrap_or(&self.url).full_uri(None);
+            step(RefStep::Rendering(&url))?;
+            let phash = phash_reference_with(&url, &o.scan, &proxies, &self.registry, cancel)
+                .map_err(|e| {
+                    if cancel.is_cancelled() {
+                        Error::Cancelled
+                    } else {
+                        Error::Browser(e)
+                    }
+                })?;
+            refs.phash = Some(phash);
+            // Upstream sets the screenshot directory only with --phash.
+            refs.screenshot_dir = given_path(&o.screenshots).map(Path::to_path_buf);
+        }
+        Ok(refs)
+    }
+
+    /// The scan of this run: [`scanner`](Self::scanner), then
+    /// [`with_references`](Self::with_references).
+    pub(crate) fn run_scanner(
+        &self,
+        options: ScanOptions,
+        refs: PageReferences,
+    ) -> Result<Scanner, ScanError> {
+        let scanner = self.scanner(options.clone())?;
+        Ok(self.with_references(scanner, &options, refs))
+    }
+
+    /// `scanner` with `refs`, the run's browser registry and, when `refs`
+    /// has page steps, the run's proxies (read once).
+    pub(crate) fn with_references(
+        &self,
+        scanner: Scanner,
+        options: &ScanOptions,
+        refs: PageReferences,
+    ) -> Scanner {
+        let page_steps = refs.lsh.is_some() || refs.phash.is_some();
+        let scanner = scanner
+            .with_page_references(refs)
+            .with_browser_registry(self.registry.clone());
+        if page_steps {
+            scanner.with_proxies(self.proxies(options))
+        } else {
+            scanner
+        }
+    }
+
     /// The candidate rows, in generation order (L1455-1461): an
     /// [`Error::Usage`] when the domain cannot be permuted or the selected
     /// fuzzers give nothing.
@@ -275,6 +397,18 @@ impl Validated {
         }
         Ok(rows)
     }
+}
+
+/// A step of [`Validated::page_references`], for the CLI's lines.
+pub(crate) enum RefStep<'a> {
+    /// The proxies in use, space-separated (deviation 24).
+    Proxies(&'a str),
+    /// The LSH reference is being fetched from this URL.
+    Fetching(&'a str),
+    /// The LSH reference was fetched.
+    Fetched(&'a ReferencePage),
+    /// The pHash reference is being rendered from this URL.
+    Rendering(&'a str),
 }
 
 fn usage(msg: &str) -> Error {
@@ -436,18 +570,57 @@ pub fn validate_pre_output(o: &Options) -> Result<Prepared, Error> {
 }
 
 /// The checks upstream makes after opening `-o` (L1414-1453), in its
-/// order: the `lsh_url` parse, the GeoIP database open (`scan.geoip`;
-/// [`Error::Scan`] with [`ScanError::GeoipDatabase`]), then the `domain`
-/// parse. The headless browser probe and the `screenshots` access check
-/// for pHash are not ported yet.
+/// order:
+///
+/// 1. the `lsh_url` parse (with `lsh`);
+/// 2. with `phash`: whether a browser can be started (upstream's
+///    `_ = HeadlessBrowser()`, [`probe_browser`](crate::probe_browser)),
+///    whose error text is a usage error; then write and search access to
+///    `screenshots` (`insufficient access permissions: <dir>`); then the
+///    `phash_url` parse. The probe runs for `format` `list` too, as
+///    upstream's does;
+/// 3. the GeoIP database open (`scan.geoip`; [`Error::Scan`] with
+///    [`ScanError::GeoipDatabase`]);
+/// 4. the `domain` parse.
 pub fn validate_post_output(o: &Options, p: Prepared) -> Result<Validated, Error> {
+    validate_post_output_with(o, p, BrowserRegistry::default())
+}
+
+/// [`validate_post_output`] with the run's browser registry (the CLI's,
+/// which its signal handler kills).
+pub(crate) fn validate_post_output_with(
+    o: &Options,
+    p: Prepared,
+    registry: BrowserRegistry,
+) -> Result<Validated, Error> {
     let mut lsh_url = None;
     if given(&o.lsh).is_some()
         && let Some(url) = given(&o.lsh_url)
     {
         lsh_url = Some(Url::parse(url).map_err(|_| invalid_domain(url))?);
     }
-    // pHash (L1428-1444): not ported yet; run() refuses it.
+    let proxies: OnceLock<Arc<Proxies>> = OnceLock::new();
+    let mut phash_url = None;
+    // Upstream's `if args.phash or args.screenshots`: `screenshots`
+    // without `phash` was refused before.
+    if o.phash {
+        let read = || {
+            Proxies::clone(proxies.get_or_init(|| Arc::new(Proxies::system(&o.scan.test_hooks))))
+        };
+        probe_browser_with(&o.scan, read, &registry).map_err(|e| Error::Usage(e.to_string()))?;
+        if let Some(dir) = given_path(&o.screenshots) {
+            let flags = nix::unistd::AccessFlags::W_OK | nix::unistd::AccessFlags::X_OK;
+            if nix::unistd::access(dir, flags).is_err() {
+                return Err(Error::Usage(format!(
+                    "insufficient access permissions: {}",
+                    dir.display()
+                )));
+            }
+        }
+        if let Some(url) = given(&o.phash_url) {
+            phash_url = Some(Url::parse(url).map_err(|_| invalid_domain(url))?);
+        }
+    }
     let geoip = o
         .scan
         .geoip
@@ -461,7 +634,10 @@ pub fn validate_post_output(o: &Options, p: Prepared) -> Result<Validated, Error
         input: o.domain.clone(),
         url,
         lsh_url,
+        phash_url,
         geoip,
+        registry,
+        proxies,
     })
 }
 
@@ -471,7 +647,11 @@ pub fn validate_post_output(o: &Options, p: Prepared) -> Result<Validated, Error
 /// 2. generate the candidates ([`Validated::generate`]);
 /// 3. for `format` `list`: return them sorted, without scanning
 ///    (L1466-1470);
-/// 4. otherwise scan them with [`Scanner::scan`], keep the rows
+/// 4. with `lsh`, fetch the LSH reference page ([`Error::Fetch`] if it
+///    fails); with `phash`, render the pHash reference page
+///    ([`Error::Browser`] if it fails). The proxy settings are read once
+///    for the whole run;
+/// 5. otherwise scan them with [`Scanner::scan`], keep the rows
 ///    `registered`/`unregistered` select (first records only unless
 ///    `all`; with DNS health handling on, `unregistered` leaves out the
 ///    rows an outage left `NotScanned`), fill registration data if
@@ -491,8 +671,11 @@ pub fn validate_post_output(o: &Options, p: Prepared) -> Result<Validated, Error
 /// Once `cancel` fires during the scan or the registration lookups, `run`
 /// stops them and returns [`Error::Cancelled`]: no partial result is
 /// returned, but the rows finished before that have already reached
-/// `on_row`. The token is not consulted while validating nor on the
-/// `list` path, which never touches the network.
+/// `on_row`. A cancel during the reference fetch or render returns
+/// [`Error::Cancelled`] too, and kills the reference browser. The token
+/// is not consulted while validating (the pHash browser probe takes a
+/// few seconds at most) nor on the `list` path, which never touches the
+/// network.
 pub fn run(o: &Options, cancel: &CancelToken, cb: ScanCallbacks<'_>) -> Result<RunOutput, Error> {
     let prepared = validate_pre_output(o)?;
     let validated = validate_post_output(o, prepared)?;
@@ -504,13 +687,8 @@ pub fn run(o: &Options, cancel: &CancelToken, cb: ScanCallbacks<'_>) -> Result<R
             report: ScanReport::default(),
         });
     }
-    if given(&o.lsh).is_some() || o.phash {
-        return Err(Error::Unsupported(
-            "LSH and pHash are not available yet".to_string(),
-        ));
-    }
-
-    let scanner = validated.scanner(o.scan.clone())?;
+    let refs = validated.page_references(o, cancel, &mut |_| Ok::<(), Error>(()))?;
+    let scanner = validated.run_scanner(o.scan.clone(), refs)?;
     let on_debug = cb.on_debug;
     let report = scanner.scan(&mut rows, cancel, cb);
     if cancel.is_cancelled() {

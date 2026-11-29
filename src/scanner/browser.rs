@@ -170,7 +170,7 @@ const SESSION_EVENTS: &[&str] = &[
 ];
 const LIFECYCLE_EVENT: &str = "Page.lifecycleEvent";
 /// How many documents committed during load [`Browser::get`] follows
-/// (ruling R18).
+/// (Plan 3 ruling R18).
 pub const MAX_FOLLOWS: usize = 8;
 /// How long [`Browser::screenshot`] waits for Chrome's page handler to
 /// follow a navigation into another renderer process.
@@ -353,6 +353,14 @@ struct Entry {
     /// Chrome, the leader of its process group (pgid = pid).
     child: Child,
     profile: PathBuf,
+}
+
+impl std::fmt::Debug for BrowserRegistry {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("BrowserRegistry")
+            .field("live", &self.live())
+            .finish_non_exhaustive()
+    }
 }
 
 impl BrowserRegistry {
@@ -895,7 +903,7 @@ impl Browser {
     /// - A new document committed in that frame after the navigation (its
     ///   `init` with another loader: a script or meta-refresh redirect
     ///   during load) becomes the awaited loader, up to
-    ///   [`MAX_FOLLOWS`] times (ruling R18; deviation 23). Other events
+    ///   [`MAX_FOLLOWS`] times (Plan 3 ruling R18; deviation 23). Other events
     ///   (an iframe's, or a previous navigation's arriving late, which can
     ///   never be an `init`) never end the wait.
     /// - The whole call, the first call's `Page.enable` and
@@ -1193,7 +1201,7 @@ impl Browser {
 }
 
 /// The loader [`Browser::get`] awaits the `load` of: the navigation's own,
-/// or a document committed after it in the same frame (ruling R18).
+/// or a document committed after it in the same frame (Plan 3 ruling R18).
 struct LoadWait {
     frame: Option<String>,
     loader: String,

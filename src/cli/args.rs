@@ -48,6 +48,9 @@ pub struct Args {
     /// WHOIS, candidate page fetches and Chrome's candidate renders may
     /// reach non-public addresses.
     pub allow_private_targets: bool,
+    /// Hidden `--chrome PATH` (deviation 23): the Chrome or Chromium
+    /// binary for pHash, instead of the standard locations.
+    pub chrome: Option<String>,
 }
 
 /// What a successful parse asks for.
@@ -122,6 +125,7 @@ enum Dest {
     DnsStatus,
     DnsOutageBudget,
     AllowPrivateTargets,
+    Chrome,
 }
 
 struct Opt {
@@ -133,7 +137,8 @@ struct Opt {
     /// `None` is `argparse.SUPPRESS`. `%(default)s` is substituted.
     help: Option<&'static str>,
     /// The options that are not upstream's (`--psl-file`, deviation 14,
-    /// and the hidden health and SSRF flags, deviations 20 and 21) refuse
+    /// and the hidden health, SSRF and Chrome flags, deviations 20, 21
+    /// and 23) refuse
     /// abbreviations, so every upstream command line keeps its meaning.
     abbrev: bool,
 }
@@ -167,7 +172,7 @@ const fn hidden(dest: Dest, long: &'static str, kind: Kind, metavar: Option<&'st
 
 /// Upstream L1259-1286, in order, then the port's hidden options.
 #[rustfmt::skip]
-const OPTS: [Opt; 28] = [
+const OPTS: [Opt; 29] = [
     opt(Dest::All, Some("-a"), "--all", Kind::Flag, None,
         Some("Print all DNS records instead of the first ones")),
     opt(Dest::Banners, Some("-b"), "--banners", Kind::Flag, None,
@@ -216,6 +221,7 @@ const OPTS: [Opt; 28] = [
     hidden(Dest::DnsStatus, "--dns-status", Kind::Flag, None),
     hidden(Dest::DnsOutageBudget, "--dns-outage-budget", Kind::Float, Some("SECONDS")),
     hidden(Dest::AllowPrivateTargets, "--allow-private-targets", Kind::Flag, None),
+    hidden(Dest::Chrome, "--chrome", Kind::Value, Some("PATH")),
 ];
 
 const DESCRIPTION: &str = "Domain name permutation engine for detecting homograph phishing attacks, \
@@ -391,6 +397,7 @@ pub fn parse(args: &[String], threads: i64, useragent: &str) -> Result<Parsed, S
         dns_status: false,
         dns_outage_budget: None,
         allow_private_targets: false,
+        chrome: None,
     };
 
     // Classify: 'O' option, 'A' argument, '-' for the first `--`.
@@ -650,6 +657,7 @@ fn take_action(o: &Opt, values: Vec<String>, ns: &mut Args) -> Result<bool, Stri
                         Dest::Tld => &mut ns.tld,
                         Dest::Nameservers => &mut ns.nameservers,
                         Dest::PslFile => &mut ns.psl_file,
+                        Dest::Chrome => &mut ns.chrome,
                         d => unreachable!("{d:?} takes no string"),
                     } = Some(v);
                 }

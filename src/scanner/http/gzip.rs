@@ -24,7 +24,7 @@ const ENDED: &str = "Compressed file ended before the end-of-stream marker was r
 const CHUNK: usize = 64 * 1024;
 
 fn raw(text: impl Into<String>) -> FetchError {
-    FetchError::Raw(text.into())
+    FetchError::Decode(text.into())
 }
 
 /// `gzip.decompress(data)`, with at most `cap` bytes of output; cancel is

@@ -147,7 +147,7 @@ impl Proxies {
     /// a `socks=` entry as the fallback for every scheme without an entry
     /// of its own, and the guard proxy does not speak SOCKS. So the caller
     /// must not use the guard when [`has_socks`](Self::has_socks) is true
-    /// (ruling R7: Chrome then gets upstream's string unchanged).
+    /// (Plan 3 ruling R7: Chrome then gets upstream's string unchanged).
     pub fn for_scheme_no_bypass(&self, scheme: &str) -> Option<&str> {
         self.entries
             .iter()

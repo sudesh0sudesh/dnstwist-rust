@@ -3,7 +3,8 @@
 //!
 //! When the format is `cli` and the output stream is a terminal (upstream's
 //! `p_cli`), the output stream also gets the random-colour banner, the
-//! "started" line, the progress line every 0.2 s, the WHOIS progress and
+//! LSH and pHash reference lines (`using proxy:`, `fetching content
+//! from:`, `> url [n KB]`, `rendering web page:`), the "started" line, the progress line every 0.2 s, the WHOIS progress and
 //! the blank lines between them. The results follow in the chosen format;
 //! the DNS health warnings (deviation 20) and `DEBUG` lines (deviation 19)
 //! go to stderr.
@@ -16,7 +17,7 @@ use super::signals::Interrupt;
 use super::{Exit, Output};
 use crate::format::{CliStyle, Format};
 use crate::fuzzer::Permutation;
-use crate::run::{Error, Options, Validated, registration, select_rows};
+use crate::run::{Error, Options, RefStep, Validated, registration, select_rows};
 use crate::scanner::{CancelToken, Progress, ScanCallbacks, ScanReport, fill_registration_debug};
 use std::io::Write;
 use std::sync::Mutex;
@@ -56,6 +57,11 @@ fn random_colour() -> u64 {
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| d.as_secs());
     secs % 8 + 1
+}
+
+/// Python's `'{:.1f} KB'.format(len / 1024)`.
+fn kilobytes(len: usize) -> String {
+    format!("{:.1} KB", len as f64 / 1024.0)
 }
 
 /// Python's `'{:.2%}'.format(x)`.
@@ -225,6 +231,26 @@ impl ScanRun<'_> {
         if tty {
             self.print(out, &banner(random_colour()))?;
         }
+
+        // The pHash and LSH references (L1484-1530), with upstream's lines.
+        let refs = validated.page_references(o, cancel, &mut |step| {
+            if !tty {
+                return Ok(());
+            }
+            let line = match step {
+                RefStep::Proxies(list) => format!("using proxy: {list}\n"),
+                RefStep::Fetching(url) => format!("fetching content from: {url} "),
+                RefStep::Fetched(page) => {
+                    format!("> {} [{}]\n", page.url, kilobytes(page.content_len))
+                }
+                RefStep::Rendering(url) => format!("rendering web page: {url}\n"),
+            };
+            self.print(out, &line)
+        });
+        // A signal cancelled it: the handler ends the run.
+        self.interrupt.halt_if_interrupted();
+        let scanner = validated.with_references(scanner, &o.scan, refs?);
+
         if let Some(delay) = o.scan.test_hooks.scan_start_delay {
             thread::sleep(delay);
         }
@@ -450,6 +476,24 @@ mod tests {
                 progress_line(completed, total, found, ttime(ticks)),
                 format!("\x1b[1K\r{want}")
             );
+        }
+    }
+
+    #[test]
+    fn kilobytes_round_like_python() {
+        // '{:.1f}'.format(n / 1024) in Python 3.12: ties go to even.
+        for (n, want) in [
+            (0, "0.0 KB"),
+            (1, "0.0 KB"),
+            (51, "0.0 KB"),
+            (52, "0.1 KB"),
+            (256, "0.2 KB"),
+            (768, "0.8 KB"),
+            (1024, "1.0 KB"),
+            (3090, "3.0 KB"),
+            (2_621_440, "2560.0 KB"),
+        ] {
+            assert_eq!(kilobytes(n), want, "{n}");
         }
     }
 

@@ -1,0 +1,23 @@
+{
+ "name": "lsh_tlsh_json",
+ "scenario": "lsh_tlsh",
+ "connect": {},
+ "args": [
+  "http://ref.test/",
+  "-t",
+  "2",
+  "--lsh",
+  "tlsh",
+  "-f",
+  "json"
+ ],
+ "tunables": {
+  "REQUEST_TIMEOUT_DNS": 0.3,
+  "REQUEST_RETRIES_DNS": 2,
+  "REQUEST_TIMEOUT_HTTP": 1.0,
+  "REQUEST_TIMEOUT_SMTP": 0.5
+ },
+ "stdout": "[\n    {\n        \"dns_a\": [\n            \"192.0.2.10\"\n        ],\n        \"dns_ns\": [\n            \"ns.ref.test\"\n        ],\n        \"domain\": \"ref.test\",\n        \"fuzzer\": \"*original\"\n    },\n    {\n        \"dns_a\": [\n            \"192.0.2.10\"\n        ],\n        \"dns_ns\": [\n            \"ns.other.test\"\n        ],\n        \"domain\": \"other.test\",\n        \"fuzzer\": \"addition\",\n        \"tlsh\": 72\n    },\n    {\n        \"dns_a\": [\n            \"192.0.2.10\"\n        ],\n        \"dns_ns\": [\n            \"ns.similar.test\"\n        ],\n        \"domain\": \"similar.test\",\n        \"fuzzer\": \"addition\",\n        \"tlsh\": 92\n    },\n    {\n        \"dns_a\": [\n            \"192.0.2.10\"\n        ],\n        \"dns_ns\": [\n            \"ns.empty.test\"\n        ],\n        \"domain\": \"empty.test\",\n        \"fuzzer\": \"bitsquatting\"\n    },\n    {\n        \"dns_ns\": [\n            \"ns.noaddr.test\"\n        ],\n        \"domain\": \"noaddr.test\",\n        \"fuzzer\": \"homoglyph\"\n    },\n    {\n        \"domain\": \"nx.test\",\n        \"fuzzer\": \"hyphenation\"\n    }\n]\n",
+ "stderr": "",
+ "exit": 0
+}

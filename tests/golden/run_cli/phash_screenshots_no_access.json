@@ -1,0 +1,24 @@
+{
+ "name": "phash_screenshots_no_access",
+ "scenario": "lsh_ssdeep",
+ "connect": {},
+ "args": [
+  "http://ref.test/",
+  "-t",
+  "2",
+  "--phash",
+  "--screenshots",
+  "{NOSUCHDIR}",
+  "-f",
+  "json"
+ ],
+ "tunables": {
+  "REQUEST_TIMEOUT_DNS": 0.3,
+  "REQUEST_RETRIES_DNS": 2,
+  "REQUEST_TIMEOUT_HTTP": 1.0,
+  "REQUEST_TIMEOUT_SMTP": 0.5
+ },
+ "stdout": "",
+ "stderr": "usage: dnstwist [OPTION]... DOMAIN\ndnstwist: error: insufficient access permissions: {NOSUCHDIR}\n",
+ "exit": 2
+}

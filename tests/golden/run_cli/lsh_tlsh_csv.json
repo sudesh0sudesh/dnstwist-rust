@@ -1,0 +1,23 @@
+{
+ "name": "lsh_tlsh_csv",
+ "scenario": "lsh_tlsh",
+ "connect": {},
+ "args": [
+  "http://ref.test/",
+  "-t",
+  "2",
+  "--lsh",
+  "tlsh",
+  "-f",
+  "csv"
+ ],
+ "tunables": {
+  "REQUEST_TIMEOUT_DNS": 0.3,
+  "REQUEST_RETRIES_DNS": 2,
+  "REQUEST_TIMEOUT_HTTP": 1.0,
+  "REQUEST_TIMEOUT_SMTP": 0.5
+ },
+ "stdout": "fuzzer,domain,dns_a,dns_ns,tlsh\n*original,ref.test,192.0.2.10,ns.ref.test,\naddition,other.test,192.0.2.10,ns.other.test,72\naddition,similar.test,192.0.2.10,ns.similar.test,92\nbitsquatting,empty.test,192.0.2.10,ns.empty.test,\nhomoglyph,noaddr.test,,ns.noaddr.test,\nhyphenation,nx.test,,,\n",
+ "stderr": "",
+ "exit": 0
+}
