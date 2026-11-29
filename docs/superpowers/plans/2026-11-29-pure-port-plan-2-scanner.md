@@ -64,7 +64,7 @@ These five input classes are most likely to bite users. Each is pinned by a test
    - other domains are unaffected.
 
    Task 2 and Task 3.
-2. **SERVFAIL or REFUSED from every resolver, and CNAME loops or chains of 16+ hops:** `!ServFail` appears exactly where upstream puts it (NoNameservers). Task 3.
+2. **SERVFAIL or REFUSED from every resolver, and CNAME loops or chains of 16 or more CNAMEs:** `!ServFail` appears exactly where upstream puts it (NoNameservers). Task 3.
 3. **Duplicate records and multiple RRsets in one answer,** with or without `-a`: deduplicated and merged as dnspython does. Task 2.
 4. **Hostile banner, WHOIS and SMTP servers:**
    - a 1 MB or no-newline reply;
@@ -213,7 +213,7 @@ Do **not** salvage `src/lookup/banner.rs`.
   - The backoff between rounds starts at 0.1 s and doubles up to 2 s.
   - Truncation retries over TCP. A TCP truncation removes the server.
   - `OSError`, `EOF`, `FormError` or `NotImplemented` from the transport removes the server. `Http(_)` keeps it (deviation 16).
-  - A CNAME chain answers. A dangling chain gives `NoAnswer`. A loop, or 17 or more hops, makes `resolve_chaining` raise `ChainTooLong` (MAX_CHAIN=16), which removes the server, so a single server gives `NoNameservers`.
+  - A CNAME chain answers. A dangling chain gives `NoAnswer`. A loop, or a chain of 16 or more CNAMEs (even when the final record is present; pinned by the `cname_17_hops` scenario: 15 answers, 16 and 17 give `!ServFail`), makes `resolve_chaining` raise `ChainTooLong` (MAX_CHAIN=16), which removes the server, so a single server gives `NoNameservers`.
   - `rotate` shuffles per resolution, made deterministic with `shuffle_seed`.
   - `answer_to_list` on MX `["20 b.", "10 a.", "0 ."]` gives `["", "a", "b"]`.
   - Cancel mid-resolution gives `Cancelled` within 200 ms.
