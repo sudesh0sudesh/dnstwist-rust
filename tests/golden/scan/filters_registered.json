@@ -1,0 +1,35 @@
+{
+ "scenario": "filters_registered",
+ "tunables": {
+  "REQUEST_TIMEOUT_DNS": 0.3,
+  "REQUEST_RETRIES_DNS": 2,
+  "REQUEST_TIMEOUT_HTTP": 5.0,
+  "REQUEST_TIMEOUT_SMTP": 0.5
+ },
+ "rows": [
+  {
+   "fuzzer": "addition",
+   "domain": "r2.test",
+   "dns_ns": [
+    "ns.r2.test"
+   ],
+   "dns_a": [
+    "192.0.2.100"
+   ],
+   "dns_mx": [
+    "mx.r2.test"
+   ]
+  },
+  {
+   "fuzzer": "addition",
+   "domain": "r1.test",
+   "dns_ns": [
+    "ns.r1.test"
+   ],
+   "dns_a": [
+    "192.0.2.101"
+   ]
+  }
+ ],
+ "output": "[\n    {\n        \"dns_a\": [\n            \"192.0.2.100\"\n        ],\n        \"dns_mx\": [\n            \"mx.r2.test\"\n        ],\n        \"dns_ns\": [\n            \"ns.r2.test\"\n        ],\n        \"domain\": \"r2.test\",\n        \"fuzzer\": \"addition\"\n    },\n    {\n        \"dns_a\": [\n            \"192.0.2.101\"\n        ],\n        \"dns_ns\": [\n            \"ns.r1.test\"\n        ],\n        \"domain\": \"r1.test\",\n        \"fuzzer\": \"addition\"\n    }\n]"
+}

@@ -1,0 +1,131 @@
+{
+ "name": "cname_17_hops",
+ "origin": "h.test",
+ "rows": [
+  {
+   "fuzzer": "addition",
+   "domain": "h15.test"
+  },
+  {
+   "fuzzer": "addition",
+   "domain": "h16.test"
+  },
+  {
+   "fuzzer": "addition",
+   "domain": "h17.test"
+  }
+ ],
+ "dns_servers": [
+  {
+   "h15.test NS": {
+    "answer": [
+     "h15.test. 300 IN NS ns.h15.test."
+    ]
+   },
+   "h15.test A": {
+    "answer": [
+     "h15.test. 300 IN CNAME c1.h15.test.",
+     "c1.h15.test. 300 IN CNAME c2.h15.test.",
+     "c2.h15.test. 300 IN CNAME c3.h15.test.",
+     "c3.h15.test. 300 IN CNAME c4.h15.test.",
+     "c4.h15.test. 300 IN CNAME c5.h15.test.",
+     "c5.h15.test. 300 IN CNAME c6.h15.test.",
+     "c6.h15.test. 300 IN CNAME c7.h15.test.",
+     "c7.h15.test. 300 IN CNAME c8.h15.test.",
+     "c8.h15.test. 300 IN CNAME c9.h15.test.",
+     "c9.h15.test. 300 IN CNAME c10.h15.test.",
+     "c10.h15.test. 300 IN CNAME c11.h15.test.",
+     "c11.h15.test. 300 IN CNAME c12.h15.test.",
+     "c12.h15.test. 300 IN CNAME c13.h15.test.",
+     "c13.h15.test. 300 IN CNAME c14.h15.test.",
+     "c14.h15.test. 300 IN CNAME c15.h15.test.",
+     "c15.h15.test. 300 IN A 192.0.2.15"
+    ]
+   },
+   "h15.test AAAA": {
+    "answer": []
+   },
+   "h15.test MX": {
+    "answer": []
+   },
+   "h16.test NS": {
+    "answer": [
+     "h16.test. 300 IN NS ns.h16.test."
+    ]
+   },
+   "h16.test A": {
+    "answer": [
+     "h16.test. 300 IN CNAME c1.h16.test.",
+     "c1.h16.test. 300 IN CNAME c2.h16.test.",
+     "c2.h16.test. 300 IN CNAME c3.h16.test.",
+     "c3.h16.test. 300 IN CNAME c4.h16.test.",
+     "c4.h16.test. 300 IN CNAME c5.h16.test.",
+     "c5.h16.test. 300 IN CNAME c6.h16.test.",
+     "c6.h16.test. 300 IN CNAME c7.h16.test.",
+     "c7.h16.test. 300 IN CNAME c8.h16.test.",
+     "c8.h16.test. 300 IN CNAME c9.h16.test.",
+     "c9.h16.test. 300 IN CNAME c10.h16.test.",
+     "c10.h16.test. 300 IN CNAME c11.h16.test.",
+     "c11.h16.test. 300 IN CNAME c12.h16.test.",
+     "c12.h16.test. 300 IN CNAME c13.h16.test.",
+     "c13.h16.test. 300 IN CNAME c14.h16.test.",
+     "c14.h16.test. 300 IN CNAME c15.h16.test.",
+     "c15.h16.test. 300 IN CNAME c16.h16.test.",
+     "c16.h16.test. 300 IN A 192.0.2.16"
+    ]
+   },
+   "h16.test AAAA": {
+    "answer": []
+   },
+   "h16.test MX": {
+    "answer": []
+   },
+   "h17.test NS": {
+    "answer": [
+     "h17.test. 300 IN NS ns.h17.test."
+    ]
+   },
+   "h17.test A": {
+    "answer": [
+     "h17.test. 300 IN CNAME c1.h17.test.",
+     "c1.h17.test. 300 IN CNAME c2.h17.test.",
+     "c2.h17.test. 300 IN CNAME c3.h17.test.",
+     "c3.h17.test. 300 IN CNAME c4.h17.test.",
+     "c4.h17.test. 300 IN CNAME c5.h17.test.",
+     "c5.h17.test. 300 IN CNAME c6.h17.test.",
+     "c6.h17.test. 300 IN CNAME c7.h17.test.",
+     "c7.h17.test. 300 IN CNAME c8.h17.test.",
+     "c8.h17.test. 300 IN CNAME c9.h17.test.",
+     "c9.h17.test. 300 IN CNAME c10.h17.test.",
+     "c10.h17.test. 300 IN CNAME c11.h17.test.",
+     "c11.h17.test. 300 IN CNAME c12.h17.test.",
+     "c12.h17.test. 300 IN CNAME c13.h17.test.",
+     "c13.h17.test. 300 IN CNAME c14.h17.test.",
+     "c14.h17.test. 300 IN CNAME c15.h17.test.",
+     "c15.h17.test. 300 IN CNAME c16.h17.test.",
+     "c16.h17.test. 300 IN CNAME c17.h17.test.",
+     "c17.h17.test. 300 IN A 192.0.2.17"
+    ]
+   },
+   "h17.test AAAA": {
+    "answer": []
+   },
+   "h17.test MX": {
+    "answer": []
+   }
+  }
+ ],
+ "whois": {},
+ "connect": {},
+ "geoip_db": null,
+ "options": {
+  "banners": false,
+  "mxcheck": false,
+  "whois": false,
+  "geoip": false,
+  "registered": false,
+  "unregistered": false,
+  "all": false,
+  "format": "json"
+ }
+}

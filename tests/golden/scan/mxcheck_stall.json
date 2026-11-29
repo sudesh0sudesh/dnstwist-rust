@@ -1,0 +1,38 @@
+{
+ "scenario": "mxcheck_stall",
+ "tunables": {
+  "REQUEST_TIMEOUT_DNS": 0.3,
+  "REQUEST_RETRIES_DNS": 2,
+  "REQUEST_TIMEOUT_HTTP": 5.0,
+  "REQUEST_TIMEOUT_SMTP": 0.5
+ },
+ "rows": [
+  {
+   "fuzzer": "addition",
+   "domain": "mute.test",
+   "dns_ns": [
+    "ns.mute.test"
+   ],
+   "dns_a": [
+    "192.0.2.119"
+   ],
+   "dns_mx": [
+    "mx.mute.test"
+   ]
+  },
+  {
+   "fuzzer": "addition",
+   "domain": "stall.test",
+   "dns_ns": [
+    "ns.stall.test"
+   ],
+   "dns_a": [
+    "192.0.2.120"
+   ],
+   "dns_mx": [
+    "mx.stall.test"
+   ]
+  }
+ ],
+ "output": "[\n    {\n        \"dns_a\": [\n            \"192.0.2.119\"\n        ],\n        \"dns_mx\": [\n            \"mx.mute.test\"\n        ],\n        \"dns_ns\": [\n            \"ns.mute.test\"\n        ],\n        \"domain\": \"mute.test\",\n        \"fuzzer\": \"addition\"\n    },\n    {\n        \"dns_a\": [\n            \"192.0.2.120\"\n        ],\n        \"dns_mx\": [\n            \"mx.stall.test\"\n        ],\n        \"dns_ns\": [\n            \"ns.stall.test\"\n        ],\n        \"domain\": \"stall.test\",\n        \"fuzzer\": \"addition\"\n    }\n]"
+}

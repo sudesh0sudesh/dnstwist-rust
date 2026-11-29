@@ -1,0 +1,28 @@
+{
+ "scenario": "cname_chain",
+ "tunables": {
+  "REQUEST_TIMEOUT_DNS": 0.3,
+  "REQUEST_RETRIES_DNS": 2,
+  "REQUEST_TIMEOUT_HTTP": 5.0,
+  "REQUEST_TIMEOUT_SMTP": 0.5
+ },
+ "rows": [
+  {
+   "fuzzer": "addition",
+   "domain": "chain.test",
+   "dns_ns": [
+    "ns.chain.test"
+   ],
+   "dns_a": [
+    "192.0.2.51"
+   ],
+   "dns_aaaa": [
+    "2001:db8::52"
+   ],
+   "dns_mx": [
+    "mx.target.test"
+   ]
+  }
+ ],
+ "output": "[\n    {\n        \"dns_a\": [\n            \"192.0.2.51\"\n        ],\n        \"dns_aaaa\": [\n            \"2001:db8::52\"\n        ],\n        \"dns_mx\": [\n            \"mx.target.test\"\n        ],\n        \"dns_ns\": [\n            \"ns.chain.test\"\n        ],\n        \"domain\": \"chain.test\",\n        \"fuzzer\": \"addition\"\n    }\n]"
+}

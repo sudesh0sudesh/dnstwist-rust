@@ -1,0 +1,68 @@
+{
+ "scenario": "banners",
+ "tunables": {
+  "REQUEST_TIMEOUT_DNS": 0.3,
+  "REQUEST_RETRIES_DNS": 2,
+  "REQUEST_TIMEOUT_HTTP": 5.0,
+  "REQUEST_TIMEOUT_SMTP": 0.5
+ },
+ "rows": [
+  {
+   "fuzzer": "addition",
+   "domain": "web.test",
+   "dns_ns": [
+    "ns.web.test"
+   ],
+   "dns_a": [
+    "192.0.2.80"
+   ],
+   "dns_mx": [
+    "mail.web.test"
+   ],
+   "banner_http": "nginx/1.18.0 (Ubuntu)",
+   "banner_smtp": "mail.web.test ESMTP Postfix (Debian/GNU)"
+  },
+  {
+   "fuzzer": "addition",
+   "domain": "web2.test",
+   "dns_ns": [
+    "ns.web2.test"
+   ],
+   "dns_a": [
+    "192.0.2.81"
+   ],
+   "dns_mx": [
+    "mail.web2.test"
+   ],
+   "banner_http": " Apache, mod_x  ",
+   "banner_smtp": "first line"
+  },
+  {
+   "fuzzer": "addition",
+   "domain": "closed.test",
+   "dns_ns": [
+    "ns.closed.test"
+   ],
+   "dns_a": [
+    "192.0.2.83"
+   ],
+   "dns_mx": [
+    "mx.closed.test"
+   ]
+  },
+  {
+   "fuzzer": "addition",
+   "domain": "noserver.test",
+   "dns_ns": [
+    "ns.noserver.test"
+   ],
+   "dns_a": [
+    "192.0.2.84"
+   ],
+   "dns_mx": [
+    "mx.noserver.test"
+   ]
+  }
+ ],
+ "output": "[\n    {\n        \"banner_http\": \"nginx/1.18.0 (Ubuntu)\",\n        \"banner_smtp\": \"mail.web.test ESMTP Postfix (Debian/GNU)\",\n        \"dns_a\": [\n            \"192.0.2.80\"\n        ],\n        \"dns_mx\": [\n            \"mail.web.test\"\n        ],\n        \"dns_ns\": [\n            \"ns.web.test\"\n        ],\n        \"domain\": \"web.test\",\n        \"fuzzer\": \"addition\"\n    },\n    {\n        \"banner_http\": \" Apache, mod_x  \",\n        \"banner_smtp\": \"first line\",\n        \"dns_a\": [\n            \"192.0.2.81\"\n        ],\n        \"dns_mx\": [\n            \"mail.web2.test\"\n        ],\n        \"dns_ns\": [\n            \"ns.web2.test\"\n        ],\n        \"domain\": \"web2.test\",\n        \"fuzzer\": \"addition\"\n    },\n    {\n        \"dns_a\": [\n            \"192.0.2.83\"\n        ],\n        \"dns_mx\": [\n            \"mx.closed.test\"\n        ],\n        \"dns_ns\": [\n            \"ns.closed.test\"\n        ],\n        \"domain\": \"closed.test\",\n        \"fuzzer\": \"addition\"\n    },\n    {\n        \"dns_a\": [\n            \"192.0.2.84\"\n        ],\n        \"dns_mx\": [\n            \"mx.noserver.test\"\n        ],\n        \"dns_ns\": [\n            \"ns.noserver.test\"\n        ],\n        \"domain\": \"noserver.test\",\n        \"fuzzer\": \"addition\"\n    }\n]"
+}

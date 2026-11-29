@@ -1,0 +1,27 @@
+{
+ "scenario": "cname_dangling",
+ "tunables": {
+  "REQUEST_TIMEOUT_DNS": 0.3,
+  "REQUEST_RETRIES_DNS": 2,
+  "REQUEST_TIMEOUT_HTTP": 5.0,
+  "REQUEST_TIMEOUT_SMTP": 0.5
+ },
+ "rows": [
+  {
+   "fuzzer": "addition",
+   "domain": "d2.test",
+   "dns_ns": [
+    "ns.d2.test"
+   ]
+  },
+  {
+   "fuzzer": "omission",
+   "domain": "d1.test"
+  },
+  {
+   "fuzzer": "omission",
+   "domain": "d3.test"
+  }
+ ],
+ "output": "[\n    {\n        \"dns_ns\": [\n            \"ns.d2.test\"\n        ],\n        \"domain\": \"d2.test\",\n        \"fuzzer\": \"addition\"\n    },\n    {\n        \"domain\": \"d1.test\",\n        \"fuzzer\": \"omission\"\n    },\n    {\n        \"domain\": \"d3.test\",\n        \"fuzzer\": \"omission\"\n    }\n]"
+}

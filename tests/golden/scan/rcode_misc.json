@@ -1,0 +1,33 @@
+{
+ "scenario": "rcode_misc",
+ "tunables": {
+  "REQUEST_TIMEOUT_DNS": 0.3,
+  "REQUEST_RETRIES_DNS": 2,
+  "REQUEST_TIMEOUT_HTTP": 5.0,
+  "REQUEST_TIMEOUT_SMTP": 0.5
+ },
+ "rows": [
+  {
+   "fuzzer": "addition",
+   "domain": "nxans.test",
+   "dns_ns": [
+    "!ServFail"
+   ],
+   "dns_a": [
+    "!ServFail"
+   ]
+  },
+  {
+   "fuzzer": "bitsquatting",
+   "domain": "noans.test",
+   "dns_a": [
+    "192.0.2.41"
+   ]
+  },
+  {
+   "fuzzer": "omission",
+   "domain": "yx.test"
+  }
+ ],
+ "output": "[\n    {\n        \"dns_a\": [\n            \"!ServFail\"\n        ],\n        \"dns_ns\": [\n            \"!ServFail\"\n        ],\n        \"domain\": \"nxans.test\",\n        \"fuzzer\": \"addition\"\n    },\n    {\n        \"dns_a\": [\n            \"192.0.2.41\"\n        ],\n        \"domain\": \"noans.test\",\n        \"fuzzer\": \"bitsquatting\"\n    },\n    {\n        \"domain\": \"yx.test\",\n        \"fuzzer\": \"omission\"\n    }\n]"
+}

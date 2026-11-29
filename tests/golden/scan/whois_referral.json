@@ -1,0 +1,48 @@
+{
+ "scenario": "whois_referral",
+ "tunables": {
+  "REQUEST_TIMEOUT_DNS": 0.3,
+  "REQUEST_RETRIES_DNS": 2,
+  "REQUEST_TIMEOUT_HTTP": 5.0,
+  "REQUEST_TIMEOUT_SMTP": 0.5
+ },
+ "rows": [
+  {
+   "fuzzer": "addition",
+   "domain": "alpha.test",
+   "dns_ns": [
+    "ns.alpha.test"
+   ],
+   "dns_a": [
+    "192.0.2.131"
+   ],
+   "whois_created": "2020-01-02",
+   "whois_registrar": "Alpha Names Ltd"
+  },
+  {
+   "fuzzer": "addition",
+   "domain": "beta.test",
+   "dns_ns": [
+    "ns.beta.test"
+   ],
+   "dns_a": [
+    "192.0.2.132"
+   ],
+   "whois_created": "2019-03-03",
+   "whois_registrar": "Beta Names"
+  },
+  {
+   "fuzzer": "addition",
+   "domain": "gamma.example",
+   "dns_ns": [
+    "ns.gamma.example"
+   ],
+   "dns_a": [
+    "192.0.2.133"
+   ],
+   "whois_created": "2001-02-03",
+   "whois_registrar": "Gamma Registrar"
+  }
+ ],
+ "output": "[\n    {\n        \"dns_a\": [\n            \"192.0.2.131\"\n        ],\n        \"dns_ns\": [\n            \"ns.alpha.test\"\n        ],\n        \"domain\": \"alpha.test\",\n        \"fuzzer\": \"addition\",\n        \"whois_created\": \"2020-01-02\",\n        \"whois_registrar\": \"Alpha Names Ltd\"\n    },\n    {\n        \"dns_a\": [\n            \"192.0.2.132\"\n        ],\n        \"dns_ns\": [\n            \"ns.beta.test\"\n        ],\n        \"domain\": \"beta.test\",\n        \"fuzzer\": \"addition\",\n        \"whois_created\": \"2019-03-03\",\n        \"whois_registrar\": \"Beta Names\"\n    },\n    {\n        \"dns_a\": [\n            \"192.0.2.133\"\n        ],\n        \"dns_ns\": [\n            \"ns.gamma.example\"\n        ],\n        \"domain\": \"gamma.example\",\n        \"fuzzer\": \"addition\",\n        \"whois_created\": \"2001-02-03\",\n        \"whois_registrar\": \"Gamma Registrar\"\n    }\n]"
+}

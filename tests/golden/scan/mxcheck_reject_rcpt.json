@@ -1,0 +1,69 @@
+{
+ "scenario": "mxcheck_reject_rcpt",
+ "tunables": {
+  "REQUEST_TIMEOUT_DNS": 0.3,
+  "REQUEST_RETRIES_DNS": 2,
+  "REQUEST_TIMEOUT_HTTP": 5.0,
+  "REQUEST_TIMEOUT_SMTP": 0.5
+ },
+ "rows": [
+  {
+   "fuzzer": "addition",
+   "domain": "rej.test",
+   "dns_ns": [
+    "ns.rej.test"
+   ],
+   "dns_a": [
+    "192.0.2.118"
+   ],
+   "dns_mx": [
+    "mx.rej.test"
+   ],
+   "mx_spy": true
+  },
+  {
+   "fuzzer": "addition",
+   "domain": "hang.test",
+   "dns_ns": [
+    "ns.hang.test"
+   ],
+   "dns_a": [
+    "192.0.2.119"
+   ],
+   "dns_mx": [
+    "mx.hang.test"
+   ],
+   "mx_spy": true
+  }
+ ],
+ "output": "[\n    {\n        \"dns_a\": [\n            \"192.0.2.118\"\n        ],\n        \"dns_mx\": [\n            \"mx.rej.test\"\n        ],\n        \"dns_ns\": [\n            \"ns.rej.test\"\n        ],\n        \"domain\": \"rej.test\",\n        \"fuzzer\": \"addition\",\n        \"mx_spy\": true\n    },\n    {\n        \"dns_a\": [\n            \"192.0.2.119\"\n        ],\n        \"dns_mx\": [\n            \"mx.hang.test\"\n        ],\n        \"dns_ns\": [\n            \"ns.hang.test\"\n        ],\n        \"domain\": \"hang.test\",\n        \"fuzzer\": \"addition\",\n        \"mx_spy\": true\n    }\n]",
+ "rows_expected_rust": [
+  {
+   "fuzzer": "addition",
+   "domain": "rej.test",
+   "dns_ns": [
+    "ns.rej.test"
+   ],
+   "dns_a": [
+    "192.0.2.118"
+   ],
+   "dns_mx": [
+    "mx.rej.test"
+   ]
+  },
+  {
+   "fuzzer": "addition",
+   "domain": "hang.test",
+   "dns_ns": [
+    "ns.hang.test"
+   ],
+   "dns_a": [
+    "192.0.2.119"
+   ],
+   "dns_mx": [
+    "mx.hang.test"
+   ]
+  }
+ ],
+ "output_expected_rust": "[\n    {\n        \"dns_a\": [\n            \"192.0.2.118\"\n        ],\n        \"dns_mx\": [\n            \"mx.rej.test\"\n        ],\n        \"dns_ns\": [\n            \"ns.rej.test\"\n        ],\n        \"domain\": \"rej.test\",\n        \"fuzzer\": \"addition\"\n    },\n    {\n        \"dns_a\": [\n            \"192.0.2.119\"\n        ],\n        \"dns_mx\": [\n            \"mx.hang.test\"\n        ],\n        \"dns_ns\": [\n            \"ns.hang.test\"\n        ],\n        \"domain\": \"hang.test\",\n        \"fuzzer\": \"addition\"\n    }\n]"
+}

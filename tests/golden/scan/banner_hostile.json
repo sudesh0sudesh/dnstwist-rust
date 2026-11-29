@@ -1,0 +1,142 @@
+{
+ "scenario": "banner_hostile",
+ "tunables": {
+  "REQUEST_TIMEOUT_DNS": 0.3,
+  "REQUEST_RETRIES_DNS": 2,
+  "REQUEST_TIMEOUT_HTTP": 5.0,
+  "REQUEST_TIMEOUT_SMTP": 0.5
+ },
+ "rows": [
+  {
+   "fuzzer": "addition",
+   "domain": "big.test",
+   "dns_ns": [
+    "ns.big.test"
+   ],
+   "dns_a": [
+    "192.0.2.101"
+   ],
+   "dns_mx": [
+    "mx.big.test"
+   ],
+   "banner_http": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+   "banner_smtp": "BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB"
+  },
+  {
+   "fuzzer": "addition",
+   "domain": "nonl.test",
+   "dns_ns": [
+    "ns.nonl.test"
+   ],
+   "dns_a": [
+    "192.0.2.102"
+   ],
+   "dns_mx": [
+    "mx.nonl.test"
+   ],
+   "banner_http": "no-newline-xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+  },
+  {
+   "fuzzer": "addition",
+   "domain": "badutf8.test",
+   "dns_ns": [
+    "ns.badutf8.test"
+   ],
+   "dns_a": [
+    "192.0.2.103"
+   ],
+   "dns_mx": [
+    "mx.badutf8.test"
+   ],
+   "banner_http": "caf--ok",
+   "banner_smtp": "mx.bad ESMTP"
+  },
+  {
+   "fuzzer": "addition",
+   "domain": "ctrl.test",
+   "dns_ns": [
+    "ns.ctrl.test"
+   ],
+   "dns_a": [
+    "192.0.2.104"
+   ],
+   "dns_mx": [
+    "mx.ctrl.test"
+   ],
+   "banner_http": "evil\u001b[31mred\u001b[0m\u0007",
+   "banner_smtp": "mx\u001b]0;pwned\u0007 ESMTP"
+  },
+  {
+   "fuzzer": "addition",
+   "domain": "nel.test",
+   "dns_ns": [
+    "ns.nel.test"
+   ],
+   "dns_a": [
+    "192.0.2.105"
+   ],
+   "dns_mx": [
+    "mx.nel.test"
+   ],
+   "banner_http": "before",
+   "banner_smtp": "one"
+  },
+  {
+   "fuzzer": "addition",
+   "domain": "lsep.test",
+   "dns_ns": [
+    "ns.lsep.test"
+   ],
+   "dns_a": [
+    "192.0.2.106"
+   ],
+   "dns_mx": [
+    "mx.lsep.test"
+   ],
+   "banner_http": "hidden",
+   "banner_smtp": "a"
+  },
+  {
+   "fuzzer": "addition",
+   "domain": "vt.test",
+   "dns_ns": [
+    "ns.vt.test"
+   ],
+   "dns_a": [
+    "192.0.2.107"
+   ],
+   "dns_mx": [
+    "mx.vt.test"
+   ],
+   "banner_http": "one"
+  },
+  {
+   "fuzzer": "addition",
+   "domain": "late.test",
+   "dns_ns": [
+    "ns.late.test"
+   ],
+   "dns_a": [
+    "192.0.2.108"
+   ],
+   "dns_mx": [
+    "mx.late.test"
+   ],
+   "banner_smtp": "spaced"
+  },
+  {
+   "fuzzer": "addition",
+   "domain": "empty.test",
+   "dns_ns": [
+    "ns.empty.test"
+   ],
+   "dns_a": [
+    "192.0.2.109"
+   ],
+   "dns_mx": [
+    "mx.empty.test"
+   ]
+  }
+ ],
+ "output": "[\n    {\n        \"banner_http\": \"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\",\n        \"banner_smtp\": \"BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB\",\n        \"dns_a\": [\n            \"192.0.2.101\"\n        ],\n        \"dns_mx\": [\n            \"mx.big.test\"\n        ],\n        \"dns_ns\": [\n            \"ns.big.test\"\n        ],\n        \"domain\": \"big.test\",\n        \"fuzzer\": \"addition\"\n    },\n    {\n        \"banner_http\": \"no-newline-xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\n        \"dns_a\": [\n            \"192.0.2.102\"\n        ],\n        \"dns_mx\": [\n            \"mx.nonl.test\"\n        ],\n        \"dns_ns\": [\n            \"ns.nonl.test\"\n        ],\n        \"domain\": \"nonl.test\",\n        \"fuzzer\": \"addition\"\n    },\n    {\n        \"banner_http\": \"caf--ok\",\n        \"banner_smtp\": \"mx.bad ESMTP\",\n        \"dns_a\": [\n            \"192.0.2.103\"\n        ],\n        \"dns_mx\": [\n            \"mx.badutf8.test\"\n        ],\n        \"dns_ns\": [\n            \"ns.badutf8.test\"\n        ],\n        \"domain\": \"badutf8.test\",\n        \"fuzzer\": \"addition\"\n    },\n    {\n        \"banner_http\": \"evil\\u001b[31mred\\u001b[0m\\u0007\",\n        \"banner_smtp\": \"mx\\u001b]0;pwned\\u0007 ESMTP\",\n        \"dns_a\": [\n            \"192.0.2.104\"\n        ],\n        \"dns_mx\": [\n            \"mx.ctrl.test\"\n        ],\n        \"dns_ns\": [\n            \"ns.ctrl.test\"\n        ],\n        \"domain\": \"ctrl.test\",\n        \"fuzzer\": \"addition\"\n    },\n    {\n        \"banner_http\": \"before\",\n        \"banner_smtp\": \"one\",\n        \"dns_a\": [\n            \"192.0.2.105\"\n        ],\n        \"dns_mx\": [\n            \"mx.nel.test\"\n        ],\n        \"dns_ns\": [\n            \"ns.nel.test\"\n        ],\n        \"domain\": \"nel.test\",\n        \"fuzzer\": \"addition\"\n    },\n    {\n        \"banner_http\": \"hidden\",\n        \"banner_smtp\": \"a\",\n        \"dns_a\": [\n            \"192.0.2.106\"\n        ],\n        \"dns_mx\": [\n            \"mx.lsep.test\"\n        ],\n        \"dns_ns\": [\n            \"ns.lsep.test\"\n        ],\n        \"domain\": \"lsep.test\",\n        \"fuzzer\": \"addition\"\n    },\n    {\n        \"banner_http\": \"one\",\n        \"dns_a\": [\n            \"192.0.2.107\"\n        ],\n        \"dns_mx\": [\n            \"mx.vt.test\"\n        ],\n        \"dns_ns\": [\n            \"ns.vt.test\"\n        ],\n        \"domain\": \"vt.test\",\n        \"fuzzer\": \"addition\"\n    },\n    {\n        \"banner_smtp\": \"spaced\",\n        \"dns_a\": [\n            \"192.0.2.108\"\n        ],\n        \"dns_mx\": [\n            \"mx.late.test\"\n        ],\n        \"dns_ns\": [\n            \"ns.late.test\"\n        ],\n        \"domain\": \"late.test\",\n        \"fuzzer\": \"addition\"\n    },\n    {\n        \"dns_a\": [\n            \"192.0.2.109\"\n        ],\n        \"dns_mx\": [\n            \"mx.empty.test\"\n        ],\n        \"dns_ns\": [\n            \"ns.empty.test\"\n        ],\n        \"domain\": \"empty.test\",\n        \"fuzzer\": \"addition\"\n    }\n]"
+}

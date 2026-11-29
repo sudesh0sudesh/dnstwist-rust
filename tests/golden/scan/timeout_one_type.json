@@ -1,0 +1,38 @@
+{
+ "scenario": "timeout_one_type",
+ "tunables": {
+  "REQUEST_TIMEOUT_DNS": 0.3,
+  "REQUEST_RETRIES_DNS": 2,
+  "REQUEST_TIMEOUT_HTTP": 5.0,
+  "REQUEST_TIMEOUT_SMTP": 0.5
+ },
+ "rows": [
+  {
+   "fuzzer": "addition",
+   "domain": "slow.test",
+   "dns_ns": [
+    "ns.slow.test"
+   ],
+   "dns_a": [
+    "192.0.2.70"
+   ],
+   "dns_mx": [
+    "mx.slow.test"
+   ]
+  },
+  {
+   "fuzzer": "addition",
+   "domain": "fast.test",
+   "dns_ns": [
+    "ns.fast.test"
+   ],
+   "dns_a": [
+    "192.0.2.71"
+   ],
+   "dns_aaaa": [
+    "2001:db8::71"
+   ]
+  }
+ ],
+ "output": "[\n    {\n        \"dns_a\": [\n            \"192.0.2.70\"\n        ],\n        \"dns_mx\": [\n            \"mx.slow.test\"\n        ],\n        \"dns_ns\": [\n            \"ns.slow.test\"\n        ],\n        \"domain\": \"slow.test\",\n        \"fuzzer\": \"addition\"\n    },\n    {\n        \"dns_a\": [\n            \"192.0.2.71\"\n        ],\n        \"dns_aaaa\": [\n            \"2001:db8::71\"\n        ],\n        \"dns_ns\": [\n            \"ns.fast.test\"\n        ],\n        \"domain\": \"fast.test\",\n        \"fuzzer\": \"addition\"\n    }\n]"
+}

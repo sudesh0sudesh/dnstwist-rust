@@ -1,0 +1,50 @@
+{
+ "scenario": "all_records",
+ "tunables": {
+  "REQUEST_TIMEOUT_DNS": 0.3,
+  "REQUEST_RETRIES_DNS": 2,
+  "REQUEST_TIMEOUT_HTTP": 5.0,
+  "REQUEST_TIMEOUT_SMTP": 0.5
+ },
+ "rows": [
+  {
+   "fuzzer": "addition",
+   "domain": "all.test",
+   "dns_ns": [
+    "ns1.all.test",
+    "ns10.all.test",
+    "ns2.all.test"
+   ],
+   "dns_a": [
+    "10.0.0.1",
+    "192.0.2.10",
+    "192.0.2.9"
+   ],
+   "dns_aaaa": [
+    "2001:db8::10",
+    "2001:db8::1:0:0:1",
+    "::1.2.3.4",
+    "::ffff:1.2.3.4",
+    "fe80::1"
+   ],
+   "dns_mx": [
+    "mx1.all.test",
+    "mx2.all.test"
+   ]
+  },
+  {
+   "fuzzer": "addition",
+   "domain": "all2.test",
+   "dns_ns": [
+    "ns.all2.test"
+   ],
+   "dns_a": [
+    "203.0.113.5"
+   ],
+   "dns_aaaa": [
+    "2001:db8:0:0:1::"
+   ]
+  }
+ ],
+ "output": "[\n    {\n        \"dns_a\": [\n            \"10.0.0.1\",\n            \"192.0.2.10\",\n            \"192.0.2.9\"\n        ],\n        \"dns_aaaa\": [\n            \"2001:db8::10\",\n            \"2001:db8::1:0:0:1\",\n            \"::1.2.3.4\",\n            \"::ffff:1.2.3.4\",\n            \"fe80::1\"\n        ],\n        \"dns_mx\": [\n            \"mx1.all.test\",\n            \"mx2.all.test\"\n        ],\n        \"dns_ns\": [\n            \"ns1.all.test\",\n            \"ns10.all.test\",\n            \"ns2.all.test\"\n        ],\n        \"domain\": \"all.test\",\n        \"fuzzer\": \"addition\"\n    },\n    {\n        \"dns_a\": [\n            \"203.0.113.5\"\n        ],\n        \"dns_aaaa\": [\n            \"2001:db8:0:0:1::\"\n        ],\n        \"dns_ns\": [\n            \"ns.all2.test\"\n        ],\n        \"domain\": \"all2.test\",\n        \"fuzzer\": \"addition\"\n    }\n]"
+}

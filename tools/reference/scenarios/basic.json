@@ -1,0 +1,102 @@
+{
+ "name": "basic",
+ "origin": "example.test",
+ "rows": [
+  {
+   "fuzzer": "*original",
+   "domain": "example.test"
+  },
+  {
+   "fuzzer": "addition",
+   "domain": "examplea.test"
+  },
+  {
+   "fuzzer": "homoglyph",
+   "domain": "exampie.test"
+  },
+  {
+   "fuzzer": "omission",
+   "domain": "exmple.test"
+  },
+  {
+   "fuzzer": "replacement",
+   "domain": "exanple.test"
+  }
+ ],
+ "dns_servers": [
+  {
+   "example.test NS": {
+    "answer": [
+     "example.test. 300 IN NS ns1.example.test.",
+     "example.test. 300 IN NS ns2.example.test."
+    ]
+   },
+   "example.test A": {
+    "answer": [
+     "example.test. 300 IN A 192.0.2.1"
+    ]
+   },
+   "example.test AAAA": {
+    "answer": [
+     "example.test. 300 IN AAAA 2001:db8::1"
+    ]
+   },
+   "example.test MX": {
+    "answer": [
+     "example.test. 300 IN MX 10 mail.example.test."
+    ]
+   },
+   "examplea.test NS": {
+    "answer": [
+     "examplea.test. 300 IN NS ns1.parking.test."
+    ]
+   },
+   "examplea.test A": {
+    "answer": [
+     "examplea.test. 300 IN A 192.0.2.3",
+     "examplea.test. 300 IN A 192.0.2.20"
+    ]
+   },
+   "examplea.test AAAA": {
+    "answer": []
+   },
+   "examplea.test MX": {
+    "answer": []
+   },
+   "exampie.test NS": {
+    "answer": [
+     "exampie.test. 300 IN NS ns.exampie.test."
+    ]
+   },
+   "exampie.test A": {
+    "answer": [
+     "exampie.test. 300 IN A 198.51.100.7"
+    ],
+    "delay_ms": 50
+   },
+   "exampie.test AAAA": {
+    "answer": [
+     "exampie.test. 300 IN AAAA 2001:db8::7"
+    ]
+   },
+   "exampie.test MX": {
+    "answer": [
+     "exampie.test. 300 IN MX 10 mx.exampie.test."
+    ]
+   }
+  }
+ ],
+ "whois": {},
+ "connect": {},
+ "geoip_db": null,
+ "options": {
+  "banners": false,
+  "mxcheck": false,
+  "whois": false,
+  "geoip": false,
+  "registered": false,
+  "unregistered": false,
+  "all": false,
+  "format": "json"
+ }
+}

@@ -1,0 +1,28 @@
+{
+ "scenario": "duplicate_rrsets",
+ "tunables": {
+  "REQUEST_TIMEOUT_DNS": 0.3,
+  "REQUEST_RETRIES_DNS": 2,
+  "REQUEST_TIMEOUT_HTTP": 5.0,
+  "REQUEST_TIMEOUT_SMTP": 0.5
+ },
+ "rows": [
+  {
+   "fuzzer": "addition",
+   "domain": "dup.test",
+   "dns_ns": [
+    "ns1.dup.test"
+   ],
+   "dns_a": [
+    "192.0.2.4"
+   ],
+   "dns_aaaa": [
+    "2001:db8::5"
+   ],
+   "dns_mx": [
+    "a.dup.test"
+   ]
+  }
+ ],
+ "output": "[\n    {\n        \"dns_a\": [\n            \"192.0.2.4\"\n        ],\n        \"dns_aaaa\": [\n            \"2001:db8::5\"\n        ],\n        \"dns_mx\": [\n            \"a.dup.test\"\n        ],\n        \"dns_ns\": [\n            \"ns1.dup.test\"\n        ],\n        \"domain\": \"dup.test\",\n        \"fuzzer\": \"addition\"\n    }\n]"
+}

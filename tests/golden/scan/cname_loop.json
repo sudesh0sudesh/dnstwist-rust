@@ -1,0 +1,38 @@
+{
+ "scenario": "cname_loop",
+ "tunables": {
+  "REQUEST_TIMEOUT_DNS": 0.3,
+  "REQUEST_RETRIES_DNS": 2,
+  "REQUEST_TIMEOUT_HTTP": 5.0,
+  "REQUEST_TIMEOUT_SMTP": 0.5
+ },
+ "rows": [
+  {
+   "fuzzer": "addition",
+   "domain": "loop.test",
+   "dns_ns": [
+    "!ServFail"
+   ],
+   "dns_a": [
+    "!ServFail"
+   ],
+   "dns_aaaa": [
+    "!ServFail"
+   ]
+  },
+  {
+   "fuzzer": "addition",
+   "domain": "self.test",
+   "dns_ns": [
+    "!ServFail"
+   ],
+   "dns_a": [
+    "!ServFail"
+   ],
+   "dns_aaaa": [
+    "!ServFail"
+   ]
+  }
+ ],
+ "output": "[\n    {\n        \"dns_a\": [\n            \"!ServFail\"\n        ],\n        \"dns_aaaa\": [\n            \"!ServFail\"\n        ],\n        \"dns_ns\": [\n            \"!ServFail\"\n        ],\n        \"domain\": \"loop.test\",\n        \"fuzzer\": \"addition\"\n    },\n    {\n        \"dns_a\": [\n            \"!ServFail\"\n        ],\n        \"dns_aaaa\": [\n            \"!ServFail\"\n        ],\n        \"dns_ns\": [\n            \"!ServFail\"\n        ],\n        \"domain\": \"self.test\",\n        \"fuzzer\": \"addition\"\n    }\n]"
+}

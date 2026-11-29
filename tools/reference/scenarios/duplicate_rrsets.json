@@ -1,0 +1,58 @@
+{
+ "name": "duplicate_rrsets",
+ "origin": "dup.test",
+ "rows": [
+  {
+   "fuzzer": "addition",
+   "domain": "dup.test"
+  }
+ ],
+ "dns_servers": [
+  {
+   "dup.test NS": {
+    "answer": [
+     "dup.test. 300 IN NS ns1.dup.test.",
+     "DUP.test. 300 IN NS NS1.DUP.TEST.",
+     "dup.test. 300 IN NS ns2.dup.test."
+    ]
+   },
+   "dup.test A": {
+    "answer": [
+     "dup.test. 300 IN A 192.0.2.5",
+     "dup.test. 300 IN A 192.0.2.5",
+     "dup.test. 300 IN AAAA 2001:db8::99",
+     "DUP.test. 60 IN A 192.0.2.4",
+     "dup.test. 300 IN A 192.0.2.6"
+    ]
+   },
+   "dup.test AAAA": {
+    "answer": [
+     "dup.test. 300 IN AAAA 2001:db8::5",
+     "dup.test. 300 IN AAAA 2001:0db8:0:0::5",
+     "dup.test. 300 IN AAAA 2001:db8::6"
+    ]
+   },
+   "dup.test MX": {
+    "answer": [
+     "dup.test. 300 IN MX 10 mx.dup.test.",
+     "dup.test. 300 IN MX 10 mx.dup.test.",
+     "dup.test. 300 IN MX 20 mx.dup.test.",
+     "dup.test. 300 IN MX 5 a.dup.test."
+    ]
+   }
+  }
+ ],
+ "whois": {},
+ "connect": {},
+ "geoip_db": null,
+ "options": {
+  "banners": false,
+  "mxcheck": false,
+  "whois": false,
+  "geoip": false,
+  "registered": false,
+  "unregistered": false,
+  "all": false,
+  "format": "json"
+ }
+}

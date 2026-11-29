@@ -1,0 +1,62 @@
+{
+ "scenario": "basic",
+ "tunables": {
+  "REQUEST_TIMEOUT_DNS": 0.3,
+  "REQUEST_RETRIES_DNS": 2,
+  "REQUEST_TIMEOUT_HTTP": 5.0,
+  "REQUEST_TIMEOUT_SMTP": 0.5
+ },
+ "rows": [
+  {
+   "fuzzer": "*original",
+   "domain": "example.test",
+   "dns_ns": [
+    "ns1.example.test"
+   ],
+   "dns_a": [
+    "192.0.2.1"
+   ],
+   "dns_aaaa": [
+    "2001:db8::1"
+   ],
+   "dns_mx": [
+    "mail.example.test"
+   ]
+  },
+  {
+   "fuzzer": "addition",
+   "domain": "examplea.test",
+   "dns_ns": [
+    "ns1.parking.test"
+   ],
+   "dns_a": [
+    "192.0.2.20"
+   ]
+  },
+  {
+   "fuzzer": "homoglyph",
+   "domain": "exampie.test",
+   "dns_ns": [
+    "ns.exampie.test"
+   ],
+   "dns_a": [
+    "198.51.100.7"
+   ],
+   "dns_aaaa": [
+    "2001:db8::7"
+   ],
+   "dns_mx": [
+    "mx.exampie.test"
+   ]
+  },
+  {
+   "fuzzer": "omission",
+   "domain": "exmple.test"
+  },
+  {
+   "fuzzer": "replacement",
+   "domain": "exanple.test"
+  }
+ ],
+ "output": "[\n    {\n        \"dns_a\": [\n            \"192.0.2.1\"\n        ],\n        \"dns_aaaa\": [\n            \"2001:db8::1\"\n        ],\n        \"dns_mx\": [\n            \"mail.example.test\"\n        ],\n        \"dns_ns\": [\n            \"ns1.example.test\"\n        ],\n        \"domain\": \"example.test\",\n        \"fuzzer\": \"*original\"\n    },\n    {\n        \"dns_a\": [\n            \"192.0.2.20\"\n        ],\n        \"dns_ns\": [\n            \"ns1.parking.test\"\n        ],\n        \"domain\": \"examplea.test\",\n        \"fuzzer\": \"addition\"\n    },\n    {\n        \"dns_a\": [\n            \"198.51.100.7\"\n        ],\n        \"dns_aaaa\": [\n            \"2001:db8::7\"\n        ],\n        \"dns_mx\": [\n            \"mx.exampie.test\"\n        ],\n        \"dns_ns\": [\n            \"ns.exampie.test\"\n        ],\n        \"domain\": \"exampie.test\",\n        \"fuzzer\": \"homoglyph\"\n    },\n    {\n        \"domain\": \"exmple.test\",\n        \"fuzzer\": \"omission\"\n    },\n    {\n        \"domain\": \"exanple.test\",\n        \"fuzzer\": \"replacement\"\n    }\n]"
+}

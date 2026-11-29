@@ -1,0 +1,70 @@
+{
+ "name": "timeout_one_type",
+ "origin": "slow.test",
+ "rows": [
+  {
+   "fuzzer": "addition",
+   "domain": "slow.test"
+  },
+  {
+   "fuzzer": "addition",
+   "domain": "fast.test"
+  }
+ ],
+ "dns_servers": [
+  {
+   "slow.test NS": {
+    "answer": [
+     "slow.test. 300 IN NS ns.slow.test."
+    ]
+   },
+   "slow.test A": {
+    "answer": [
+     "slow.test. 300 IN A 192.0.2.70"
+    ]
+   },
+   "slow.test AAAA": {
+    "answer": [
+     "slow.test. 300 IN AAAA 2001:db8::70"
+    ],
+    "drop": true
+   },
+   "slow.test MX": {
+    "answer": [
+     "slow.test. 300 IN MX 10 mx.slow.test."
+    ]
+   },
+   "fast.test NS": {
+    "answer": [
+     "fast.test. 300 IN NS ns.fast.test."
+    ]
+   },
+   "fast.test A": {
+    "answer": [
+     "fast.test. 300 IN A 192.0.2.71"
+    ]
+   },
+   "fast.test AAAA": {
+    "answer": [
+     "fast.test. 300 IN AAAA 2001:db8::71"
+    ]
+   },
+   "fast.test MX": {
+    "answer": []
+   }
+  }
+ ],
+ "whois": {},
+ "connect": {},
+ "geoip_db": null,
+ "options": {
+  "banners": false,
+  "mxcheck": false,
+  "whois": false,
+  "geoip": false,
+  "registered": false,
+  "unregistered": false,
+  "all": false,
+  "format": "json"
+ }
+}

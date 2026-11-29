@@ -1,0 +1,52 @@
+{
+ "scenario": "mxcheck_accept",
+ "tunables": {
+  "REQUEST_TIMEOUT_DNS": 0.3,
+  "REQUEST_RETRIES_DNS": 2,
+  "REQUEST_TIMEOUT_HTTP": 5.0,
+  "REQUEST_TIMEOUT_SMTP": 0.5
+ },
+ "rows": [
+  {
+   "fuzzer": "addition",
+   "domain": "spy.test",
+   "dns_ns": [
+    "ns.spy.test"
+   ],
+   "dns_a": [
+    "192.0.2.118"
+   ],
+   "dns_mx": [
+    "mx.spy.test"
+   ],
+   "mx_spy": true
+  },
+  {
+   "fuzzer": "addition",
+   "domain": "busy.test",
+   "dns_ns": [
+    "ns.busy.test"
+   ],
+   "dns_a": [
+    "192.0.2.119"
+   ],
+   "dns_mx": [
+    "mx.busy.test"
+   ]
+  },
+  {
+   "fuzzer": "addition",
+   "domain": "nomail.test",
+   "dns_ns": [
+    "ns.nomail.test"
+   ],
+   "dns_a": [
+    "192.0.2.121"
+   ],
+   "dns_mx": [
+    "mx.nomail.test"
+   ]
+  }
+ ],
+ "output": "[\n    {\n        \"dns_a\": [\n            \"192.0.2.118\"\n        ],\n        \"dns_mx\": [\n            \"mx.spy.test\"\n        ],\n        \"dns_ns\": [\n            \"ns.spy.test\"\n        ],\n        \"domain\": \"spy.test\",\n        \"fuzzer\": \"addition\",\n        \"mx_spy\": true\n    },\n    {\n        \"dns_a\": [\n            \"192.0.2.119\"\n        ],\n        \"dns_mx\": [\n            \"mx.busy.test\"\n        ],\n        \"dns_ns\": [\n            \"ns.busy.test\"\n        ],\n        \"domain\": \"busy.test\",\n        \"fuzzer\": \"addition\"\n    },\n    {\n        \"dns_a\": [\n            \"192.0.2.121\"\n        ],\n        \"dns_mx\": [\n            \"mx.nomail.test\"\n        ],\n        \"dns_ns\": [\n            \"ns.nomail.test\"\n        ],\n        \"domain\": \"nomail.test\",\n        \"fuzzer\": \"addition\"\n    }\n]"
+}

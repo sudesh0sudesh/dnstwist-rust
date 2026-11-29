@@ -1,0 +1,147 @@
+{
+ "name": "format_csv",
+ "origin": "example.com",
+ "rows": [
+  {
+   "fuzzer": "*original",
+   "domain": "example.com"
+  },
+  {
+   "fuzzer": "homoglyph",
+   "domain": "xn--caf-dma.com"
+  },
+  {
+   "fuzzer": "transposition",
+   "domain": "exampel.com"
+  },
+  {
+   "fuzzer": "transposition",
+   "domain": "examlpe.com"
+  },
+  {
+   "fuzzer": "omission",
+   "domain": "exmple.com"
+  }
+ ],
+ "dns_servers": [
+  {
+   "example.com NS": {
+    "answer": [
+     "example.com. 300 IN NS a.iana-servers.net.",
+     "example.com. 300 IN NS b.iana-servers.net."
+    ]
+   },
+   "example.com A": {
+    "answer": [
+     "example.com. 300 IN A 192.0.2.150"
+    ]
+   },
+   "example.com AAAA": {
+    "answer": [
+     "example.com. 300 IN AAAA 2001:db8::96"
+    ]
+   },
+   "example.com MX": {
+    "answer": [
+     "example.com. 300 IN MX 10 mx.example.com."
+    ]
+   },
+   "xn--caf-dma.com NS": {
+    "answer": [
+     "xn--caf-dma.com. 300 IN NS ns.xn--caf-dma.com."
+    ]
+   },
+   "xn--caf-dma.com A": {
+    "answer": [
+     "xn--caf-dma.com. 300 IN A 192.0.2.151"
+    ]
+   },
+   "xn--caf-dma.com AAAA": {
+    "answer": [
+     "xn--caf-dma.com. 300 IN AAAA 2001:db8::97"
+    ]
+   },
+   "xn--caf-dma.com MX": {
+    "answer": [
+     "xn--caf-dma.com. 300 IN MX 10 mx.xn--caf-dma.com."
+    ]
+   },
+   "exampel.com NS": {
+    "answer": [
+     "exampel.com. 300 IN NS ns.exampel.com."
+    ]
+   },
+   "exampel.com A": {
+    "answer": [
+     "exampel.com. 300 IN A 192.0.2.152"
+    ]
+   },
+   "exampel.com AAAA": {
+    "answer": []
+   },
+   "exampel.com MX": {
+    "answer": []
+   },
+   "examlpe.com NS": {
+    "rcode": "SERVFAIL"
+   },
+   "examlpe.com A": {
+    "rcode": "SERVFAIL"
+   },
+   "examlpe.com AAAA": {
+    "rcode": "SERVFAIL"
+   },
+   "examlpe.com MX": {
+    "rcode": "SERVFAIL"
+   }
+  }
+ ],
+ "whois": {
+  "whois.verisign-grs.com example.com": "Domain Name: EXAMPLE.COM\r\nRegistrar: Example Registrar, Inc.\r\nCreation Date: 1995-08-14T04:00:00Z\r\n",
+  "whois.verisign-grs.com xn--caf-dma.com": "Domain Name: XN--CAF-DMA.COM\r\nRegistrar: Caf\u00c3\u00a9 Registrar\r\nCreation Date: 2005-05-05T05:05:05Z\r\n"
+ },
+ "connect": {
+  "192.0.2.150:80": {
+   "kind": "http",
+   "response": "HTTP/1.1 200 OK\r\nServer: ECS (nyb/1D2E), comma-ok\r\n\r\n"
+  },
+  "192.0.2.151:80": {
+   "kind": "http",
+   "response": "HTTP/1.1 200 OK\r\nServer: caf\u00c3\u00a9/1.0\r\n\r\n"
+  },
+  "mx.example.com:25": {
+   "kind": "smtp",
+   "greeting": "220 mx.example.com ESMTP, ready\r\n",
+   "replies": [
+    "250-mx\r\n250 8BITMIME\r\n",
+    "250 2.1.0 Ok\r\n",
+    "250 2.1.5 Ok\r\n"
+   ],
+   "stall_after": null
+  },
+  "mx.xn--caf-dma.com:25": {
+   "kind": "smtp",
+   "greeting": "220 mx.xn--caf-dma.com ESMTP\r\n",
+   "replies": [
+    "250-mx\r\n250 8BITMIME\r\n",
+    "250 2.1.0 Ok\r\n",
+    "250 2.1.5 Ok\r\n"
+   ],
+   "stall_after": null
+  },
+  "whois.verisign-grs.com:43": {
+   "kind": "whois"
+  }
+ },
+ "geoip_db": null,
+ "options": {
+  "banners": true,
+  "mxcheck": true,
+  "whois": true,
+  "geoip": false,
+  "registered": false,
+  "unregistered": false,
+  "all": false,
+  "format": "csv"
+ }
+}

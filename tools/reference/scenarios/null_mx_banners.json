@@ -1,0 +1,111 @@
+{
+ "name": "null_mx_banners",
+ "origin": "example.test",
+ "rows": [
+  {
+   "fuzzer": "addition",
+   "domain": "nm.test"
+  },
+  {
+   "fuzzer": "addition",
+   "domain": "nm2.test"
+  },
+  {
+   "fuzzer": "addition",
+   "domain": "ok.test"
+  }
+ ],
+ "dns_servers": [
+  {
+   "nm.test NS": {
+    "answer": [
+     "nm.test. 300 IN NS ns.nm.test."
+    ]
+   },
+   "nm.test A": {
+    "answer": [
+     "nm.test. 300 IN A 192.0.2.90"
+    ]
+   },
+   "nm.test AAAA": {
+    "answer": []
+   },
+   "nm.test MX": {
+    "answer": [
+     "nm.test. 300 IN MX 0 ."
+    ]
+   },
+   "nm2.test NS": {
+    "answer": [
+     "nm2.test. 300 IN NS ns.nm2.test."
+    ]
+   },
+   "nm2.test A": {
+    "answer": [
+     "nm2.test. 300 IN A 192.0.2.91"
+    ]
+   },
+   "nm2.test AAAA": {
+    "answer": []
+   },
+   "nm2.test MX": {
+    "answer": [
+     "nm2.test. 300 IN MX 10 mx.nm2.test.",
+     "nm2.test. 300 IN MX 0 ."
+    ]
+   },
+   "ok.test NS": {
+    "answer": [
+     "ok.test. 300 IN NS ns.ok.test."
+    ]
+   },
+   "ok.test A": {
+    "answer": [
+     "ok.test. 300 IN A 192.0.2.92"
+    ]
+   },
+   "ok.test AAAA": {
+    "answer": []
+   },
+   "ok.test MX": {
+    "answer": [
+     "ok.test. 300 IN MX 10 mx.ok.test."
+    ]
+   }
+  }
+ ],
+ "whois": {},
+ "connect": {
+  ":25": {
+   "kind": "smtp",
+   "greeting": "220 localhost.localdomain ESMTP Postfix\r\n",
+   "replies": [
+    "250-mx\r\n250 8BITMIME\r\n",
+    "250 2.1.0 Ok\r\n",
+    "250 2.1.5 Ok\r\n"
+   ],
+   "stall_after": null
+  },
+  "mx.ok.test:25": {
+   "kind": "smtp",
+   "greeting": "220 mx.ok.test ESMTP\r\n",
+   "replies": [
+    "250-mx\r\n250 8BITMIME\r\n",
+    "250 2.1.0 Ok\r\n",
+    "250 2.1.5 Ok\r\n"
+   ],
+   "stall_after": null
+  }
+ },
+ "geoip_db": null,
+ "options": {
+  "banners": true,
+  "mxcheck": true,
+  "whois": false,
+  "geoip": false,
+  "registered": false,
+  "unregistered": false,
+  "all": false,
+  "format": "json"
+ }
+}

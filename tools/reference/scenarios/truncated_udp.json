@@ -1,0 +1,73 @@
+{
+ "name": "truncated_udp",
+ "origin": "tc.test",
+ "rows": [
+  {
+   "fuzzer": "addition",
+   "domain": "tc.test"
+  },
+  {
+   "fuzzer": "addition",
+   "domain": "plain.test"
+  }
+ ],
+ "dns_servers": [
+  {
+   "tc.test NS": {
+    "answer": [
+     "tc.test. 300 IN NS ns1.tc.test.",
+     "tc.test. 300 IN NS ns2.tc.test."
+    ],
+    "truncate": true
+   },
+   "tc.test A": {
+    "answer": [
+     "tc.test. 300 IN A 192.0.2.60",
+     "tc.test. 300 IN A 192.0.2.61"
+    ],
+    "truncate": true
+   },
+   "tc.test AAAA": {
+    "answer": [
+     "tc.test. 300 IN AAAA 2001:db8::60"
+    ],
+    "truncate": true
+   },
+   "tc.test MX": {
+    "answer": [
+     "tc.test. 300 IN MX 10 mx.tc.test."
+    ],
+    "truncate": true
+   },
+   "plain.test NS": {
+    "answer": [
+     "plain.test. 300 IN NS ns.plain.test."
+    ]
+   },
+   "plain.test A": {
+    "answer": [
+     "plain.test. 300 IN A 192.0.2.62"
+    ]
+   },
+   "plain.test AAAA": {
+    "answer": []
+   },
+   "plain.test MX": {
+    "answer": []
+   }
+  }
+ ],
+ "whois": {},
+ "connect": {},
+ "geoip_db": null,
+ "options": {
+  "banners": false,
+  "mxcheck": false,
+  "whois": false,
+  "geoip": false,
+  "registered": false,
+  "unregistered": false,
+  "all": false,
+  "format": "json"
+ }
+}

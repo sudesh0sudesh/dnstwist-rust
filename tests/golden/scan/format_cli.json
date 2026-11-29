@@ -1,0 +1,80 @@
+{
+ "scenario": "format_cli",
+ "tunables": {
+  "REQUEST_TIMEOUT_DNS": 0.3,
+  "REQUEST_RETRIES_DNS": 2,
+  "REQUEST_TIMEOUT_HTTP": 5.0,
+  "REQUEST_TIMEOUT_SMTP": 0.5
+ },
+ "rows": [
+  {
+   "fuzzer": "*original",
+   "domain": "example.com",
+   "dns_ns": [
+    "a.iana-servers.net"
+   ],
+   "dns_a": [
+    "192.0.2.150"
+   ],
+   "dns_aaaa": [
+    "2001:db8::96"
+   ],
+   "dns_mx": [
+    "mx.example.com"
+   ],
+   "banner_http": "ECS (nyb/1D2E), comma-ok",
+   "banner_smtp": "mx.example.com ESMTP, ready",
+   "whois_created": "1995-08-14",
+   "whois_registrar": "Example Registrar, Inc."
+  },
+  {
+   "fuzzer": "homoglyph",
+   "domain": "xn--caf-dma.com",
+   "dns_ns": [
+    "ns.xn--caf-dma.com"
+   ],
+   "dns_a": [
+    "192.0.2.151"
+   ],
+   "dns_aaaa": [
+    "2001:db8::97"
+   ],
+   "dns_mx": [
+    "mx.xn--caf-dma.com"
+   ],
+   "mx_spy": true,
+   "banner_http": "café/1.0",
+   "banner_smtp": "mx.xn--caf-dma.com ESMTP",
+   "whois_created": "2005-05-05",
+   "whois_registrar": "Café Registrar"
+  },
+  {
+   "fuzzer": "omission",
+   "domain": "exmple.com"
+  },
+  {
+   "fuzzer": "transposition",
+   "domain": "examlpe.com",
+   "dns_ns": [
+    "!ServFail"
+   ],
+   "dns_a": [
+    "!ServFail"
+   ],
+   "dns_aaaa": [
+    "!ServFail"
+   ]
+  },
+  {
+   "fuzzer": "transposition",
+   "domain": "exampel.com",
+   "dns_ns": [
+    "ns.exampel.com"
+   ],
+   "dns_a": [
+    "192.0.2.152"
+   ]
+  }
+ ],
+ "output": "*original      example.com  192.0.2.150 2001:db8::96 NS:a.iana-servers.net MX:mx.example.com HTTP:ECS (nyb/1D2E), comma-ok SMTP:mx.example.com ESMTP, ready REGISTRAR:Example Registrar, Inc. CREATED:1995-08-14\nhomoglyph      café.com     192.0.2.151 2001:db8::97 NS:ns.xn--caf-dma.com SPYING-MX:mx.xn--caf-dma.com HTTP:café/1.0 SMTP:mx.xn--caf-dma.com ESMTP REGISTRAR:Café Registrar CREATED:2005-05-05\nomission       exmple.com   -\ntransposition  examlpe.com  !ServFail !ServFail NS:!ServFail\ntransposition  exampel.com  192.0.2.152 NS:ns.exampel.com"
+}

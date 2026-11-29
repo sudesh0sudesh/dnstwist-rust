@@ -1,0 +1,73 @@
+{
+ "name": "filters_registered",
+ "origin": "r.test",
+ "rows": [
+  {
+   "fuzzer": "addition",
+   "domain": "r1.test"
+  },
+  {
+   "fuzzer": "addition",
+   "domain": "r2.test"
+  },
+  {
+   "fuzzer": "addition",
+   "domain": "u1.test"
+  },
+  {
+   "fuzzer": "omission",
+   "domain": "u2.test"
+  }
+ ],
+ "dns_servers": [
+  {
+   "r1.test NS": {
+    "answer": [
+     "r1.test. 300 IN NS ns.r1.test."
+    ]
+   },
+   "r1.test A": {
+    "answer": [
+     "r1.test. 300 IN A 192.0.2.101"
+    ]
+   },
+   "r1.test AAAA": {
+    "answer": []
+   },
+   "r1.test MX": {
+    "answer": []
+   },
+   "r2.test NS": {
+    "answer": [
+     "r2.test. 300 IN NS ns.r2.test."
+    ]
+   },
+   "r2.test A": {
+    "answer": [
+     "r2.test. 300 IN A 192.0.2.100"
+    ]
+   },
+   "r2.test AAAA": {
+    "answer": []
+   },
+   "r2.test MX": {
+    "answer": [
+     "r2.test. 300 IN MX 10 mx.r2.test."
+    ]
+   }
+  }
+ ],
+ "whois": {},
+ "connect": {},
+ "geoip_db": null,
+ "options": {
+  "banners": false,
+  "mxcheck": false,
+  "whois": false,
+  "geoip": false,
+  "registered": true,
+  "unregistered": false,
+  "all": false,
+  "format": "json"
+ }
+}

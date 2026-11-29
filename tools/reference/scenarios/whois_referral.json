@@ -1,0 +1,104 @@
+{
+ "name": "whois_referral",
+ "origin": "alpha.test",
+ "rows": [
+  {
+   "fuzzer": "addition",
+   "domain": "alpha.test"
+  },
+  {
+   "fuzzer": "addition",
+   "domain": "beta.test"
+  },
+  {
+   "fuzzer": "addition",
+   "domain": "gamma.example"
+  }
+ ],
+ "dns_servers": [
+  {
+   "alpha.test NS": {
+    "answer": [
+     "alpha.test. 300 IN NS ns.alpha.test."
+    ]
+   },
+   "alpha.test A": {
+    "answer": [
+     "alpha.test. 300 IN A 192.0.2.131"
+    ]
+   },
+   "alpha.test AAAA": {
+    "answer": []
+   },
+   "alpha.test MX": {
+    "answer": []
+   },
+   "beta.test NS": {
+    "answer": [
+     "beta.test. 300 IN NS ns.beta.test."
+    ]
+   },
+   "beta.test A": {
+    "answer": [
+     "beta.test. 300 IN A 192.0.2.132"
+    ]
+   },
+   "beta.test AAAA": {
+    "answer": []
+   },
+   "beta.test MX": {
+    "answer": []
+   },
+   "gamma.example NS": {
+    "answer": [
+     "gamma.example. 300 IN NS ns.gamma.example."
+    ]
+   },
+   "gamma.example A": {
+    "answer": [
+     "gamma.example. 300 IN A 192.0.2.133"
+    ]
+   },
+   "gamma.example AAAA": {
+    "answer": []
+   },
+   "gamma.example MX": {
+    "answer": []
+   }
+  }
+ ],
+ "whois": {
+  "whois.iana.org alpha.test": "% IANA WHOIS server\n\nrefer:        whois.nic.test\n\ndomain:       TEST\n",
+  "whois.iana.org beta.test": "% IANA WHOIS server\n\nrefer:        whois.nic.test\n\ndomain:       TEST\n",
+  "whois.iana.org gamma.example": "% IANA WHOIS server\n\nREFER: whois.nic.example\n",
+  "whois.nic.test alpha.test": "Domain Name: alpha.test\r\nRegistrar: Alpha Names Ltd\r\nCreated On: 2020-01-02 03:04:05+0000\r\n",
+  "whois.nic.test beta.test": "Domain Name: beta.test\r\nRegistrar: Beta Names\r\nRegistered on: 03-Mar-2019\r\n",
+  "whois.nic.example gamma.example": "Domain: gamma.example\nrefer: whois.registrar.example\n",
+  "whois.registrar.example gamma.example": "Domain Name: gamma.example\nRegistrar: Gamma Registrar\nCreation Date: 2001.02.03 04:05\n"
+ },
+ "connect": {
+  "whois.iana.org:43": {
+   "kind": "whois"
+  },
+  "whois.nic.test:43": {
+   "kind": "whois"
+  },
+  "whois.nic.example:43": {
+   "kind": "whois"
+  },
+  "whois.registrar.example:43": {
+   "kind": "whois"
+  }
+ },
+ "geoip_db": null,
+ "options": {
+  "banners": false,
+  "mxcheck": false,
+  "whois": true,
+  "geoip": false,
+  "registered": false,
+  "unregistered": false,
+  "all": false,
+  "format": "json"
+ }
+}

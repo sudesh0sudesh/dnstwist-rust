@@ -1,0 +1,63 @@
+{
+ "name": "servfail_one_server",
+ "origin": "ok.test",
+ "rows": [
+  {
+   "fuzzer": "addition",
+   "domain": "ok.test"
+  },
+  {
+   "fuzzer": "omission",
+   "domain": "nx.test"
+  }
+ ],
+ "dns_servers": [
+  {
+   "ok.test NS": {
+    "rcode": "SERVFAIL"
+   },
+   "ok.test A": {
+    "rcode": "SERVFAIL"
+   },
+   "ok.test AAAA": {
+    "rcode": "SERVFAIL"
+   },
+   "ok.test MX": {
+    "rcode": "SERVFAIL"
+   }
+  },
+  {
+   "ok.test NS": {
+    "answer": [
+     "ok.test. 300 IN NS ns.ok.test."
+    ]
+   },
+   "ok.test A": {
+    "answer": [
+     "ok.test. 300 IN A 192.0.2.30"
+    ]
+   },
+   "ok.test AAAA": {
+    "answer": []
+   },
+   "ok.test MX": {
+    "answer": [
+     "ok.test. 300 IN MX 10 mx.ok.test."
+    ]
+   }
+  }
+ ],
+ "whois": {},
+ "connect": {},
+ "geoip_db": null,
+ "options": {
+  "banners": false,
+  "mxcheck": false,
+  "whois": false,
+  "geoip": false,
+  "registered": false,
+  "unregistered": false,
+  "all": false,
+  "format": "json"
+ }
+}

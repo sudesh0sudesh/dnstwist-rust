@@ -1,0 +1,78 @@
+{
+ "name": "all_records",
+ "origin": "all.test",
+ "rows": [
+  {
+   "fuzzer": "addition",
+   "domain": "all.test"
+  },
+  {
+   "fuzzer": "addition",
+   "domain": "all2.test"
+  }
+ ],
+ "dns_servers": [
+  {
+   "all.test NS": {
+    "answer": [
+     "all.test. 300 IN NS ns2.all.test.",
+     "all.test. 300 IN NS ns1.all.test.",
+     "all.test. 300 IN NS ns10.all.test."
+    ]
+   },
+   "all.test A": {
+    "answer": [
+     "all.test. 300 IN A 192.0.2.9",
+     "all.test. 300 IN A 192.0.2.10",
+     "all.test. 300 IN A 10.0.0.1"
+    ]
+   },
+   "all.test AAAA": {
+    "answer": [
+     "all.test. 300 IN AAAA 2001:db8::10",
+     "all.test. 300 IN AAAA ::ffff:1.2.3.4",
+     "all.test. 300 IN AAAA ::1.2.3.4",
+     "all.test. 300 IN AAAA 2001:db8:0:0:1:0:0:1",
+     "all.test. 300 IN AAAA fe80::1"
+    ]
+   },
+   "all.test MX": {
+    "answer": [
+     "all.test. 300 IN MX 10 mx2.all.test.",
+     "all.test. 300 IN MX 10 mx1.all.test."
+    ]
+   },
+   "all2.test NS": {
+    "answer": [
+     "all2.test. 300 IN NS ns.all2.test."
+    ]
+   },
+   "all2.test A": {
+    "answer": [
+     "all2.test. 300 IN A 203.0.113.5"
+    ]
+   },
+   "all2.test AAAA": {
+    "answer": [
+     "all2.test. 300 IN AAAA 2001:db8::1:0:0:0"
+    ]
+   },
+   "all2.test MX": {
+    "answer": []
+   }
+  }
+ ],
+ "whois": {},
+ "connect": {},
+ "geoip_db": null,
+ "options": {
+  "banners": false,
+  "mxcheck": false,
+  "whois": false,
+  "geoip": false,
+  "registered": false,
+  "unregistered": false,
+  "all": true,
+  "format": "json"
+ }
+}

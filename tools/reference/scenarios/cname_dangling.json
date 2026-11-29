@@ -1,0 +1,99 @@
+{
+ "name": "cname_dangling",
+ "origin": "dangle.test",
+ "rows": [
+  {
+   "fuzzer": "omission",
+   "domain": "d1.test"
+  },
+  {
+   "fuzzer": "addition",
+   "domain": "d2.test"
+  },
+  {
+   "fuzzer": "omission",
+   "domain": "d3.test"
+  }
+ ],
+ "dns_servers": [
+  {
+   "d1.test NS": {
+    "answer": [
+     "d1.test. 300 IN CNAME nowhere.test."
+    ]
+   },
+   "d1.test A": {
+    "answer": [
+     "d1.test. 300 IN CNAME nowhere.test."
+    ]
+   },
+   "d1.test AAAA": {
+    "answer": [
+     "d1.test. 300 IN CNAME nowhere.test."
+    ]
+   },
+   "d1.test MX": {
+    "answer": [
+     "d1.test. 300 IN CNAME nowhere.test."
+    ]
+   },
+   "d2.test NS": {
+    "answer": [
+     "d2.test. 300 IN NS ns.d2.test."
+    ]
+   },
+   "d2.test A": {
+    "answer": [
+     "d2.test. 300 IN CNAME nowhere.test."
+    ]
+   },
+   "d2.test AAAA": {
+    "answer": [
+     "d2.test. 300 IN CNAME nowhere.test."
+    ]
+   },
+   "d2.test MX": {
+    "answer": [
+     "d2.test. 300 IN CNAME nowhere.test."
+    ]
+   },
+   "d3.test NS": {
+    "rcode": "NXDOMAIN",
+    "answer": [
+     "d3.test. 300 IN CNAME nowhere.test."
+    ]
+   },
+   "d3.test A": {
+    "rcode": "NXDOMAIN",
+    "answer": [
+     "d3.test. 300 IN CNAME nowhere.test."
+    ]
+   },
+   "d3.test AAAA": {
+    "rcode": "NXDOMAIN",
+    "answer": [
+     "d3.test. 300 IN CNAME nowhere.test."
+    ]
+   },
+   "d3.test MX": {
+    "rcode": "NXDOMAIN",
+    "answer": [
+     "d3.test. 300 IN CNAME nowhere.test."
+    ]
+   }
+  }
+ ],
+ "whois": {},
+ "connect": {},
+ "geoip_db": null,
+ "options": {
+  "banners": false,
+  "mxcheck": false,
+  "whois": false,
+  "geoip": false,
+  "registered": false,
+  "unregistered": false,
+  "all": false,
+  "format": "json"
+ }
+}

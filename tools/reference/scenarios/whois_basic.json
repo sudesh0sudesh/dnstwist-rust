@@ -1,0 +1,74 @@
+{
+ "name": "whois_basic",
+ "origin": "example.com",
+ "rows": [
+  {
+   "fuzzer": "*original",
+   "domain": "example.com"
+  },
+  {
+   "fuzzer": "homoglyph",
+   "domain": "examp1e.com"
+  },
+  {
+   "fuzzer": "omission",
+   "domain": "exmple.com"
+  }
+ ],
+ "dns_servers": [
+  {
+   "example.com NS": {
+    "answer": [
+     "example.com. 300 IN NS a.iana-servers.net."
+    ]
+   },
+   "example.com A": {
+    "answer": [
+     "example.com. 300 IN A 192.0.2.120"
+    ]
+   },
+   "example.com AAAA": {
+    "answer": []
+   },
+   "example.com MX": {
+    "answer": []
+   },
+   "examp1e.com NS": {
+    "answer": [
+     "examp1e.com. 300 IN NS ns1.parking.test."
+    ]
+   },
+   "examp1e.com A": {
+    "answer": [
+     "examp1e.com. 300 IN A 192.0.2.121"
+    ]
+   },
+   "examp1e.com AAAA": {
+    "answer": []
+   },
+   "examp1e.com MX": {
+    "answer": []
+   }
+  }
+ ],
+ "whois": {
+  "whois.verisign-grs.com example.com": "   Domain Name: EXAMPLE.COM\r\n   Registry Domain ID: 2336799_DOMAIN_COM-VRSN\r\n   Registrar WHOIS Server: whois.iana.org\r\n   Registrar URL: http://res-dom.iana.org\r\n   Creation Date: 1995-08-14T04:00:00Z\r\n   Registrar: RESERVED-Internet Assigned Numbers Authority\r\n",
+  "whois.verisign-grs.com examp1e.com": "% comment line\r\n% Registrar: Bogus From Comment\r\nDomain Name: EXAMP1E.COM\r\nRegistrar: Example Registrar, Inc.\r\nCreation Date: 2019-07-01T12:00:00Z\r\n"
+ },
+ "connect": {
+  "whois.verisign-grs.com:43": {
+   "kind": "whois"
+  }
+ },
+ "geoip_db": null,
+ "options": {
+  "banners": false,
+  "mxcheck": false,
+  "whois": true,
+  "geoip": false,
+  "registered": false,
+  "unregistered": false,
+  "all": false,
+  "format": "json"
+ }
+}

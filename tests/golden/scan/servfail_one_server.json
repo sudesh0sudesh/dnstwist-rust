@@ -1,0 +1,29 @@
+{
+ "scenario": "servfail_one_server",
+ "tunables": {
+  "REQUEST_TIMEOUT_DNS": 0.3,
+  "REQUEST_RETRIES_DNS": 2,
+  "REQUEST_TIMEOUT_HTTP": 5.0,
+  "REQUEST_TIMEOUT_SMTP": 0.5
+ },
+ "rows": [
+  {
+   "fuzzer": "addition",
+   "domain": "ok.test",
+   "dns_ns": [
+    "ns.ok.test"
+   ],
+   "dns_a": [
+    "192.0.2.30"
+   ],
+   "dns_mx": [
+    "mx.ok.test"
+   ]
+  },
+  {
+   "fuzzer": "omission",
+   "domain": "nx.test"
+  }
+ ],
+ "output": "[\n    {\n        \"dns_a\": [\n            \"192.0.2.30\"\n        ],\n        \"dns_mx\": [\n            \"mx.ok.test\"\n        ],\n        \"dns_ns\": [\n            \"ns.ok.test\"\n        ],\n        \"domain\": \"ok.test\",\n        \"fuzzer\": \"addition\"\n    },\n    {\n        \"domain\": \"nx.test\",\n        \"fuzzer\": \"omission\"\n    }\n]"
+}

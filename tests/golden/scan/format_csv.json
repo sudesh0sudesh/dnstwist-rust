@@ -1,0 +1,80 @@
+{
+ "scenario": "format_csv",
+ "tunables": {
+  "REQUEST_TIMEOUT_DNS": 0.3,
+  "REQUEST_RETRIES_DNS": 2,
+  "REQUEST_TIMEOUT_HTTP": 5.0,
+  "REQUEST_TIMEOUT_SMTP": 0.5
+ },
+ "rows": [
+  {
+   "fuzzer": "*original",
+   "domain": "example.com",
+   "dns_ns": [
+    "a.iana-servers.net"
+   ],
+   "dns_a": [
+    "192.0.2.150"
+   ],
+   "dns_aaaa": [
+    "2001:db8::96"
+   ],
+   "dns_mx": [
+    "mx.example.com"
+   ],
+   "banner_http": "ECS (nyb/1D2E), comma-ok",
+   "banner_smtp": "mx.example.com ESMTP, ready",
+   "whois_created": "1995-08-14",
+   "whois_registrar": "Example Registrar, Inc."
+  },
+  {
+   "fuzzer": "homoglyph",
+   "domain": "xn--caf-dma.com",
+   "dns_ns": [
+    "ns.xn--caf-dma.com"
+   ],
+   "dns_a": [
+    "192.0.2.151"
+   ],
+   "dns_aaaa": [
+    "2001:db8::97"
+   ],
+   "dns_mx": [
+    "mx.xn--caf-dma.com"
+   ],
+   "mx_spy": true,
+   "banner_http": "café/1.0",
+   "banner_smtp": "mx.xn--caf-dma.com ESMTP",
+   "whois_created": "2005-05-05",
+   "whois_registrar": "Café Registrar"
+  },
+  {
+   "fuzzer": "omission",
+   "domain": "exmple.com"
+  },
+  {
+   "fuzzer": "transposition",
+   "domain": "examlpe.com",
+   "dns_ns": [
+    "!ServFail"
+   ],
+   "dns_a": [
+    "!ServFail"
+   ],
+   "dns_aaaa": [
+    "!ServFail"
+   ]
+  },
+  {
+   "fuzzer": "transposition",
+   "domain": "exampel.com",
+   "dns_ns": [
+    "ns.exampel.com"
+   ],
+   "dns_a": [
+    "192.0.2.152"
+   ]
+  }
+ ],
+ "output": "fuzzer,domain,banner_http,banner_smtp,dns_a,dns_aaaa,dns_mx,dns_ns,mx_spy,whois_created,whois_registrar\n*original,example.com,\"ECS (nyb/1D2E), comma-ok\",\"mx.example.com ESMTP, ready\",192.0.2.150,2001:db8::96,mx.example.com,a.iana-servers.net,,1995-08-14,\"Example Registrar, Inc.\"\nhomoglyph,xn--caf-dma.com,café/1.0,mx.xn--caf-dma.com ESMTP,192.0.2.151,2001:db8::97,mx.xn--caf-dma.com,ns.xn--caf-dma.com,True,2005-05-05,Café Registrar\nomission,exmple.com,,,,,,,,,\ntransposition,examlpe.com,,,!ServFail,!ServFail,,!ServFail,,,\ntransposition,exampel.com,,,192.0.2.152,,,ns.exampel.com,,,"
+}

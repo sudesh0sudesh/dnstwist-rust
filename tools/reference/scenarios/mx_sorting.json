@@ -1,0 +1,61 @@
+{
+ "name": "mx_sorting",
+ "origin": "ms.test",
+ "rows": [
+  {
+   "fuzzer": "addition",
+   "domain": "ms.test"
+  }
+ ],
+ "dns_servers": [
+  {
+   "ms.test NS": {
+    "answer": [
+     "ms.test. 300 IN NS ns.ms.test."
+    ]
+   },
+   "ms.test A": {
+    "answer": [
+     "ms.test. 300 IN A 192.0.2.95"
+    ]
+   },
+   "ms.test AAAA": {
+    "answer": []
+   },
+   "ms.test MX": {
+    "answer": [
+     "ms.test. 300 IN MX 20 a.ms.test.",
+     "ms.test. 300 IN MX 10 z.ms.test.",
+     "ms.test. 300 IN MX 30 M.ms.test.",
+     "ms.test. 300 IN MX 5 b.ms.test."
+    ]
+   }
+  }
+ ],
+ "whois": {},
+ "connect": {
+  "M.ms.test:25": {
+   "kind": "smtp",
+   "greeting": "220 M.ms.test picked\r\n",
+   "replies": [],
+   "stall_after": null
+  },
+  "b.ms.test:25": {
+   "kind": "smtp",
+   "greeting": "220 b.ms.test lowest preference\r\n",
+   "replies": [],
+   "stall_after": null
+  }
+ },
+ "geoip_db": null,
+ "options": {
+  "banners": true,
+  "mxcheck": false,
+  "whois": false,
+  "geoip": false,
+  "registered": false,
+  "unregistered": false,
+  "all": true,
+  "format": "json"
+ }
+}

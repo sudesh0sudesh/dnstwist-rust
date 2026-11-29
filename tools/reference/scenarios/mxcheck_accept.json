@@ -1,0 +1,120 @@
+{
+ "name": "mxcheck_accept",
+ "origin": "example.test",
+ "rows": [
+  {
+   "fuzzer": "addition",
+   "domain": "spy.test"
+  },
+  {
+   "fuzzer": "addition",
+   "domain": "busy.test"
+  },
+  {
+   "fuzzer": "addition",
+   "domain": "nomail.test"
+  }
+ ],
+ "dns_servers": [
+  {
+   "spy.test NS": {
+    "answer": [
+     "spy.test. 300 IN NS ns.spy.test."
+    ]
+   },
+   "spy.test A": {
+    "answer": [
+     "spy.test. 300 IN A 192.0.2.118"
+    ]
+   },
+   "spy.test AAAA": {
+    "answer": []
+   },
+   "spy.test MX": {
+    "answer": [
+     "spy.test. 300 IN MX 10 mx.spy.test."
+    ]
+   },
+   "busy.test NS": {
+    "answer": [
+     "busy.test. 300 IN NS ns.busy.test."
+    ]
+   },
+   "busy.test A": {
+    "answer": [
+     "busy.test. 300 IN A 192.0.2.119"
+    ]
+   },
+   "busy.test AAAA": {
+    "answer": []
+   },
+   "busy.test MX": {
+    "answer": [
+     "busy.test. 300 IN MX 10 mx.busy.test."
+    ]
+   },
+   "nomail.test NS": {
+    "answer": [
+     "nomail.test. 300 IN NS ns.nomail.test."
+    ]
+   },
+   "nomail.test A": {
+    "answer": [
+     "nomail.test. 300 IN A 192.0.2.121"
+    ]
+   },
+   "nomail.test AAAA": {
+    "answer": []
+   },
+   "nomail.test MX": {
+    "answer": [
+     "nomail.test. 300 IN MX 10 mx.nomail.test."
+    ]
+   }
+  }
+ ],
+ "whois": {},
+ "connect": {
+  "mx.spy.test:25": {
+   "kind": "smtp",
+   "greeting": "220 mx.spy.test ESMTP\r\n",
+   "replies": [
+    "250-mx\r\n250 8BITMIME\r\n",
+    "250 2.1.0 Ok\r\n",
+    "250 2.1.5 Ok\r\n"
+   ],
+   "stall_after": null
+  },
+  "mx.busy.test:25": {
+   "kind": "smtp",
+   "greeting": "421 busy, try later\r\n",
+   "replies": [
+    "250-mx\r\n250 8BITMIME\r\n",
+    "250 2.1.0 Ok\r\n",
+    "250 2.1.5 Ok\r\n"
+   ],
+   "stall_after": null
+  },
+  "mx.nomail.test:25": {
+   "kind": "smtp",
+   "greeting": "220 mx.nomail.test\r\n",
+   "replies": [
+    "250 hi\r\n",
+    "550 sender rejected\r\n",
+    "250 ok\r\n"
+   ],
+   "stall_after": null
+  }
+ },
+ "geoip_db": null,
+ "options": {
+  "banners": false,
+  "mxcheck": true,
+  "whois": false,
+  "geoip": false,
+  "registered": false,
+  "unregistered": false,
+  "all": false,
+  "format": "json"
+ }
+}

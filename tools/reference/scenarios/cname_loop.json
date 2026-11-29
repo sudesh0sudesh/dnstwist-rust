@@ -1,0 +1,75 @@
+{
+ "name": "cname_loop",
+ "origin": "loop.test",
+ "rows": [
+  {
+   "fuzzer": "addition",
+   "domain": "loop.test"
+  },
+  {
+   "fuzzer": "addition",
+   "domain": "self.test"
+  }
+ ],
+ "dns_servers": [
+  {
+   "loop.test NS": {
+    "answer": [
+     "loop.test. 300 IN CNAME loop2.test.",
+     "loop2.test. 300 IN CNAME loop.test."
+    ]
+   },
+   "loop.test A": {
+    "answer": [
+     "loop.test. 300 IN CNAME loop2.test.",
+     "loop2.test. 300 IN CNAME loop.test."
+    ]
+   },
+   "loop.test AAAA": {
+    "answer": [
+     "loop.test. 300 IN CNAME loop2.test.",
+     "loop2.test. 300 IN CNAME loop.test."
+    ]
+   },
+   "loop.test MX": {
+    "answer": [
+     "loop.test. 300 IN CNAME loop2.test.",
+     "loop2.test. 300 IN CNAME loop.test."
+    ]
+   },
+   "self.test NS": {
+    "answer": [
+     "self.test. 300 IN CNAME self.test."
+    ]
+   },
+   "self.test A": {
+    "answer": [
+     "self.test. 300 IN CNAME self.test."
+    ]
+   },
+   "self.test AAAA": {
+    "answer": [
+     "self.test. 300 IN CNAME self.test."
+    ]
+   },
+   "self.test MX": {
+    "answer": [
+     "self.test. 300 IN CNAME self.test."
+    ]
+   }
+  }
+ ],
+ "whois": {},
+ "connect": {},
+ "geoip_db": null,
+ "options": {
+  "banners": false,
+  "mxcheck": false,
+  "whois": false,
+  "geoip": false,
+  "registered": false,
+  "unregistered": false,
+  "all": false,
+  "format": "json"
+ }
+}

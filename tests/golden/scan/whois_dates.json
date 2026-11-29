@@ -1,0 +1,225 @@
+{
+ "scenario": "whois_dates",
+ "tunables": {
+  "REQUEST_TIMEOUT_DNS": 0.3,
+  "REQUEST_RETRIES_DNS": 2,
+  "REQUEST_TIMEOUT_HTTP": 5.0,
+  "REQUEST_TIMEOUT_SMTP": 0.5
+ },
+ "rows": [
+  {
+   "fuzzer": "addition",
+   "domain": "dates00.com",
+   "dns_ns": [
+    "ns.dates00.com"
+   ],
+   "dns_a": [
+    "192.0.2.140"
+   ],
+   "whois_registrar": "First Line Date"
+  },
+  {
+   "fuzzer": "addition",
+   "domain": "dates01.com",
+   "dns_ns": [
+    "ns.dates01.com"
+   ],
+   "dns_a": [
+    "192.0.2.141"
+   ],
+   "whois_created": "2001-02-03",
+   "whois_registrar": "Registrar 01"
+  },
+  {
+   "fuzzer": "addition",
+   "domain": "dates02.com",
+   "dns_ns": [
+    "ns.dates02.com"
+   ],
+   "dns_a": [
+    "192.0.2.142"
+   ],
+   "whois_created": "2002-03-04",
+   "whois_registrar": "Registrar 02"
+  },
+  {
+   "fuzzer": "addition",
+   "domain": "dates03.com",
+   "dns_ns": [
+    "ns.dates03.com"
+   ],
+   "dns_a": [
+    "192.0.2.143"
+   ],
+   "whois_created": "2003-04-05",
+   "whois_registrar": "Registrar 03"
+  },
+  {
+   "fuzzer": "addition",
+   "domain": "dates04.com",
+   "dns_ns": [
+    "ns.dates04.com"
+   ],
+   "dns_a": [
+    "192.0.2.144"
+   ],
+   "whois_created": "2004-05-06",
+   "whois_registrar": "Registrar 04"
+  },
+  {
+   "fuzzer": "addition",
+   "domain": "dates05.com",
+   "dns_ns": [
+    "ns.dates05.com"
+   ],
+   "dns_a": [
+    "192.0.2.145"
+   ],
+   "whois_created": "2005-06-07",
+   "whois_registrar": "Registrar 05"
+  },
+  {
+   "fuzzer": "addition",
+   "domain": "dates06.com",
+   "dns_ns": [
+    "ns.dates06.com"
+   ],
+   "dns_a": [
+    "192.0.2.146"
+   ],
+   "whois_created": "2006-08-07",
+   "whois_registrar": "Registrar 06"
+  },
+  {
+   "fuzzer": "addition",
+   "domain": "dates07.com",
+   "dns_ns": [
+    "ns.dates07.com"
+   ],
+   "dns_a": [
+    "192.0.2.147"
+   ],
+   "whois_created": "2007-09-08",
+   "whois_registrar": "Registrar 07"
+  },
+  {
+   "fuzzer": "addition",
+   "domain": "dates08.com",
+   "dns_ns": [
+    "ns.dates08.com"
+   ],
+   "dns_a": [
+    "192.0.2.148"
+   ],
+   "whois_created": "2008-10-09",
+   "whois_registrar": "Registrar 08"
+  },
+  {
+   "fuzzer": "addition",
+   "domain": "dates09.com",
+   "dns_ns": [
+    "ns.dates09.com"
+   ],
+   "dns_a": [
+    "192.0.2.149"
+   ],
+   "whois_created": "2009-11-10",
+   "whois_registrar": "Registrar 09"
+  },
+  {
+   "fuzzer": "addition",
+   "domain": "dates10.com",
+   "dns_ns": [
+    "ns.dates10.com"
+   ],
+   "dns_a": [
+    "192.0.2.150"
+   ],
+   "whois_created": "2010-01-02",
+   "whois_registrar": "Registrar 10"
+  },
+  {
+   "fuzzer": "addition",
+   "domain": "dates11.com",
+   "dns_ns": [
+    "ns.dates11.com"
+   ],
+   "dns_a": [
+    "192.0.2.151"
+   ],
+   "whois_registrar": "Registrar 11"
+  },
+  {
+   "fuzzer": "addition",
+   "domain": "dates12.com",
+   "dns_ns": [
+    "ns.dates12.com"
+   ],
+   "dns_a": [
+    "192.0.2.152"
+   ],
+   "whois_registrar": "Registrar 12"
+  },
+  {
+   "fuzzer": "addition",
+   "domain": "dates13.com",
+   "dns_ns": [
+    "ns.dates13.com"
+   ],
+   "dns_a": [
+    "192.0.2.153"
+   ],
+   "whois_created": "2014-02-03",
+   "whois_registrar": "Indented Registrar"
+  },
+  {
+   "fuzzer": "addition",
+   "domain": "dates14.com",
+   "dns_ns": [
+    "ns.dates14.com"
+   ],
+   "dns_a": [
+    "192.0.2.154"
+   ],
+   "whois_created": "2015-03-04",
+   "whois_registrar": "Dotted Registrar"
+  },
+  {
+   "fuzzer": "addition",
+   "domain": "dates15.com",
+   "dns_ns": [
+    "ns.dates15.com"
+   ],
+   "dns_a": [
+    "192.0.2.155"
+   ],
+   "whois_created": "2016-05-06",
+   "whois_registrar": "Registrar 15"
+  },
+  {
+   "fuzzer": "addition",
+   "domain": "dates16.com",
+   "dns_ns": [
+    "ns.dates16.com"
+   ],
+   "dns_a": [
+    "192.0.2.156"
+   ],
+   "whois_created": "2017-01-01",
+   "whois_registrar": "Registrar 16"
+  },
+  {
+   "fuzzer": "addition",
+   "domain": "dates17.com",
+   "dns_ns": [
+    "ns.dates17.com"
+   ],
+   "dns_a": [
+    "192.0.2.157"
+   ],
+   "whois_created": "2018-06-18",
+   "whois_registrar": "Registrar 17"
+  }
+ ],
+ "output": "[\n    {\n        \"dns_a\": [\n            \"192.0.2.140\"\n        ],\n        \"dns_ns\": [\n            \"ns.dates00.com\"\n        ],\n        \"domain\": \"dates00.com\",\n        \"fuzzer\": \"addition\",\n        \"whois_registrar\": \"First Line Date\"\n    },\n    {\n        \"dns_a\": [\n            \"192.0.2.141\"\n        ],\n        \"dns_ns\": [\n            \"ns.dates01.com\"\n        ],\n        \"domain\": \"dates01.com\",\n        \"fuzzer\": \"addition\",\n        \"whois_created\": \"2001-02-03\",\n        \"whois_registrar\": \"Registrar 01\"\n    },\n    {\n        \"dns_a\": [\n            \"192.0.2.142\"\n        ],\n        \"dns_ns\": [\n            \"ns.dates02.com\"\n        ],\n        \"domain\": \"dates02.com\",\n        \"fuzzer\": \"addition\",\n        \"whois_created\": \"2002-03-04\",\n        \"whois_registrar\": \"Registrar 02\"\n    },\n    {\n        \"dns_a\": [\n            \"192.0.2.143\"\n        ],\n        \"dns_ns\": [\n            \"ns.dates03.com\"\n        ],\n        \"domain\": \"dates03.com\",\n        \"fuzzer\": \"addition\",\n        \"whois_created\": \"2003-04-05\",\n        \"whois_registrar\": \"Registrar 03\"\n    },\n    {\n        \"dns_a\": [\n            \"192.0.2.144\"\n        ],\n        \"dns_ns\": [\n            \"ns.dates04.com\"\n        ],\n        \"domain\": \"dates04.com\",\n        \"fuzzer\": \"addition\",\n        \"whois_created\": \"2004-05-06\",\n        \"whois_registrar\": \"Registrar 04\"\n    },\n    {\n        \"dns_a\": [\n            \"192.0.2.145\"\n        ],\n        \"dns_ns\": [\n            \"ns.dates05.com\"\n        ],\n        \"domain\": \"dates05.com\",\n        \"fuzzer\": \"addition\",\n        \"whois_created\": \"2005-06-07\",\n        \"whois_registrar\": \"Registrar 05\"\n    },\n    {\n        \"dns_a\": [\n            \"192.0.2.146\"\n        ],\n        \"dns_ns\": [\n            \"ns.dates06.com\"\n        ],\n        \"domain\": \"dates06.com\",\n        \"fuzzer\": \"addition\",\n        \"whois_created\": \"2006-08-07\",\n        \"whois_registrar\": \"Registrar 06\"\n    },\n    {\n        \"dns_a\": [\n            \"192.0.2.147\"\n        ],\n        \"dns_ns\": [\n            \"ns.dates07.com\"\n        ],\n        \"domain\": \"dates07.com\",\n        \"fuzzer\": \"addition\",\n        \"whois_created\": \"2007-09-08\",\n        \"whois_registrar\": \"Registrar 07\"\n    },\n    {\n        \"dns_a\": [\n            \"192.0.2.148\"\n        ],\n        \"dns_ns\": [\n            \"ns.dates08.com\"\n        ],\n        \"domain\": \"dates08.com\",\n        \"fuzzer\": \"addition\",\n        \"whois_created\": \"2008-10-09\",\n        \"whois_registrar\": \"Registrar 08\"\n    },\n    {\n        \"dns_a\": [\n            \"192.0.2.149\"\n        ],\n        \"dns_ns\": [\n            \"ns.dates09.com\"\n        ],\n        \"domain\": \"dates09.com\",\n        \"fuzzer\": \"addition\",\n        \"whois_created\": \"2009-11-10\",\n        \"whois_registrar\": \"Registrar 09\"\n    },\n    {\n        \"dns_a\": [\n            \"192.0.2.150\"\n        ],\n        \"dns_ns\": [\n            \"ns.dates10.com\"\n        ],\n        \"domain\": \"dates10.com\",\n        \"fuzzer\": \"addition\",\n        \"whois_created\": \"2010-01-02\",\n        \"whois_registrar\": \"Registrar 10\"\n    },\n    {\n        \"dns_a\": [\n            \"192.0.2.151\"\n        ],\n        \"dns_ns\": [\n            \"ns.dates11.com\"\n        ],\n        \"domain\": \"dates11.com\",\n        \"fuzzer\": \"addition\",\n        \"whois_registrar\": \"Registrar 11\"\n    },\n    {\n        \"dns_a\": [\n            \"192.0.2.152\"\n        ],\n        \"dns_ns\": [\n            \"ns.dates12.com\"\n        ],\n        \"domain\": \"dates12.com\",\n        \"fuzzer\": \"addition\",\n        \"whois_registrar\": \"Registrar 12\"\n    },\n    {\n        \"dns_a\": [\n            \"192.0.2.153\"\n        ],\n        \"dns_ns\": [\n            \"ns.dates13.com\"\n        ],\n        \"domain\": \"dates13.com\",\n        \"fuzzer\": \"addition\",\n        \"whois_created\": \"2014-02-03\",\n        \"whois_registrar\": \"Indented Registrar\"\n    },\n    {\n        \"dns_a\": [\n            \"192.0.2.154\"\n        ],\n        \"dns_ns\": [\n            \"ns.dates14.com\"\n        ],\n        \"domain\": \"dates14.com\",\n        \"fuzzer\": \"addition\",\n        \"whois_created\": \"2015-03-04\",\n        \"whois_registrar\": \"Dotted Registrar\"\n    },\n    {\n        \"dns_a\": [\n            \"192.0.2.155\"\n        ],\n        \"dns_ns\": [\n            \"ns.dates15.com\"\n        ],\n        \"domain\": \"dates15.com\",\n        \"fuzzer\": \"addition\",\n        \"whois_created\": \"2016-05-06\",\n        \"whois_registrar\": \"Registrar 15\"\n    },\n    {\n        \"dns_a\": [\n            \"192.0.2.156\"\n        ],\n        \"dns_ns\": [\n            \"ns.dates16.com\"\n        ],\n        \"domain\": \"dates16.com\",\n        \"fuzzer\": \"addition\",\n        \"whois_created\": \"2017-01-01\",\n        \"whois_registrar\": \"Registrar 16\"\n    },\n    {\n        \"dns_a\": [\n            \"192.0.2.157\"\n        ],\n        \"dns_ns\": [\n            \"ns.dates17.com\"\n        ],\n        \"domain\": \"dates17.com\",\n        \"fuzzer\": \"addition\",\n        \"whois_created\": \"2018-06-18\",\n        \"whois_registrar\": \"Registrar 17\"\n    }\n]"
+}

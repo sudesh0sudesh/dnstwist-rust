@@ -1,0 +1,40 @@
+{
+ "scenario": "whois_basic",
+ "tunables": {
+  "REQUEST_TIMEOUT_DNS": 0.3,
+  "REQUEST_RETRIES_DNS": 2,
+  "REQUEST_TIMEOUT_HTTP": 5.0,
+  "REQUEST_TIMEOUT_SMTP": 0.5
+ },
+ "rows": [
+  {
+   "fuzzer": "*original",
+   "domain": "example.com",
+   "dns_ns": [
+    "a.iana-servers.net"
+   ],
+   "dns_a": [
+    "192.0.2.120"
+   ],
+   "whois_created": "1995-08-14",
+   "whois_registrar": "RESERVED-Internet Assigned Numbers Authority"
+  },
+  {
+   "fuzzer": "homoglyph",
+   "domain": "examp1e.com",
+   "dns_ns": [
+    "ns1.parking.test"
+   ],
+   "dns_a": [
+    "192.0.2.121"
+   ],
+   "whois_created": "2019-07-01",
+   "whois_registrar": "Example Registrar, Inc."
+  },
+  {
+   "fuzzer": "omission",
+   "domain": "exmple.com"
+  }
+ ],
+ "output": "[\n    {\n        \"dns_a\": [\n            \"192.0.2.120\"\n        ],\n        \"dns_ns\": [\n            \"a.iana-servers.net\"\n        ],\n        \"domain\": \"example.com\",\n        \"fuzzer\": \"*original\",\n        \"whois_created\": \"1995-08-14\",\n        \"whois_registrar\": \"RESERVED-Internet Assigned Numbers Authority\"\n    },\n    {\n        \"dns_a\": [\n            \"192.0.2.121\"\n        ],\n        \"dns_ns\": [\n            \"ns1.parking.test\"\n        ],\n        \"domain\": \"examp1e.com\",\n        \"fuzzer\": \"homoglyph\",\n        \"whois_created\": \"2019-07-01\",\n        \"whois_registrar\": \"Example Registrar, Inc.\"\n    },\n    {\n        \"domain\": \"exmple.com\",\n        \"fuzzer\": \"omission\"\n    }\n]"
+}

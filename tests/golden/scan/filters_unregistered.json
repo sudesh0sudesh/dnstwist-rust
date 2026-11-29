@@ -1,0 +1,20 @@
+{
+ "scenario": "filters_unregistered",
+ "tunables": {
+  "REQUEST_TIMEOUT_DNS": 0.3,
+  "REQUEST_RETRIES_DNS": 2,
+  "REQUEST_TIMEOUT_HTTP": 5.0,
+  "REQUEST_TIMEOUT_SMTP": 0.5
+ },
+ "rows": [
+  {
+   "fuzzer": "addition",
+   "domain": "u1.test"
+  },
+  {
+   "fuzzer": "omission",
+   "domain": "u2.test"
+  }
+ ],
+ "output": "[\n    {\n        \"domain\": \"u1.test\",\n        \"fuzzer\": \"addition\"\n    },\n    {\n        \"domain\": \"u2.test\",\n        \"fuzzer\": \"omission\"\n    }\n]"
+}

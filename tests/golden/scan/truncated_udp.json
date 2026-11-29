@@ -1,0 +1,38 @@
+{
+ "scenario": "truncated_udp",
+ "tunables": {
+  "REQUEST_TIMEOUT_DNS": 0.3,
+  "REQUEST_RETRIES_DNS": 2,
+  "REQUEST_TIMEOUT_HTTP": 5.0,
+  "REQUEST_TIMEOUT_SMTP": 0.5
+ },
+ "rows": [
+  {
+   "fuzzer": "addition",
+   "domain": "tc.test",
+   "dns_ns": [
+    "ns1.tc.test"
+   ],
+   "dns_a": [
+    "192.0.2.60"
+   ],
+   "dns_aaaa": [
+    "2001:db8::60"
+   ],
+   "dns_mx": [
+    "mx.tc.test"
+   ]
+  },
+  {
+   "fuzzer": "addition",
+   "domain": "plain.test",
+   "dns_ns": [
+    "ns.plain.test"
+   ],
+   "dns_a": [
+    "192.0.2.62"
+   ]
+  }
+ ],
+ "output": "[\n    {\n        \"dns_a\": [\n            \"192.0.2.60\"\n        ],\n        \"dns_aaaa\": [\n            \"2001:db8::60\"\n        ],\n        \"dns_mx\": [\n            \"mx.tc.test\"\n        ],\n        \"dns_ns\": [\n            \"ns1.tc.test\"\n        ],\n        \"domain\": \"tc.test\",\n        \"fuzzer\": \"addition\"\n    },\n    {\n        \"dns_a\": [\n            \"192.0.2.62\"\n        ],\n        \"dns_ns\": [\n            \"ns.plain.test\"\n        ],\n        \"domain\": \"plain.test\",\n        \"fuzzer\": \"addition\"\n    }\n]"
+}

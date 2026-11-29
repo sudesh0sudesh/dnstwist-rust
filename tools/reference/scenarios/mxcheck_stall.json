@@ -1,0 +1,88 @@
+{
+ "name": "mxcheck_stall",
+ "origin": "example.test",
+ "rows": [
+  {
+   "fuzzer": "addition",
+   "domain": "stall.test"
+  },
+  {
+   "fuzzer": "addition",
+   "domain": "mute.test"
+  }
+ ],
+ "dns_servers": [
+  {
+   "stall.test NS": {
+    "answer": [
+     "stall.test. 300 IN NS ns.stall.test."
+    ]
+   },
+   "stall.test A": {
+    "answer": [
+     "stall.test. 300 IN A 192.0.2.120"
+    ]
+   },
+   "stall.test AAAA": {
+    "answer": []
+   },
+   "stall.test MX": {
+    "answer": [
+     "stall.test. 300 IN MX 10 mx.stall.test."
+    ]
+   },
+   "mute.test NS": {
+    "answer": [
+     "mute.test. 300 IN NS ns.mute.test."
+    ]
+   },
+   "mute.test A": {
+    "answer": [
+     "mute.test. 300 IN A 192.0.2.119"
+    ]
+   },
+   "mute.test AAAA": {
+    "answer": []
+   },
+   "mute.test MX": {
+    "answer": [
+     "mute.test. 300 IN MX 10 mx.mute.test."
+    ]
+   }
+  }
+ ],
+ "whois": {},
+ "connect": {
+  "mx.stall.test:25": {
+   "kind": "smtp",
+   "greeting": "220 mx.stall.test\r\n",
+   "replies": [
+    "250-mx\r\n250 8BITMIME\r\n",
+    "250 2.1.0 Ok\r\n",
+    "250 2.1.5 Ok\r\n"
+   ],
+   "stall_after": 0
+  },
+  "mx.mute.test:25": {
+   "kind": "smtp",
+   "greeting": "",
+   "replies": [
+    "250-mx\r\n250 8BITMIME\r\n",
+    "250 2.1.0 Ok\r\n",
+    "250 2.1.5 Ok\r\n"
+   ],
+   "stall_after": 0
+  }
+ },
+ "geoip_db": null,
+ "options": {
+  "banners": false,
+  "mxcheck": true,
+  "whois": false,
+  "geoip": false,
+  "registered": false,
+  "unregistered": false,
+  "all": false,
+  "format": "json"
+ }
+}

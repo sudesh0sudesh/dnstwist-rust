@@ -1,0 +1,88 @@
+{
+ "name": "mxcheck_reject_rcpt",
+ "origin": "example.test",
+ "rows": [
+  {
+   "fuzzer": "addition",
+   "domain": "rej.test"
+  },
+  {
+   "fuzzer": "addition",
+   "domain": "hang.test"
+  }
+ ],
+ "dns_servers": [
+  {
+   "rej.test NS": {
+    "answer": [
+     "rej.test. 300 IN NS ns.rej.test."
+    ]
+   },
+   "rej.test A": {
+    "answer": [
+     "rej.test. 300 IN A 192.0.2.118"
+    ]
+   },
+   "rej.test AAAA": {
+    "answer": []
+   },
+   "rej.test MX": {
+    "answer": [
+     "rej.test. 300 IN MX 10 mx.rej.test."
+    ]
+   },
+   "hang.test NS": {
+    "answer": [
+     "hang.test. 300 IN NS ns.hang.test."
+    ]
+   },
+   "hang.test A": {
+    "answer": [
+     "hang.test. 300 IN A 192.0.2.119"
+    ]
+   },
+   "hang.test AAAA": {
+    "answer": []
+   },
+   "hang.test MX": {
+    "answer": [
+     "hang.test. 300 IN MX 10 mx.hang.test."
+    ]
+   }
+  }
+ ],
+ "whois": {},
+ "connect": {
+  "mx.rej.test:25": {
+   "kind": "smtp",
+   "greeting": "220 mx.rej.test\r\n",
+   "replies": [
+    "250 hi\r\n",
+    "250 ok\r\n",
+    "550 5.1.1 no such user\r\n"
+   ],
+   "stall_after": null
+  },
+  "mx.hang.test:25": {
+   "kind": "smtp",
+   "greeting": "220 mx.hang.test\r\n",
+   "replies": [
+    "250 hi\r\n",
+    "250 ok\r\n",
+    "250 ok\r\n"
+   ],
+   "stall_after": 2
+  }
+ },
+ "geoip_db": null,
+ "options": {
+  "banners": false,
+  "mxcheck": true,
+  "whois": false,
+  "geoip": false,
+  "registered": false,
+  "unregistered": false,
+  "all": false,
+  "format": "json"
+ }
+}

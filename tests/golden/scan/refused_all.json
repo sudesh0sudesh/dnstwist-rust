@@ -1,0 +1,55 @@
+{
+ "scenario": "refused_all",
+ "tunables": {
+  "REQUEST_TIMEOUT_DNS": 0.3,
+  "REQUEST_RETRIES_DNS": 2,
+  "REQUEST_TIMEOUT_HTTP": 5.0,
+  "REQUEST_TIMEOUT_SMTP": 0.5
+ },
+ "rows": [
+  {
+   "fuzzer": "addition",
+   "domain": "bad1.test",
+   "dns_ns": [
+    "!ServFail"
+   ],
+   "dns_a": [
+    "!ServFail"
+   ],
+   "dns_aaaa": [
+    "!ServFail"
+   ]
+  },
+  {
+   "fuzzer": "addition",
+   "domain": "bad2.test",
+   "dns_ns": [
+    "!ServFail"
+   ],
+   "dns_a": [
+    "!ServFail"
+   ],
+   "dns_aaaa": [
+    "!ServFail"
+   ]
+  },
+  {
+   "fuzzer": "addition",
+   "domain": "mixed.test",
+   "dns_ns": [
+    "!ServFail"
+   ],
+   "dns_a": [
+    "192.0.2.9"
+   ],
+   "dns_aaaa": [
+    "!ServFail"
+   ]
+  },
+  {
+   "fuzzer": "omission",
+   "domain": "gone.test"
+  }
+ ],
+ "output": "[\n    {\n        \"dns_a\": [\n            \"!ServFail\"\n        ],\n        \"dns_aaaa\": [\n            \"!ServFail\"\n        ],\n        \"dns_ns\": [\n            \"!ServFail\"\n        ],\n        \"domain\": \"bad1.test\",\n        \"fuzzer\": \"addition\"\n    },\n    {\n        \"dns_a\": [\n            \"!ServFail\"\n        ],\n        \"dns_aaaa\": [\n            \"!ServFail\"\n        ],\n        \"dns_ns\": [\n            \"!ServFail\"\n        ],\n        \"domain\": \"bad2.test\",\n        \"fuzzer\": \"addition\"\n    },\n    {\n        \"dns_a\": [\n            \"192.0.2.9\"\n        ],\n        \"dns_aaaa\": [\n            \"!ServFail\"\n        ],\n        \"dns_ns\": [\n            \"!ServFail\"\n        ],\n        \"domain\": \"mixed.test\",\n        \"fuzzer\": \"addition\"\n    },\n    {\n        \"domain\": \"gone.test\",\n        \"fuzzer\": \"omission\"\n    }\n]"
+}

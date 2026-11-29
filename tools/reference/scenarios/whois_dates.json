@@ -1,0 +1,406 @@
+{
+ "name": "whois_dates",
+ "origin": "dates00.com",
+ "rows": [
+  {
+   "fuzzer": "addition",
+   "domain": "dates00.com"
+  },
+  {
+   "fuzzer": "addition",
+   "domain": "dates01.com"
+  },
+  {
+   "fuzzer": "addition",
+   "domain": "dates02.com"
+  },
+  {
+   "fuzzer": "addition",
+   "domain": "dates03.com"
+  },
+  {
+   "fuzzer": "addition",
+   "domain": "dates04.com"
+  },
+  {
+   "fuzzer": "addition",
+   "domain": "dates05.com"
+  },
+  {
+   "fuzzer": "addition",
+   "domain": "dates06.com"
+  },
+  {
+   "fuzzer": "addition",
+   "domain": "dates07.com"
+  },
+  {
+   "fuzzer": "addition",
+   "domain": "dates08.com"
+  },
+  {
+   "fuzzer": "addition",
+   "domain": "dates09.com"
+  },
+  {
+   "fuzzer": "addition",
+   "domain": "dates10.com"
+  },
+  {
+   "fuzzer": "addition",
+   "domain": "dates11.com"
+  },
+  {
+   "fuzzer": "addition",
+   "domain": "dates12.com"
+  },
+  {
+   "fuzzer": "addition",
+   "domain": "dates13.com"
+  },
+  {
+   "fuzzer": "addition",
+   "domain": "dates14.com"
+  },
+  {
+   "fuzzer": "addition",
+   "domain": "dates15.com"
+  },
+  {
+   "fuzzer": "addition",
+   "domain": "dates16.com"
+  },
+  {
+   "fuzzer": "addition",
+   "domain": "dates17.com"
+  }
+ ],
+ "dns_servers": [
+  {
+   "dates01.com NS": {
+    "answer": [
+     "dates01.com. 300 IN NS ns.dates01.com."
+    ]
+   },
+   "dates01.com A": {
+    "answer": [
+     "dates01.com. 300 IN A 192.0.2.141"
+    ]
+   },
+   "dates01.com AAAA": {
+    "answer": []
+   },
+   "dates01.com MX": {
+    "answer": []
+   },
+   "dates02.com NS": {
+    "answer": [
+     "dates02.com. 300 IN NS ns.dates02.com."
+    ]
+   },
+   "dates02.com A": {
+    "answer": [
+     "dates02.com. 300 IN A 192.0.2.142"
+    ]
+   },
+   "dates02.com AAAA": {
+    "answer": []
+   },
+   "dates02.com MX": {
+    "answer": []
+   },
+   "dates03.com NS": {
+    "answer": [
+     "dates03.com. 300 IN NS ns.dates03.com."
+    ]
+   },
+   "dates03.com A": {
+    "answer": [
+     "dates03.com. 300 IN A 192.0.2.143"
+    ]
+   },
+   "dates03.com AAAA": {
+    "answer": []
+   },
+   "dates03.com MX": {
+    "answer": []
+   },
+   "dates04.com NS": {
+    "answer": [
+     "dates04.com. 300 IN NS ns.dates04.com."
+    ]
+   },
+   "dates04.com A": {
+    "answer": [
+     "dates04.com. 300 IN A 192.0.2.144"
+    ]
+   },
+   "dates04.com AAAA": {
+    "answer": []
+   },
+   "dates04.com MX": {
+    "answer": []
+   },
+   "dates05.com NS": {
+    "answer": [
+     "dates05.com. 300 IN NS ns.dates05.com."
+    ]
+   },
+   "dates05.com A": {
+    "answer": [
+     "dates05.com. 300 IN A 192.0.2.145"
+    ]
+   },
+   "dates05.com AAAA": {
+    "answer": []
+   },
+   "dates05.com MX": {
+    "answer": []
+   },
+   "dates06.com NS": {
+    "answer": [
+     "dates06.com. 300 IN NS ns.dates06.com."
+    ]
+   },
+   "dates06.com A": {
+    "answer": [
+     "dates06.com. 300 IN A 192.0.2.146"
+    ]
+   },
+   "dates06.com AAAA": {
+    "answer": []
+   },
+   "dates06.com MX": {
+    "answer": []
+   },
+   "dates07.com NS": {
+    "answer": [
+     "dates07.com. 300 IN NS ns.dates07.com."
+    ]
+   },
+   "dates07.com A": {
+    "answer": [
+     "dates07.com. 300 IN A 192.0.2.147"
+    ]
+   },
+   "dates07.com AAAA": {
+    "answer": []
+   },
+   "dates07.com MX": {
+    "answer": []
+   },
+   "dates08.com NS": {
+    "answer": [
+     "dates08.com. 300 IN NS ns.dates08.com."
+    ]
+   },
+   "dates08.com A": {
+    "answer": [
+     "dates08.com. 300 IN A 192.0.2.148"
+    ]
+   },
+   "dates08.com AAAA": {
+    "answer": []
+   },
+   "dates08.com MX": {
+    "answer": []
+   },
+   "dates09.com NS": {
+    "answer": [
+     "dates09.com. 300 IN NS ns.dates09.com."
+    ]
+   },
+   "dates09.com A": {
+    "answer": [
+     "dates09.com. 300 IN A 192.0.2.149"
+    ]
+   },
+   "dates09.com AAAA": {
+    "answer": []
+   },
+   "dates09.com MX": {
+    "answer": []
+   },
+   "dates10.com NS": {
+    "answer": [
+     "dates10.com. 300 IN NS ns.dates10.com."
+    ]
+   },
+   "dates10.com A": {
+    "answer": [
+     "dates10.com. 300 IN A 192.0.2.150"
+    ]
+   },
+   "dates10.com AAAA": {
+    "answer": []
+   },
+   "dates10.com MX": {
+    "answer": []
+   },
+   "dates11.com NS": {
+    "answer": [
+     "dates11.com. 300 IN NS ns.dates11.com."
+    ]
+   },
+   "dates11.com A": {
+    "answer": [
+     "dates11.com. 300 IN A 192.0.2.151"
+    ]
+   },
+   "dates11.com AAAA": {
+    "answer": []
+   },
+   "dates11.com MX": {
+    "answer": []
+   },
+   "dates12.com NS": {
+    "answer": [
+     "dates12.com. 300 IN NS ns.dates12.com."
+    ]
+   },
+   "dates12.com A": {
+    "answer": [
+     "dates12.com. 300 IN A 192.0.2.152"
+    ]
+   },
+   "dates12.com AAAA": {
+    "answer": []
+   },
+   "dates12.com MX": {
+    "answer": []
+   },
+   "dates13.com NS": {
+    "answer": [
+     "dates13.com. 300 IN NS ns.dates13.com."
+    ]
+   },
+   "dates13.com A": {
+    "answer": [
+     "dates13.com. 300 IN A 192.0.2.153"
+    ]
+   },
+   "dates13.com AAAA": {
+    "answer": []
+   },
+   "dates13.com MX": {
+    "answer": []
+   },
+   "dates14.com NS": {
+    "answer": [
+     "dates14.com. 300 IN NS ns.dates14.com."
+    ]
+   },
+   "dates14.com A": {
+    "answer": [
+     "dates14.com. 300 IN A 192.0.2.154"
+    ]
+   },
+   "dates14.com AAAA": {
+    "answer": []
+   },
+   "dates14.com MX": {
+    "answer": []
+   },
+   "dates15.com NS": {
+    "answer": [
+     "dates15.com. 300 IN NS ns.dates15.com."
+    ]
+   },
+   "dates15.com A": {
+    "answer": [
+     "dates15.com. 300 IN A 192.0.2.155"
+    ]
+   },
+   "dates15.com AAAA": {
+    "answer": []
+   },
+   "dates15.com MX": {
+    "answer": []
+   },
+   "dates16.com NS": {
+    "answer": [
+     "dates16.com. 300 IN NS ns.dates16.com."
+    ]
+   },
+   "dates16.com A": {
+    "answer": [
+     "dates16.com. 300 IN A 192.0.2.156"
+    ]
+   },
+   "dates16.com AAAA": {
+    "answer": []
+   },
+   "dates16.com MX": {
+    "answer": []
+   },
+   "dates17.com NS": {
+    "answer": [
+     "dates17.com. 300 IN NS ns.dates17.com."
+    ]
+   },
+   "dates17.com A": {
+    "answer": [
+     "dates17.com. 300 IN A 192.0.2.157"
+    ]
+   },
+   "dates17.com AAAA": {
+    "answer": []
+   },
+   "dates17.com MX": {
+    "answer": []
+   },
+   "dates00.com NS": {
+    "answer": [
+     "dates00.com. 300 IN NS ns.dates00.com."
+    ]
+   },
+   "dates00.com A": {
+    "answer": [
+     "dates00.com. 300 IN A 192.0.2.140"
+    ]
+   },
+   "dates00.com AAAA": {
+    "answer": []
+   },
+   "dates00.com MX": {
+    "answer": []
+   }
+  }
+ ],
+ "whois": {
+  "whois.verisign-grs.com dates01.com": "Domain Name: DATES01.COM\r\nRegistrar: Registrar 01\r\nCreation Date: 2001-02-03T04:05:06Z\r\n",
+  "whois.verisign-grs.com dates02.com": "Domain Name: DATES02.COM\r\nRegistrar: Registrar 02\r\nCreation Date: 2002-03-04 05:06:07+0100\r\n",
+  "whois.verisign-grs.com dates03.com": "Domain Name: DATES03.COM\r\nRegistrar: Registrar 03\r\nCreation Date: 2003-04-05 06:07\r\n",
+  "whois.verisign-grs.com dates04.com": "Domain Name: DATES04.COM\r\nRegistrar: Registrar 04\r\nCreation Date: 2004.05.06 07:08\r\n",
+  "whois.verisign-grs.com dates05.com": "Domain Name: DATES05.COM\r\nRegistrar: Registrar 05\r\nCreation Date: 2005.06.07 08:09:10\r\n",
+  "whois.verisign-grs.com dates06.com": "Domain Name: DATES06.COM\r\nRegistrar: Registrar 06\r\nCreation Date: 07.08.2006 09:10:11\r\n",
+  "whois.verisign-grs.com dates07.com": "Domain Name: DATES07.COM\r\nRegistrar: Registrar 07\r\nCreation Date: Sat Sep 08 2007\r\n",
+  "whois.verisign-grs.com dates08.com": "Domain Name: DATES08.COM\r\nRegistrar: Registrar 08\r\nCreation Date: 09-oct-2008\r\n",
+  "whois.verisign-grs.com dates09.com": "Domain Name: DATES09.COM\r\nRegistrar: Registrar 09\r\nCreation Date: 2009-11-10\r\n",
+  "whois.verisign-grs.com dates10.com": "Domain Name: DATES10.COM\r\nRegistrar: Registrar 10\r\nCreation Date: 2010-1-2\r\n",
+  "whois.verisign-grs.com dates11.com": "Domain Name: DATES11.COM\r\nRegistrar: Registrar 11\r\nCreation Date: 10/11/2011\r\n",
+  "whois.verisign-grs.com dates12.com": "Domain Name: DATES12.COM\r\nRegistrar: Registrar 12\r\nCreation Date: 2012-01-02T03:04:05.0Z\r\n",
+  "whois.verisign-grs.com dates13.com": "Domain Name: DATES13.COM\r\nRegistrar:\r\n   Name: Indented Registrar\r\ncreated: 2014-02-03\r\n",
+  "whois.verisign-grs.com dates14.com": "Domain Name: DATES14.COM\r\nregistrar.....: Dotted Registrar\r\nRegistered: 2015-03-04   \r\n",
+  "whois.verisign-grs.com dates15.com": "Domain Name: DATES15.COM\r\nRegistrar: Registrar 15\r\nCreation Date: 2016-05-06 07:08:09+01:00\r\n",
+  "whois.verisign-grs.com dates16.com": "Domain Name: DATES16.COM\r\nRegistrar: Registrar 16\r\nCreation Date: 2017-01-01 00:00:00Z\r\n",
+  "whois.verisign-grs.com dates17.com": "Domain Name: DATES17.COM\r\nRegistrar: Registrar 17\r\nregistered on....: 18-JUN-2018\r\n",
+  "whois.verisign-grs.com dates00.com": "Creation Date: 2013-01-01\r\nRegistrar: First Line Date"
+ },
+ "connect": {
+  "whois.verisign-grs.com:43": {
+   "kind": "whois"
+  }
+ },
+ "geoip_db": null,
+ "options": {
+  "banners": false,
+  "mxcheck": false,
+  "whois": true,
+  "geoip": false,
+  "registered": false,
+  "unregistered": false,
+  "all": false,
+  "format": "json"
+ }
+}

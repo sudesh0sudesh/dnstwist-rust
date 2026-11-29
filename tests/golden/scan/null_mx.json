@@ -1,0 +1,39 @@
+{
+ "scenario": "null_mx",
+ "tunables": {
+  "REQUEST_TIMEOUT_DNS": 0.3,
+  "REQUEST_RETRIES_DNS": 2,
+  "REQUEST_TIMEOUT_HTTP": 5.0,
+  "REQUEST_TIMEOUT_SMTP": 0.5
+ },
+ "rows": [
+  {
+   "fuzzer": "addition",
+   "domain": "nm.test",
+   "dns_ns": [
+    "ns.nm.test"
+   ],
+   "dns_a": [
+    "192.0.2.90"
+   ],
+   "dns_mx": [
+    ""
+   ]
+  },
+  {
+   "fuzzer": "addition",
+   "domain": "nm2.test",
+   "dns_ns": [
+    "ns.nm2.test"
+   ],
+   "dns_a": [
+    "192.0.2.91"
+   ],
+   "dns_mx": [
+    "",
+    "mx.nm2.test"
+   ]
+  }
+ ],
+ "output": "[\n    {\n        \"dns_a\": [\n            \"192.0.2.90\"\n        ],\n        \"dns_mx\": [\n            \"\"\n        ],\n        \"dns_ns\": [\n            \"ns.nm.test\"\n        ],\n        \"domain\": \"nm.test\",\n        \"fuzzer\": \"addition\"\n    },\n    {\n        \"dns_a\": [\n            \"192.0.2.91\"\n        ],\n        \"dns_mx\": [\n            \"\",\n            \"mx.nm2.test\"\n        ],\n        \"dns_ns\": [\n            \"ns.nm2.test\"\n        ],\n        \"domain\": \"nm2.test\",\n        \"fuzzer\": \"addition\"\n    }\n]"
+}

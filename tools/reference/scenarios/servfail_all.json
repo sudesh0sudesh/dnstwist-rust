@@ -1,0 +1,111 @@
+{
+ "name": "servfail_all",
+ "origin": "bad.test",
+ "rows": [
+  {
+   "fuzzer": "addition",
+   "domain": "bad1.test"
+  },
+  {
+   "fuzzer": "addition",
+   "domain": "bad2.test"
+  },
+  {
+   "fuzzer": "addition",
+   "domain": "mixed.test"
+  },
+  {
+   "fuzzer": "omission",
+   "domain": "gone.test"
+  }
+ ],
+ "dns_servers": [
+  {
+   "bad1.test NS": {
+    "rcode": "SERVFAIL"
+   },
+   "bad1.test A": {
+    "rcode": "SERVFAIL"
+   },
+   "bad1.test AAAA": {
+    "rcode": "SERVFAIL"
+   },
+   "bad1.test MX": {
+    "rcode": "SERVFAIL"
+   },
+   "bad2.test NS": {
+    "rcode": "SERVFAIL"
+   },
+   "bad2.test A": {
+    "rcode": "SERVFAIL"
+   },
+   "bad2.test AAAA": {
+    "rcode": "SERVFAIL"
+   },
+   "bad2.test MX": {
+    "rcode": "SERVFAIL"
+   },
+   "mixed.test NS": {
+    "rcode": "SERVFAIL"
+   },
+   "mixed.test A": {
+    "answer": [
+     "mixed.test. 300 IN A 192.0.2.9"
+    ]
+   },
+   "mixed.test AAAA": {
+    "rcode": "SERVFAIL"
+   }
+  },
+  {
+   "bad1.test NS": {
+    "rcode": "SERVFAIL"
+   },
+   "bad1.test A": {
+    "rcode": "SERVFAIL"
+   },
+   "bad1.test AAAA": {
+    "rcode": "SERVFAIL"
+   },
+   "bad1.test MX": {
+    "rcode": "SERVFAIL"
+   },
+   "bad2.test NS": {
+    "rcode": "SERVFAIL"
+   },
+   "bad2.test A": {
+    "rcode": "SERVFAIL"
+   },
+   "bad2.test AAAA": {
+    "rcode": "SERVFAIL"
+   },
+   "bad2.test MX": {
+    "rcode": "SERVFAIL"
+   },
+   "mixed.test NS": {
+    "rcode": "SERVFAIL"
+   },
+   "mixed.test A": {
+    "answer": [
+     "mixed.test. 300 IN A 192.0.2.9"
+    ]
+   },
+   "mixed.test AAAA": {
+    "rcode": "SERVFAIL"
+   }
+  }
+ ],
+ "whois": {},
+ "connect": {},
+ "geoip_db": null,
+ "options": {
+  "banners": false,
+  "mxcheck": false,
+  "whois": false,
+  "geoip": false,
+  "registered": false,
+  "unregistered": false,
+  "all": false,
+  "format": "json"
+ }
+}

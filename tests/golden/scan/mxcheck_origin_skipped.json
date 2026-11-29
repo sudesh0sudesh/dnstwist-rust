@@ -1,0 +1,39 @@
+{
+ "scenario": "mxcheck_origin_skipped",
+ "tunables": {
+  "REQUEST_TIMEOUT_DNS": 0.3,
+  "REQUEST_RETRIES_DNS": 2,
+  "REQUEST_TIMEOUT_HTTP": 5.0,
+  "REQUEST_TIMEOUT_SMTP": 0.5
+ },
+ "rows": [
+  {
+   "fuzzer": "*original",
+   "domain": "example.test",
+   "dns_ns": [
+    "ns.example.test"
+   ],
+   "dns_a": [
+    "192.0.2.122"
+   ],
+   "dns_mx": [
+    "mx.shared.test"
+   ]
+  },
+  {
+   "fuzzer": "addition",
+   "domain": "examplea.test",
+   "dns_ns": [
+    "ns.examplea.test"
+   ],
+   "dns_a": [
+    "192.0.2.123"
+   ],
+   "dns_mx": [
+    "mx.shared.test"
+   ],
+   "mx_spy": true
+  }
+ ],
+ "output": "[\n    {\n        \"dns_a\": [\n            \"192.0.2.122\"\n        ],\n        \"dns_mx\": [\n            \"mx.shared.test\"\n        ],\n        \"dns_ns\": [\n            \"ns.example.test\"\n        ],\n        \"domain\": \"example.test\",\n        \"fuzzer\": \"*original\"\n    },\n    {\n        \"dns_a\": [\n            \"192.0.2.123\"\n        ],\n        \"dns_mx\": [\n            \"mx.shared.test\"\n        ],\n        \"dns_ns\": [\n            \"ns.examplea.test\"\n        ],\n        \"domain\": \"examplea.test\",\n        \"fuzzer\": \"addition\",\n        \"mx_spy\": true\n    }\n]"
+}

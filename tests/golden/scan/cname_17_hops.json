@@ -1,0 +1,42 @@
+{
+ "scenario": "cname_17_hops",
+ "tunables": {
+  "REQUEST_TIMEOUT_DNS": 0.3,
+  "REQUEST_RETRIES_DNS": 2,
+  "REQUEST_TIMEOUT_HTTP": 5.0,
+  "REQUEST_TIMEOUT_SMTP": 0.5
+ },
+ "rows": [
+  {
+   "fuzzer": "addition",
+   "domain": "h16.test",
+   "dns_ns": [
+    "ns.h16.test"
+   ],
+   "dns_a": [
+    "!ServFail"
+   ]
+  },
+  {
+   "fuzzer": "addition",
+   "domain": "h17.test",
+   "dns_ns": [
+    "ns.h17.test"
+   ],
+   "dns_a": [
+    "!ServFail"
+   ]
+  },
+  {
+   "fuzzer": "addition",
+   "domain": "h15.test",
+   "dns_ns": [
+    "ns.h15.test"
+   ],
+   "dns_a": [
+    "192.0.2.15"
+   ]
+  }
+ ],
+ "output": "[\n    {\n        \"dns_a\": [\n            \"!ServFail\"\n        ],\n        \"dns_ns\": [\n            \"ns.h16.test\"\n        ],\n        \"domain\": \"h16.test\",\n        \"fuzzer\": \"addition\"\n    },\n    {\n        \"dns_a\": [\n            \"!ServFail\"\n        ],\n        \"dns_ns\": [\n            \"ns.h17.test\"\n        ],\n        \"domain\": \"h17.test\",\n        \"fuzzer\": \"addition\"\n    },\n    {\n        \"dns_a\": [\n            \"192.0.2.15\"\n        ],\n        \"dns_ns\": [\n            \"ns.h15.test\"\n        ],\n        \"domain\": \"h15.test\",\n        \"fuzzer\": \"addition\"\n    }\n]"
+}

@@ -1,0 +1,29 @@
+{
+ "scenario": "mx_sorting",
+ "tunables": {
+  "REQUEST_TIMEOUT_DNS": 0.3,
+  "REQUEST_RETRIES_DNS": 2,
+  "REQUEST_TIMEOUT_HTTP": 5.0,
+  "REQUEST_TIMEOUT_SMTP": 0.5
+ },
+ "rows": [
+  {
+   "fuzzer": "addition",
+   "domain": "ms.test",
+   "dns_ns": [
+    "ns.ms.test"
+   ],
+   "dns_a": [
+    "192.0.2.95"
+   ],
+   "dns_mx": [
+    "M.ms.test",
+    "a.ms.test",
+    "b.ms.test",
+    "z.ms.test"
+   ],
+   "banner_smtp": "M.ms.test picked"
+  }
+ ],
+ "output": "[\n    {\n        \"banner_smtp\": \"M.ms.test picked\",\n        \"dns_a\": [\n            \"192.0.2.95\"\n        ],\n        \"dns_mx\": [\n            \"M.ms.test\",\n            \"a.ms.test\",\n            \"b.ms.test\",\n            \"z.ms.test\"\n        ],\n        \"dns_ns\": [\n            \"ns.ms.test\"\n        ],\n        \"domain\": \"ms.test\",\n        \"fuzzer\": \"addition\"\n    }\n]"
+}

@@ -1,0 +1,76 @@
+{
+ "name": "rcode_misc",
+ "origin": "misc.test",
+ "rows": [
+  {
+   "fuzzer": "addition",
+   "domain": "nxans.test"
+  },
+  {
+   "fuzzer": "bitsquatting",
+   "domain": "noans.test"
+  },
+  {
+   "fuzzer": "omission",
+   "domain": "yx.test"
+  }
+ ],
+ "dns_servers": [
+  {
+   "yx.test NS": {
+    "rcode": "YXDOMAIN"
+   },
+   "yx.test A": {
+    "rcode": "YXDOMAIN"
+   },
+   "yx.test AAAA": {
+    "rcode": "YXDOMAIN"
+   },
+   "yx.test MX": {
+    "rcode": "YXDOMAIN"
+   },
+   "nxans.test NS": {
+    "rcode": "NXDOMAIN",
+    "answer": [
+     "nxans.test. 300 IN NS ns.nxans.test."
+    ]
+   },
+   "nxans.test A": {
+    "rcode": "NXDOMAIN",
+    "answer": [
+     "nxans.test. 300 IN A 192.0.2.40"
+    ]
+   },
+   "nxans.test AAAA": {
+    "rcode": "NXDOMAIN"
+   },
+   "noans.test NS": {
+    "answer": []
+   },
+   "noans.test A": {
+    "answer": [
+     "noans.test. 300 IN A 192.0.2.41"
+    ]
+   },
+   "noans.test AAAA": {
+    "answer": []
+   },
+   "noans.test MX": {
+    "answer": []
+   }
+  }
+ ],
+ "whois": {},
+ "connect": {},
+ "geoip_db": null,
+ "options": {
+  "banners": false,
+  "mxcheck": false,
+  "whois": false,
+  "geoip": false,
+  "registered": false,
+  "unregistered": false,
+  "all": false,
+  "format": "json"
+ }
+}

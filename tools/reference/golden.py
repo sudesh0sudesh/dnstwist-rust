@@ -8,6 +8,12 @@ Usage (from the repository root, with the venv built by setup.sh):
 Everything runs with PYTHONHASHSEED=0 and PYTHONIOENCODING=utf-8; the script
 re-executes itself to guarantee that. Without the latter, Format.cli() skips
 its Unicode decode.
+
+    ... golden.py --upstream DEST --out tests/golden --scan-only [--scenario NAME]
+
+rewrites only tests/golden/scan/ from tools/reference/scenarios/*.json: each
+scenario runs upstream's Scanner and run() steps against the scripted fakes
+in fakes.py, with every socket operation confined to them on 127.0.0.1.
 """
 
 import argparse
@@ -17,11 +23,16 @@ import hashlib
 import importlib.util
 import json
 import os
+import queue
 import re
 import subprocess
 import sys
 import tempfile
+import threading
+import time
 from pathlib import Path
+
+import fakes
 
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parents[1]
@@ -628,14 +639,291 @@ def gen_cli(M, script, out):
     return count
 
 
+# ---------------------------------------------------------------- scan
+
+SCENARIOS = HERE / "scenarios"
+# Fixture tunables (upstream's environment-variable names); HTTP is unused
+# here (no LSH) and stays at its default.
+SCAN_TUNABLES = {
+    "REQUEST_TIMEOUT_DNS": 0.3,
+    "REQUEST_RETRIES_DNS": 2,
+    "REQUEST_TIMEOUT_HTTP": 5.0,
+    "REQUEST_TIMEOUT_SMTP": 0.5,
+}
+SCAN_OPTIONS = ("banners", "mxcheck", "whois", "geoip", "registered", "unregistered", "all")
+GEOIP_DBS = {"country": "GeoIP2-Country-Test.mmdb", "city": "GeoIP2-City-Test.mmdb"}
+COLOUR_CONSTS = ["FG_RND", "FG_YEL", "FG_CYA", "FG_BLU", "FG_RST", "ST_BRI", "ST_CLR", "ST_RST"]
+_UNSET = object()
+
+
+def load_scenario(path):
+    sc = json.loads(path.read_text(encoding="utf-8"))
+    keys = {"name", "origin", "rows", "dns_servers", "whois", "connect", "geoip_db", "options"}
+    assert set(sc) == keys, "%s: keys %s" % (path.name, sorted(sc))
+    assert sc["name"] == path.stem, path.name
+    assert set(sc["options"]) == set(SCAN_OPTIONS) | {"format"}, path.name
+    assert sc["options"]["format"] in ("json", "csv", "cli"), path.name
+    assert sc["geoip_db"] in (None, "country", "city"), path.name
+    assert sc["options"]["geoip"] == (sc["geoip_db"] is not None), path.name
+    assert sc["dns_servers"], "%s: no DNS servers" % path.name
+    for r in sc["rows"]:
+        assert set(r) == {"fuzzer", "domain"}, path.name
+    return sc
+
+
+def use_geoip(M, kind):
+    """Point upstream's GeoIP at a vendored test database (Task 7) and
+    rebuild its ``geoip`` class as L95-99 defines it."""
+    path = REPO / "tests" / "data" / GEOIP_DBS[kind]
+    if not path.exists():
+        raise SystemExit("GeoIP scenario needs %s (vendored in Task 7)" % path)
+    import geoip2.database
+    M.GEOLITE2_MMDB = str(path)
+
+    class geoip:
+        def __init__(self):
+            self.reader = geoip2.database.Reader(M.GEOLITE2_MMDB)
+
+        def country_by_addr(self, ipaddr):
+            return self.reader.country(ipaddr).country.name
+
+    M.geoip = geoip
+    M.MODULE_GEOIP = True
+
+
+def fake_resolver(base, ports):
+    """dnstwist's ``Resolver`` replaced so that ``Resolver()`` (the branch
+    taken without --nameservers) only knows the fake servers."""
+    import dns.nameserver
+
+    class FakeResolver(base):
+        def __init__(self, *args, **kwargs):
+            base.__init__(self, configure=False)
+            if len(ports) == 1:
+                self.nameserver_ports = {fakes.LOOPBACK: ports[0]}
+                self.nameservers = [fakes.LOOPBACK]
+            else:
+                # one address cannot carry two ports in nameserver_ports
+                self.nameservers = [dns.nameserver.Do53Nameserver(fakes.LOOPBACK, p) for p in ports]
+
+    return FakeResolver
+
+
+def spec_sort_key(row):
+    """The port's deterministic sort rule (spec, Output)."""
+    if len(row) > 2:
+        return (row["fuzzer"], row.get("dns_a", [""])[0] + row["domain"])
+    return (row["fuzzer"], row["domain"])
+
+
+def run_scan(M, sc):
+    """Upstream run() L1497-1604 (scan, permutations, WHOIS, Format) with
+    threads=1, without the progress output."""
+    opts = sc["options"]
+    url = M.UrlParser(sc["origin"])
+    fuzz = M.Fuzzer.__new__(M.Fuzzer)
+    fuzz.domains = set(M.Permutation(fuzzer=r["fuzzer"], domain=r["domain"]) for r in sc["rows"])
+    assert len(fuzz.domains) == len(sc["rows"]), "duplicate domains in rows"
+    domains = fuzz.domains
+
+    jobs = queue.Queue()
+    for task in domains:
+        jobs.put(task)
+    threads = []
+    worker = M.Scanner(jobs)
+    worker.id = 0
+    worker.url = url
+    worker.option_extdns = M.MODULE_DNSPYTHON
+    if opts["geoip"]:
+        worker.option_geoip = True
+    if opts["banners"]:
+        worker.option_banners = True
+    if opts["mxcheck"]:
+        worker.option_mxcheck = True
+    worker.useragent = M.USER_AGENT_STRING
+    worker.start()
+    threads.append(worker)
+    while True:
+        time.sleep(0.02)
+        if jobs.empty():
+            break
+        if sum([1 for x in threads if x.is_alive()]) == 0:
+            break
+    for w in threads:
+        w.stop()
+    for w in threads:
+        w.join()
+    # a worker that died mid-task would leave rows half scanned
+    assert jobs.unfinished_tasks == 0, "scanner thread failed"
+
+    domains = fuzz.permutations(registered=opts["registered"],
+                                unregistered=opts["unregistered"], dns_all=opts["all"])
+
+    if opts["whois"]:
+        whois = M.Whois()
+        for domain in [x for x in domains if x.is_registered()]:
+            try:
+                wreply = whois.whois(".".join(M.domain_tld(domain["domain"])[1:]))
+            except Exception as e:
+                M._debug(e)
+            else:
+                if wreply.get("creation_date"):
+                    domain["whois_created"] = wreply.get("creation_date").strftime("%Y-%m-%d")
+                if wreply.get("registrar"):
+                    domain["whois_registrar"] = wreply.get("registrar")
+
+    rows = [dict(copy.deepcopy(d)) for d in domains]
+    assert [spec_sort_key(r) for r in rows] == sorted(spec_sort_key(r) for r in rows), \
+        "upstream order differs from the port's sort rule; keep a fuzzer's rows all registered or all not"
+    return rows, upstream_format(M, rows, opts["format"])
+
+
+def upstream_format(M, rows, fmt):
+    if not rows:
+        return ""  # upstream prints nothing
+    perms = [M.Permutation(**copy.deepcopy(r)) for r in rows]
+    if fmt == "cli":
+        assert sys.stdout.encoding.lower() == "utf-8"
+    return getattr(M.Format(perms), fmt)()
+
+
+def rust_mx_spy(sc, row):
+    """Deviation 11: mx_spy needs a 2xx reply to RCPT TO."""
+    ep = sc["connect"].get("%s:25" % row["dns_mx"][0])
+    if ep is None or ep["kind"] != "smtp":
+        return False
+    replies, stall = ep["replies"], ep["stall_after"]
+    answered = len(replies) >= 3 and (stall is None or stall >= 3)
+    return answered and replies[2][:1] == "2"
+
+
+def rust_rows(sc, rows):
+    """Upstream rows as the port must produce them (deviations 11, 17)."""
+    out = []
+    for r in rows:
+        r = dict(r)
+        if r.get("dns_mx", [None])[0] == "":
+            r.pop("banner_smtp", None)  # deviation 17
+            r.pop("mx_spy", None)
+        elif r.get("mx_spy") and not rust_mx_spy(sc, r):
+            del r["mx_spy"]  # deviation 11
+        out.append(r)
+    return out
+
+
+def rust_format(M, rows, fmt):
+    """Format output as the port writes it (deviations 12 and 15)."""
+    if not rows:
+        return ""
+    if fmt == "csv":
+        return rfc4180_csv([M.Permutation(**copy.deepcopy(r)) for r in rows])
+    if fmt == "cli":
+        rows = copy.deepcopy(rows)
+        for r in rows:
+            for k in ("banner_http", "banner_smtp", "whois_registrar", "whois_created", "geoip"):
+                if k in r:
+                    r[k] = escape_ctrl(r[k])
+    return upstream_format(M, rows, fmt)
+
+
+class ScanPatches:
+    """Module-level state replaced for one scenario and restored after."""
+
+    def __init__(self, M, sc, dns_ports, pristine_whois):
+        self.M = M
+        self.values = dict(SCAN_TUNABLES)
+        self.values.update({c: "" for c in COLOUR_CONSTS})
+        self.values["Resolver"] = fake_resolver(M.Resolver, dns_ports)
+        self.sc = sc
+        self.pristine_whois = pristine_whois
+        self.saved = {}
+
+    def __enter__(self):
+        M = self.M
+        for name in list(self.values) + ["GEOLITE2_MMDB", "MODULE_GEOIP", "geoip"]:
+            self.saved[name] = getattr(M, name, _UNSET)
+        for name, val in self.values.items():
+            setattr(M, name, val)
+        self.saved_whois = M.Whois.WHOIS_TLD
+        M.Whois.WHOIS_TLD = dict(self.pristine_whois)
+        if self.sc["geoip_db"]:
+            use_geoip(M, self.sc["geoip_db"])
+        return self
+
+    def __exit__(self, *exc):
+        for name, val in self.saved.items():
+            if val is _UNSET:
+                if hasattr(self.M, name):
+                    delattr(self.M, name)
+            else:
+                setattr(self.M, name, val)
+        self.M.Whois.WHOIS_TLD = self.saved_whois
+        return False
+
+
+def capture_scan(M, sc, pristine_whois):
+    errors = []
+    saved_hook = threading.excepthook
+    threading.excepthook = lambda a: errors.append(a)
+    try:
+        with fakes.FakeNet(sc) as net:
+            guard = fakes.NetworkGuard(net)
+            with ScanPatches(M, sc, net.dns_ports, pristine_whois), guard:
+                rows, output = run_scan(M, sc)
+            guard.check(net)
+    finally:
+        threading.excepthook = saved_hook
+    assert not errors, "thread raised: %r" % [(e.exc_type, e.exc_value) for e in errors]
+    print("  %-24s rows %-2d connects %-3d denied %s" % (
+        sc["name"], len(rows), len(guard.connected),
+        ",".join("%s:%d" % d for d in sorted(set(guard.denied))) or "-"), file=sys.stderr)
+
+    fixture = {"scenario": sc["name"], "tunables": SCAN_TUNABLES, "rows": rows, "output": output}
+    expected = rust_rows(sc, rows)
+    expected_output = rust_format(M, expected, sc["options"]["format"])
+    if expected != rows or expected_output != output:
+        fixture["rows_expected_rust"] = expected
+        fixture["output_expected_rust"] = expected_output
+    return fixture
+
+
+# scenarios whose port result must differ from upstream (deviations 11, 17)
+EXPECT_RUST_DIFF = {"null_mx_banners", "mxcheck_reject_rcpt"}
+
+
+def gen_scan(M, out, only=None):
+    pristine_whois = dict(M.Whois.WHOIS_TLD)
+    paths = sorted(SCENARIOS.glob("*.json"))
+    assert paths, "no scenarios"
+    count = 0
+    for path in paths:
+        sc = load_scenario(path)
+        if only and sc["name"] not in only:
+            continue
+        if sc["geoip_db"] and not (REPO / "tests" / "data" / GEOIP_DBS[sc["geoip_db"]]).exists():
+            print("  %-24s skipped (GeoIP DB arrives in Task 7)" % sc["name"], file=sys.stderr)
+            continue
+        fixture = capture_scan(M, sc, pristine_whois)
+        assert ("rows_expected_rust" in fixture) == (sc["name"] in EXPECT_RUST_DIFF), sc["name"]
+        write_text(out / "scan" / (sc["name"] + ".json"),
+                   json.dumps(fixture, ensure_ascii=False, indent=1) + "\n")
+        count += 1
+    return count
+
+
 def main():
     reexec()
     ap = argparse.ArgumentParser()
     ap.add_argument("--upstream", required=True)
     ap.add_argument("--out", required=True)
+    ap.add_argument("--scan-only", action="store_true", help="only write tests/golden/scan")
+    ap.add_argument("--scenario", action="append", help="with --scan-only: just these scenarios")
     a = ap.parse_args()
     out = Path(a.out)
     M, script = load_upstream(a.upstream)
+    if a.scan_only:
+        print("%-12s %d" % ("scan", gen_scan(M, out, a.scenario)))
+        return
     import tld
     psl_path = Path(tld.__file__).parent / "res" / "effective_tld_names.dat.txt"
 
@@ -650,6 +938,7 @@ def main():
     counts["generate"], _ = gen_generate(M, out)
     counts["format rows"] = gen_format(M, out)
     counts["cli"] = gen_cli(M, script, out)
+    counts["scan"] = gen_scan(M, out)
     for k, v in counts.items():
         print("%-12s %d" % (k, v))
 

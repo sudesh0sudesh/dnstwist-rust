@@ -1,0 +1,53 @@
+{
+ "name": "cname_chain",
+ "origin": "chain.test",
+ "rows": [
+  {
+   "fuzzer": "addition",
+   "domain": "chain.test"
+  }
+ ],
+ "dns_servers": [
+  {
+   "chain.test NS": {
+    "answer": [
+     "chain.test. 300 IN NS ns.chain.test."
+    ]
+   },
+   "chain.test A": {
+    "answer": [
+     "chain.test. 300 IN CNAME A.Target.test.",
+     "b.target.test. 300 IN A 192.0.2.52",
+     "a.target.test. 300 IN CNAME b.target.test.",
+     "b.target.test. 300 IN A 192.0.2.51"
+    ]
+   },
+   "chain.test AAAA": {
+    "answer": [
+     "chain.test. 300 IN CNAME c1.chain.test.",
+     "c1.chain.test. 300 IN CNAME c2.chain.test.",
+     "c2.chain.test. 300 IN AAAA 2001:db8::52"
+    ]
+   },
+   "chain.test MX": {
+    "answer": [
+     "chain.test. 300 IN CNAME mail.target.test.",
+     "mail.target.test. 300 IN MX 10 mx.target.test."
+    ]
+   }
+  }
+ ],
+ "whois": {},
+ "connect": {},
+ "geoip_db": null,
+ "options": {
+  "banners": false,
+  "mxcheck": false,
+  "whois": false,
+  "geoip": false,
+  "registered": false,
+  "unregistered": false,
+  "all": false,
+  "format": "json"
+ }
+}

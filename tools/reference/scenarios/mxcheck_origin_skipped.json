@@ -1,0 +1,78 @@
+{
+ "name": "mxcheck_origin_skipped",
+ "origin": "example.test",
+ "rows": [
+  {
+   "fuzzer": "*original",
+   "domain": "example.test"
+  },
+  {
+   "fuzzer": "addition",
+   "domain": "examplea.test"
+  }
+ ],
+ "dns_servers": [
+  {
+   "example.test NS": {
+    "answer": [
+     "example.test. 300 IN NS ns.example.test."
+    ]
+   },
+   "example.test A": {
+    "answer": [
+     "example.test. 300 IN A 192.0.2.122"
+    ]
+   },
+   "example.test AAAA": {
+    "answer": []
+   },
+   "example.test MX": {
+    "answer": [
+     "example.test. 300 IN MX 10 mx.shared.test."
+    ]
+   },
+   "examplea.test NS": {
+    "answer": [
+     "examplea.test. 300 IN NS ns.examplea.test."
+    ]
+   },
+   "examplea.test A": {
+    "answer": [
+     "examplea.test. 300 IN A 192.0.2.123"
+    ]
+   },
+   "examplea.test AAAA": {
+    "answer": []
+   },
+   "examplea.test MX": {
+    "answer": [
+     "examplea.test. 300 IN MX 10 mx.shared.test."
+    ]
+   }
+  }
+ ],
+ "whois": {},
+ "connect": {
+  "mx.shared.test:25": {
+   "kind": "smtp",
+   "greeting": "220 mx.shared.test\r\n",
+   "replies": [
+    "250-mx\r\n250 8BITMIME\r\n",
+    "250 2.1.0 Ok\r\n",
+    "250 2.1.5 Ok\r\n"
+   ],
+   "stall_after": null
+  }
+ },
+ "geoip_db": null,
+ "options": {
+  "banners": false,
+  "mxcheck": true,
+  "whois": false,
+  "geoip": false,
+  "registered": false,
+  "unregistered": false,
+  "all": false,
+  "format": "json"
+ }
+}

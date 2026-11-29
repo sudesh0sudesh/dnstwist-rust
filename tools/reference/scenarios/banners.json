@@ -1,0 +1,147 @@
+{
+ "name": "banners",
+ "origin": "web.test",
+ "rows": [
+  {
+   "fuzzer": "addition",
+   "domain": "web.test"
+  },
+  {
+   "fuzzer": "addition",
+   "domain": "web2.test"
+  },
+  {
+   "fuzzer": "addition",
+   "domain": "closed.test"
+  },
+  {
+   "fuzzer": "addition",
+   "domain": "noserver.test"
+  }
+ ],
+ "dns_servers": [
+  {
+   "web.test NS": {
+    "answer": [
+     "web.test. 300 IN NS ns.web.test."
+    ]
+   },
+   "web.test A": {
+    "answer": [
+     "web.test. 300 IN A 192.0.2.80"
+    ]
+   },
+   "web.test AAAA": {
+    "answer": []
+   },
+   "web.test MX": {
+    "answer": [
+     "web.test. 300 IN MX 10 mail.web.test."
+    ]
+   },
+   "web2.test NS": {
+    "answer": [
+     "web2.test. 300 IN NS ns.web2.test."
+    ]
+   },
+   "web2.test A": {
+    "answer": [
+     "web2.test. 300 IN A 192.0.2.82",
+     "web2.test. 300 IN A 192.0.2.81"
+    ]
+   },
+   "web2.test AAAA": {
+    "answer": []
+   },
+   "web2.test MX": {
+    "answer": [
+     "web2.test. 300 IN MX 10 mail.web2.test."
+    ]
+   },
+   "closed.test NS": {
+    "answer": [
+     "closed.test. 300 IN NS ns.closed.test."
+    ]
+   },
+   "closed.test A": {
+    "answer": [
+     "closed.test. 300 IN A 192.0.2.83"
+    ]
+   },
+   "closed.test AAAA": {
+    "answer": []
+   },
+   "closed.test MX": {
+    "answer": [
+     "closed.test. 300 IN MX 10 mx.closed.test."
+    ]
+   },
+   "noserver.test NS": {
+    "answer": [
+     "noserver.test. 300 IN NS ns.noserver.test."
+    ]
+   },
+   "noserver.test A": {
+    "answer": [
+     "noserver.test. 300 IN A 192.0.2.84"
+    ]
+   },
+   "noserver.test AAAA": {
+    "answer": []
+   },
+   "noserver.test MX": {
+    "answer": [
+     "noserver.test. 300 IN MX 10 mx.noserver.test."
+    ]
+   }
+  }
+ ],
+ "whois": {},
+ "connect": {
+  "192.0.2.80:80": {
+   "kind": "http",
+   "response": "HTTP/1.1 200 OK\r\nDate: Sun, 29 Nov 2026 00:00:00 GMT\r\nServer: nginx/1.18.0 (Ubuntu)\r\nContent-Length: 0\r\n\r\n"
+  },
+  "192.0.2.81:80": {
+   "kind": "http",
+   "response": "HTTP/1.1 301 Moved\r\nserver:  Apache, mod_x  \r\nServer: second\r\n\r\n"
+  },
+  "192.0.2.82:80": {
+   "kind": "http",
+   "response": "HTTP/1.1 200 OK\r\nServer: not-dns_a[0]\r\n\r\n"
+  },
+  "192.0.2.84:80": {
+   "kind": "http",
+   "response": "HTTP/1.1 200 OK\r\nServer:no-space\r\nX-Server: x\r\n\r\n"
+  },
+  "mail.web.test:25": {
+   "kind": "smtp",
+   "greeting": "220 mail.web.test ESMTP Postfix (Debian/GNU)\r\n",
+   "replies": [],
+   "stall_after": null
+  },
+  "mail.web2.test:25": {
+   "kind": "smtp",
+   "greeting": "220-first line\r\n220 second line\r\n",
+   "replies": [],
+   "stall_after": null
+  },
+  "mx.noserver.test:25": {
+   "kind": "smtp",
+   "greeting": "554 go away\r\n",
+   "replies": [],
+   "stall_after": null
+  }
+ },
+ "geoip_db": null,
+ "options": {
+  "banners": true,
+  "mxcheck": false,
+  "whois": false,
+  "geoip": false,
+  "registered": false,
+  "unregistered": false,
+  "all": false,
+  "format": "json"
+ }
+}
