@@ -299,6 +299,22 @@ fn health_and_ssrf_flags_are_hidden_and_exact() {
             "{value:?}"
         );
     }
+    // Not upstream's: a budget must be a finite, non-negative number.
+    // (`-inf` alone would be read as an option, as argparse reads it.)
+    for value in ["-1", "-0.5", "nan", "inf", "-inf", "Infinity"] {
+        let flag = format!("--dns-outage-budget={value}");
+        let got = invoke(&owned(&[&flag, "-f", "list", "x.com"]), &env, false);
+        assert_eq!(
+            (got.exit, got.stderr),
+            (
+                2,
+                format!(
+                    "{usage}argument --dns-outage-budget: invalid finite non-negative float value: '{value}'\n"
+                )
+            ),
+            "{value:?}"
+        );
+    }
     let got = invoke(&owned(&["x.com", "--dns-outage-budget"]), &env, false);
     assert_eq!(
         got.stderr,
@@ -335,20 +351,18 @@ fn hidden_flags_reach_the_scan_options() {
             .dns_outage_budget,
         Duration::from_millis(250)
     );
-    // Unbounded; NaN and negative budgets keep the default.
-    assert_eq!(
-        options(&["--dns-outage-budget", "inf", "x.com"])
-            .scan
-            .dns_outage_budget,
-        Duration::MAX
-    );
-    for keep in ["nan", "-1"] {
+    // Zero stops at the first outage; too large for a Duration saturates.
+    for (value, want) in [
+        ("0", Duration::ZERO),
+        ("-0", Duration::ZERO),
+        ("1e300", Duration::MAX),
+    ] {
         assert_eq!(
-            options(&["--dns-outage-budget", keep, "x.com"])
+            options(&["--dns-outage-budget", value, "x.com"])
                 .scan
                 .dns_outage_budget,
-            Duration::from_secs(60),
-            "{keep}"
+            want,
+            "{value}"
         );
     }
 }

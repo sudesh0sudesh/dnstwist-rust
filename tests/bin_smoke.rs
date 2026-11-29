@@ -195,6 +195,11 @@ mod signals {
             .unwrap()
             .read_to_string(&mut stderr)
             .unwrap();
+        // A test-hooks build announces its hooks first.
+        let stderr = stderr
+            .strip_prefix(HOOKS_WARNING)
+            .unwrap_or_else(|| panic!("no hooks warning: {stderr:?}"))
+            .to_string();
         Interrupted {
             signal: status.signal(),
             stdout,
@@ -202,6 +207,9 @@ mod signals {
             died_in,
         }
     }
+
+    /// What a `test-hooks` build prints first when the hooks are set.
+    const HOOKS_WARNING: &str = "dnstwist-rust: warning: test hooks active\n";
 
     fn strings(v: &Value) -> Vec<String> {
         v.as_array()
@@ -302,8 +310,61 @@ mod signals {
         assert_eq!(out.status.code(), Some(1));
         let stderr = String::from_utf8(out.stderr).unwrap();
         assert!(
-            stderr.starts_with("error: DNSTWIST_RUST_TEST_HOOKS: "),
+            stderr.starts_with(&format!("{HOOKS_WARNING}error: DNSTWIST_RUST_TEST_HOOKS: ")),
             "{stderr}"
         );
+        // Without the variable: no warning.
+        let out = Command::new(EXE)
+            .args(["-f", "list", "example.test"])
+            .env_remove("DNSTWIST_RUST_TEST_HOOKS")
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(0));
+        assert_eq!(String::from_utf8(out.stderr).unwrap(), "");
+    }
+
+    #[test]
+    fn nothing_is_printed_after_the_signal() {
+        // The handler thread is slow to write (a blocked stderr): the scan
+        // returns at once when cancelled, but the main thread must print
+        // nothing more (no results, no exit) until the handler has raised
+        // SIGINT, as upstream's synchronous KeyboardInterrupt does.
+        for signal in [libc::SIGINT, libc::SIGTERM] {
+            let fake = silent_dns();
+            let args = [
+                "-f",
+                "json",
+                "--fuzzers",
+                "addition",
+                "-t",
+                "4",
+                "example.test",
+            ]
+            .map(String::from);
+            let got = interrupt(
+                &args,
+                &hooks(&fake, json!({"signal_write_delay": 0.5})),
+                signal,
+                || !fake.queries().is_empty(),
+            );
+            assert_eq!(got.stdout, "", "{signal}");
+            assert_eq!(got.stderr, "\nstopping threads... \nKeyboardInterrupt\n");
+            assert_eq!(got.signal, Some(libc::SIGINT), "{signal}");
+            assert!(
+                got.died_in >= Duration::from_millis(500) && got.died_in < Duration::from_secs(2),
+                "{:?}",
+                got.died_in
+            );
+        }
+        // The same with a terminal-less cli run (progress code paths).
+        let fake = silent_dns();
+        let args = ["-f", "cli", "--fuzzers", "addition", "example.test"].map(String::from);
+        let got = interrupt(
+            &args,
+            &hooks(&fake, json!({"signal_write_delay": 0.5})),
+            libc::SIGINT,
+            || !fake.queries().is_empty(),
+        );
+        assert_eq!((got.stdout.as_str(), got.signal), ("", Some(libc::SIGINT)));
     }
 }

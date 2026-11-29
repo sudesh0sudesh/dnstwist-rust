@@ -611,11 +611,18 @@ fn take_action(o: &Opt, values: Vec<String>, ns: &mut Args) -> Result<bool, Stri
                 .ok_or_else(|| arg_error(o, &format!("invalid int value: {}", py_repr(&v))))?;
         }
         Kind::Float => {
+            // Python's float(), then (not upstream's option, so the
+            // wording is the port's) finite and not negative.
             let v = text();
-            ns.dns_outage_budget =
-                Some(py_float(&v).ok_or_else(|| {
-                    arg_error(o, &format!("invalid float value: {}", py_repr(&v)))
-                })?);
+            let seconds = py_float(&v)
+                .ok_or_else(|| arg_error(o, &format!("invalid float value: {}", py_repr(&v))))?;
+            if !(seconds.is_finite() && seconds >= 0.0) {
+                return Err(arg_error(
+                    o,
+                    &format!("invalid finite non-negative float value: {}", py_repr(&v)),
+                ));
+            }
+            ns.dns_outage_budget = Some(seconds);
         }
         Kind::Choice => {
             let v = value.unwrap_or_else(|| "ssdeep".to_string());

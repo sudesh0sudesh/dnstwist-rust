@@ -1048,3 +1048,24 @@ fn cli_tty_banner_needs_cli_format() {
     let got = cli_scenario("basic", &["-t", "2"], &[], true);
     assert_eq!(got.stdout, printed("basic"));
 }
+
+#[test]
+fn cli_scanner_errors_come_before_the_banner() {
+    // `1.2.3.4\n` passes upstream's nameserver regex (`$` matches before a
+    // final newline) but is no address: the scanner cannot be built. That
+    // error comes before any terminal output. No hook DNS servers, so the
+    // nameserver is used; it fails before anything is sent.
+    let hooks = TestHooks {
+        connect_map: Some(Vec::new()),
+        ..TestHooks::default()
+    };
+    let got = cli(
+        &strings(&["-f", "cli", "--nameservers", "1.2.3.4\n", "example.test"]),
+        &[],
+        true,
+        hooks,
+    );
+    assert_eq!(got.code, 1);
+    assert_eq!(got.stdout, "");
+    assert_eq!(got.stderr, "error: invalid nameserver: 1.2.3.4\n\n");
+}

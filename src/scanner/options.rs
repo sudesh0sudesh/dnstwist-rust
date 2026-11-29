@@ -250,6 +250,11 @@ pub struct TestHooks {
     /// start.
     #[cfg_attr(feature = "test-hooks", serde(deserialize_with = "seconds_opt"))]
     pub scan_start_delay: Option<Duration>,
+    /// CLI only: the SIGINT/SIGTERM handler waits this long (after
+    /// cancelling the run) before it writes to stderr, as a blocked stderr
+    /// would make it wait.
+    #[cfg_attr(feature = "test-hooks", serde(deserialize_with = "seconds_opt"))]
+    pub signal_write_delay: Option<Duration>,
 }
 
 /// An optional duration given in seconds (`DNSTWIST_RUST_TEST_HOOKS`).

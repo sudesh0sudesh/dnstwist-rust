@@ -28,8 +28,12 @@ ureq = { version = "3.5", default-features = false, features = ["rustls"] }
 [features]
 # `Permutation: serde::Serialize`, with upstream's JSON field names.
 serde = ["dep:serde"]
-# The binary reads `DNSTWIST_RUST_TEST_HOOKS=<json>` (scanner test hooks) for
-# the process-level tests. Never enable it in a release build.
+# TESTS ONLY. The binary reads `DNSTWIST_RUST_TEST_HOOKS=<json>` (scanner
+# test hooks) for the process-level tests. That variable can send every DNS
+# query and TCP connection (banners, SMTP, WHOIS) to other addresses and
+# bypass the private-target guard (deviation 21), so release and
+# distribution builds MUST NOT enable this feature (nor `--all-features`).
+# A build with it warns on stderr whenever the variable is set.
 test-hooks = ["dep:serde"]
 
 [profile.test]

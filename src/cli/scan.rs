@@ -220,21 +220,23 @@ impl ScanRun<'_> {
         let o = self.options;
         let cancel = &self.interrupt.cancel;
         let tty = self.args.format == "cli" && out.is_tty();
-        let debug = |stderr: &mut dyn Write, msg: &str| {
-            let _ = writeln!(stderr, "dnstwist-rust: {msg}");
-        };
 
-        if tty {
-            out.print(&banner(random_colour()))?;
-        }
+        // Built first: its errors (no resolvers, a bad nameserver) come
+        // before any terminal output, as upstream's do.
         let (url, geoip, suffixes) = validated.into_scan_parts();
         let scanner = Scanner::with_geoip(o.scan.clone(), &url, geoip).map_err(Error::Scan)?;
+        if tty {
+            self.print(out, &banner(random_colour()))?;
+        }
         if let Some(delay) = o.scan.test_hooks.scan_start_delay {
             thread::sleep(delay);
         }
         self.interrupt.start();
         if tty {
-            out.print(&format!("started {} scanner threads\n", self.args.threads))?;
+            self.print(
+                out,
+                &format!("started {} scanner threads\n", self.args.threads),
+            )?;
         }
 
         let total = rows.len();
@@ -262,21 +264,23 @@ impl ScanRun<'_> {
                     Ok(())
                 }
                 Some(Event::Debug(m)) => {
-                    debug(stderr, &m);
+                    self.debug_line(stderr, &m);
                     Ok(())
                 }
                 Some(Event::Whois(_)) => Ok(()),
                 None => match ticker.tick() {
-                    Some(line) => out.print(&line),
+                    Some(line) => self.print(out, &line),
                     None => Ok(()),
                 },
             },
         )?;
+        // A cancelled scan returns at once: stop here if a signal did it.
+        self.interrupt.halt_if_interrupted();
         if tty {
             if let Some(line) = ticker.finish() {
-                out.print(&line)?;
+                self.print(out, &line)?;
             }
-            out.print("\n")?;
+            self.print(out, "\n")?;
         }
 
         let mut rows = select_rows(&rows, o);
@@ -306,21 +310,22 @@ impl ScanRun<'_> {
                 |event| match event {
                     Some(Event::Whois(domain)) => {
                         done += 1;
-                        out.print(&whois_line(&domain, done, lookups))
+                        self.print(out, &whois_line(&domain, done, lookups))
                     }
                     Some(Event::Debug(m)) => {
-                        debug(stderr, &m);
+                        self.debug_line(stderr, &m);
                         Ok(())
                     }
                     _ => Ok(()),
                 },
             )?;
+            self.interrupt.halt_if_interrupted();
             if tty {
-                out.print("\n")?;
+                self.print(out, "\n")?;
             }
         }
         if tty {
-            out.print("\n")?;
+            self.print(out, "\n")?;
         }
 
         if !rows.is_empty() {
@@ -334,14 +339,29 @@ impl ScanRun<'_> {
                     &CliStyle::PLAIN
                 }),
             };
+            self.interrupt.halt_if_interrupted();
             out.write(&format!("{text}\n"))?;
         }
         Ok(self.warn(&report, total, stderr))
     }
 
+    /// `p_cli`: prints `text` to the output stream and flushes it, unless
+    /// a signal came (then it never returns).
+    fn print(&self, out: &mut Output<'_>, text: &str) -> Result<(), Exit> {
+        self.interrupt.halt_if_interrupted();
+        out.print(text)
+    }
+
+    /// A `DEBUG` line on stderr (deviation 19), unless a signal came.
+    fn debug_line(&self, stderr: &mut dyn Write, msg: &str) {
+        self.interrupt.halt_if_interrupted();
+        let _ = writeln!(stderr, "dnstwist-rust: {msg}");
+    }
+
     /// The DNS health warnings (deviation 20) and the exit status they
     /// imply; nothing with `--strict-parity`.
     fn warn(&self, report: &ScanReport, total: usize, stderr: &mut dyn Write) -> i32 {
+        self.interrupt.halt_if_interrupted();
         if self.options.scan.strict_parity {
             return 0;
         }

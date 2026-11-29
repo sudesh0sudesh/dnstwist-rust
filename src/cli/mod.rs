@@ -121,6 +121,8 @@ struct Context {
     hooks: Option<TestHooks>,
     /// Handle SIGINT and SIGTERM as upstream does (the binary only).
     signals: bool,
+    /// The run's cancel token and signal state.
+    interrupt: signals::Interrupt,
 }
 
 /// Run with the real argv, environment and standard streams.
@@ -150,18 +152,25 @@ pub fn main() -> i32 {
     let ctx = Context {
         hooks,
         signals: true,
+        interrupt: signals::Interrupt::default(),
     };
     run_ctx(&argv0, &args, &env, &mut stdout, &mut stderr, tty, ctx)
 }
 
-/// `DNSTWIST_RUST_TEST_HOOKS`, in a `test-hooks` build.
+/// `DNSTWIST_RUST_TEST_HOOKS`, in a `test-hooks` build. The hooks can
+/// send every DNS query and TCP connection elsewhere, so a run that has
+/// them says so on stderr first. Release and distribution builds must not
+/// enable the feature.
 #[cfg(feature = "test-hooks")]
 fn hooks_from_env() -> Result<Option<TestHooks>, String> {
-    match std::env::var(TEST_HOOKS_VAR) {
-        Ok(json) => serde_json::from_str(&json)
-            .map(Some)
-            .map_err(|e| format!("error: {TEST_HOOKS_VAR}: {e}")),
-        Err(_) => Ok(None),
+    match std::env::var_os(TEST_HOOKS_VAR) {
+        Some(json) => {
+            eprintln!("dnstwist-rust: warning: test hooks active");
+            serde_json::from_str(&json.to_string_lossy())
+                .map(Some)
+                .map_err(|e| format!("error: {TEST_HOOKS_VAR}: {e}"))
+        }
+        None => Ok(None),
     }
 }
 
@@ -199,14 +208,10 @@ fn given(o: &Option<String>) -> Option<&str> {
     o.as_deref().filter(|s| !s.is_empty())
 }
 
-/// `--dns-outage-budget` as a duration: infinity is no limit; NaN and
-/// negative values keep the default, as the timeout tunables do
-/// (deviation 19).
-fn outage_budget(seconds: f64) -> Option<Duration> {
-    if seconds == f64::INFINITY {
-        return Some(Duration::MAX);
-    }
-    (seconds >= 0.0).then(|| Duration::try_from_secs_f64(seconds).unwrap_or(Duration::MAX))
+/// `--dns-outage-budget` (finite and not negative: the parser refuses
+/// the rest) as a duration; a value too large for one saturates.
+fn outage_budget(seconds: f64) -> Duration {
+    Duration::try_from_secs_f64(seconds).unwrap_or(Duration::MAX)
 }
 
 /// The library options for a parsed command line, with the environment's
@@ -252,8 +257,8 @@ pub fn options_from_args(args: &Args, env: &HashMap<String, String>) -> Options 
     scan.useragent = args.useragent.clone();
     scan.tunables = Tunables::from_lookup(|name| env.get(name).cloned());
     scan.strict_parity = args.strict_parity;
-    if let Some(budget) = args.dns_outage_budget.and_then(outage_budget) {
-        scan.dns_outage_budget = budget;
+    if let Some(seconds) = args.dns_outage_budget {
+        scan.dns_outage_budget = outage_budget(seconds);
     }
     scan.allow_private_targets = args.allow_private_targets;
     o
@@ -271,6 +276,7 @@ pub fn run(
     let ctx = Context {
         hooks: None,
         signals: false,
+        interrupt: signals::Interrupt::default(),
     };
     run_ctx(argv0, args, env, stdout, stderr, stdout_is_tty, ctx)
 }
@@ -291,6 +297,7 @@ pub fn run_with_hooks(
     let ctx = Context {
         hooks: Some(hooks),
         signals: false,
+        interrupt: signals::Interrupt::default(),
     };
     run_ctx(argv0, args, env, stdout, stderr, stdout_is_tty, ctx)
 }
@@ -304,8 +311,12 @@ fn run_ctx(
     stdout_is_tty: bool,
     ctx: Context,
 ) -> i32 {
-    let result = run_inner(argv0, args, env, stdout, stderr, stdout_is_tty, ctx)
-        .and_then(|code| stdout.flush().map(|()| code).map_err(Exit::from));
+    let interrupt = ctx.interrupt.clone();
+    let result = run_inner(argv0, args, env, stdout, stderr, stdout_is_tty, ctx);
+    // After a signal the handler ends the process: no flush, no message,
+    // no exit status of our own.
+    interrupt.halt_if_interrupted();
+    let result = result.and_then(|code| stdout.flush().map(|()| code).map_err(Exit::from));
     match result {
         Ok(code) => code,
         Err(Exit::Pipe) => 0,
@@ -330,6 +341,7 @@ fn run_inner(
     stdout_is_tty: bool,
     ctx: Context,
 ) -> Result<i32, Exit> {
+    let interrupt = &ctx.interrupt;
     // Upstream checks the raw sys.argv, argv[0] included.
     let help = |a: &str| a == "-h" || a == "--help";
     if raw.is_empty() || help(argv0) || raw.iter().any(|a| help(a)) {
@@ -414,9 +426,8 @@ fn run_inner(
     let validated = validate_post_output(&options, prepared)?;
 
     // Upstream installs its SIGINT/SIGTERM handler here (L1450-1452).
-    let interrupt = signals::Interrupt::default();
     if ctx.signals {
-        signals::install(&interrupt);
+        signals::install(interrupt, options.scan.test_hooks.signal_write_delay);
     }
 
     let mut rows = validated.generate()?;
@@ -428,7 +439,9 @@ fn run_inner(
     }
 
     if args.format == "list" {
-        output.write(&format!("{}\n", Format::new(&rows).list()))?;
+        let text = format!("{}\n", Format::new(&rows).list());
+        interrupt.halt_if_interrupted();
+        output.write(&text)?;
         return Ok(0);
     }
     if given(&options.lsh).is_some() || options.phash {
@@ -442,7 +455,7 @@ fn run_inner(
         args: &args,
         options: &options,
         debug: env.contains_key("DEBUG"),
-        interrupt: &interrupt,
+        interrupt,
     };
     run.scan(validated, rows, &mut output, stderr)
 }
