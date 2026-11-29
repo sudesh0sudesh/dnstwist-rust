@@ -15,6 +15,7 @@ name = "dnstwist-rust"
 path = "src/main.rs"
 
 [dependencies]
+unicode-normalization = "0.1.26"
 
 [dev-dependencies]
 serde_json = "1"
