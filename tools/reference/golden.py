@@ -37,6 +37,15 @@ pHash of each (Pillow's convert('L') and LANCZOS resize) and pHash.__sub__
 for every Hamming distance. Pillow 13.0.0 and selenium 4.54.0 are installed
 only in DEST/venv-phash (setup.sh builds it), so this step re-executes
 itself under that venv's Python; the full run runs it as a child process.
+
+    ... golden.py --upstream DEST --out tests/golden --proxy-only
+
+rewrites only tests/golden/proxy.json: CPython 3.12.16's urllib.request
+getproxies_environment()/proxy_bypass_environment() under replaced
+os.environ values, _proxy_bypass_macosx_sysconf() on settings dicts, and the
+darwin getproxies()/proxy_bypass() with _scproxy stubbed from sample
+`scutil --proxy` outputs (dicts written by hand; the JSON says how). It must
+run on macOS.
 """
 
 import argparse
@@ -1606,6 +1615,237 @@ def run_phash(a):
     return int(res.stdout.split()[-1])
 
 
+# ---------------------------------------------------------------- proxy
+
+# CPython 3.12.16's urllib.request proxy settings: getproxies_environment()
+# and proxy_bypass_environment() under replaced os.environ values,
+# _proxy_bypass_macosx_sysconf() on settings dicts, and the darwin
+# getproxies()/proxy_bypass() dispatch with _scproxy stubbed from sample
+# `scutil --proxy` outputs. All of it is plain Python except _scproxy, whose
+# dicts are written by hand below (see PROXY_SCPROXY_NOTE).
+
+PROXY_HOST = "http://proxy.test:3128"
+PROXY_NO = [
+    "example.com", ".example.com", "..Example.COM", "*", " * ", "*.example.com",
+    "example.com:8080", "localhost,127.0.0.1", " localhost , .internal.corp ,,",
+    "[::1]", "::1", "[::1]:8080", "com", ",,  ,", "", "10.0.0.1", "xn--bcher-kva.example",
+    "B\u00fccher.example", "example.com\u3000", "\u1680localhost\x1c",
+]
+PROXY_ENVS = [
+    [],
+    [("http_proxy", PROXY_HOST)],
+    [("HTTP_PROXY", PROXY_HOST)],
+    [("HTTP_PROXY", "http://upper:1"), ("http_proxy", "http://lower:2")],
+    [("http_proxy", "http://lower:2"), ("HTTP_PROXY", "http://upper:1")],
+    [("http_proxy", ""), ("HTTP_PROXY", "http://upper:1")],
+    [("HTTP_PROXY", "http://upper:1"), ("http_proxy", "")],
+    [("HTTP_PROXY", ""), ("http_proxy", "http://lower:2")],
+    [("REQUEST_METHOD", "GET"), ("HTTP_PROXY", "http://upper:1"), ("HTTPS_PROXY", "http://s:1")],
+    [("REQUEST_METHOD", ""), ("http_proxy", "http://lower:2")],
+    [("HTTP_PROXY", "http://a:1"), ("HTTPS_PROXY", "http://b:2"), ("REQUEST_METHOD", "POST"),
+     ("http_proxy", "http://c:3")],
+    [("HTTPS_PROXY", "http://a:1"), ("http_proxy", "http://b:2"), ("Http_Proxy", "http://c:3")],
+    [("Http_Proxy", "http://mixed:1"), ("hTTPS_pROXY", "http://mixed:2"), ("FTP_proxy", "ftp://f:21")],
+    [("all_proxy", "socks5://s:1080"), ("ALL_PROXY", "socks5://S:1080"), ("socks_proxy", "socks://x:1")],
+    [("_proxy", "http://empty-name:1"), ("proxy", "http://x:1"), ("HTTPPROXY", "http://x:1"),
+     ("http_proxyx", "http://x:1"), ("a-b_proxy", "http://ab:1"), ("x_PROXY", "http://x:2")],
+    [("\u00c4\u00d6_proxy", "http://umlaut:1"), ("\u0130_PROXY", "http://dotted:1"),
+     ("\u03a3\u03a3_proxy", "http://sigma:1")],
+    [("https_proxy", "http://s:1"), ("no_proxy", "example.com"), ("http_proxy", "http://h:1")],
+    [("NO_PROXY", "*"), ("HTTP_PROXY", PROXY_HOST)],
+    [("no_proxy", ""), ("NO_PROXY", "example.com")],
+    [("no_proxy", "example.com")],
+    [("PATH", "/usr/bin"), ("HOME", "/home/x"), ("REQUEST_METHOD", "GET")],
+] + [[("http_proxy", PROXY_HOST), ("no_proxy", no)] for no in PROXY_NO]
+PROXY_ENV_HOSTS = [
+    "example.com", "EXAMPLE.com", "www.example.com", "www.Example.COM:443", "example.com:8080",
+    "example.com:", "example.com:80:", "notexample.com", "example.com.evil", "com",
+    "localhost", "localhost:80", "LOCALHOST", "127.0.0.1", "127.0.0.1:8080", "10.0.0.1",
+    "[::1]", "[::1]:8080", "::1", "a.internal.corp", "internal.corp", "xn--bcher-kva.example",
+    "b\u00fccher.example", "B\u00dcCHER.EXAMPLE", "", ":", ":8080", "example.com:8x",
+]
+# _proxy_bypass_macosx_sysconf(host, settings); a missing "exceptions" key
+# is the absent ExceptionsList.
+PROXY_SYSCONF = [
+    {"exclude_simple": False},
+    {"exclude_simple": True},
+    {"exclude_simple": True, "exceptions": ["*.local", "169.254/16"]},
+    {"exclude_simple": False, "exceptions": ["10", "127.0.0.1", "192.168.1.0/24"]},
+    {"exclude_simple": False, "exceptions": ["10.1", "10.0/16", "0/0x"]},
+    {"exclude_simple": False, "exceptions": ["0/0"]},
+    {"exclude_simple": False, "exceptions": ["1.2.3.4/32", "1.2.3.4/33", "1.2.3/-1"]},
+    {"exclude_simple": False, "exceptions": ["999.1.1.1", "4294967296", "0.0.0.4294967296/0",
+                                             "99999999999999999999999.1/8", "10/99999999999999999999"]},
+    {"exclude_simple": False, "exceptions": ["1.2.3.4.5", "1.2.3.4.5/8", "10.0.0.1foo", "01.2.3.4"]},
+    {"exclude_simple": False, "exceptions": ["\u0661\u0660/8", "\uff11\uff10.\uff10/16"]},
+    {"exclude_simple": False, "exceptions": ["*"]},
+    {"exclude_simple": False, "exceptions": ["*.example.com", "example.com", "EXAMPLE.COM"]},
+    {"exclude_simple": False, "exceptions": ["[a-c]*", "host-?", "x[[]y]z"]},
+    {"exclude_simple": False, "exceptions": ["[!a-c]*.com", "[z-a]*", "[]a]*", "[!]*"]},
+    {"exclude_simple": False, "exceptions": ["[a-]*", "[!-]*", "[--z]x", "[a-c-e]?", "[\\]*"]},
+    {"exclude_simple": False, "exceptions": ["[&~|]*", "[^a]*", "[!^]*", "[[]*", "[b-a-z]*"]},
+    {"exclude_simple": False, "exceptions": ["", "localhost:8080", "*:8080", "10.0.0.1:80"]},
+    {"exclude_simple": True, "exceptions": ["*.EXAMPLE.com", "?", "[0-9]*.[0-9]*.[0-9]*.[0-9]*"]},
+    {"exclude_simple": False, "exceptions": ["*a*b*c", "**", "*[!.]"]},
+    {"exclude_simple": False, "exceptions": ["host\u00e9", "*\u00e9*"]},
+]
+# Each glob alone too, so that one set's reading cannot hide another's.
+PROXY_GLOBS = [
+    "[a-c]*", "[!a-c]*", "[z-a]*", "[az-a]x", "[b-a-z]*", "[a--c]*", "[a-b--c]*", "[x---y]*",
+    "[]a]*", "[!]a]*", "[!]*", "[a-]*", "[!-]*", "[--z]x", "[a-c-e]?", "[\\]*", "[\\-a]*",
+    "[&~|]*", "[^a]*", "[!^]*", "[[]*", "[!!]*", "[]-a]*", "[a-z", "a[", "*.[!.]*", "?*?",
+    "[!b-a]x", "[b-a]x", "[!--x]*",
+]
+PROXY_SYSCONF += [{"exclude_simple": False, "exceptions": [g]} for g in PROXY_GLOBS]
+PROXY_SYSCONF_HOSTS = [
+    "localhost", "localhost:8080", "example.com", "www.example.com", "WWW.EXAMPLE.COM",
+    "foo.local", "printer.local:631", "169.254.1.1", "169.254.1.1:80", "10.0.0.1", "10.0.0.1:80",
+    "10.1.2.3", "10.2.0.1", "11.0.0.1", "127.0.0.1", "192.168.1.10", "192.168.2.10", "1.2.3.4",
+    "1.2.3.5", "01.2.3.4", "256.1.1.1", "1.2.3", "[::1]", "::1", "", "abc.com", "bcd.com",
+    "zzz.com", "host-a", "host-ab", "x[y]z", "xyz", "]a", "-x", "ax", "&b", "^a", "[x", "\\x",
+    "a1b2c", "ab", "host\u00e9", "\u00e9", "a.b.c.", "\u0661\u0660.0.0.1",
+    "a", "b", "c", "d", "z", "ax", "az", "zx", "-", "-a", "!x", "|x", "a[", "a[x", "[a-z", "\\",
+]
+
+PROXY_SCPROXY_NOTE = (
+    "scproxy_get_proxies and scproxy_get_proxy_settings are written by hand from the sample "
+    "`scutil --proxy` text, following Modules/_scproxy.c: for http, https, ftp and gopher (in "
+    "that order), when <P>Enable is a non-zero number and <P>Proxy is present, the entry is "
+    "'http://<P>Proxy:<P>Port', or 'http://<P>Proxy' without <P>Port; exclude_simple is "
+    "ExcludeSimpleHostnames as a bool (False when absent); exceptions is ExceptionsList's "
+    "strings in order, and the key is absent without the list. getproxies and bypass come from "
+    "CPython's darwin getproxies() and proxy_bypass() with an empty os.environ and "
+    "_scproxy._get_proxies/_get_proxy_settings returning those dicts.")
+PROXY_SCUTIL = [
+    {
+        "name": "default",
+        "text": "<dictionary> {\n  ExceptionsList : <array> {\n    0 : *.local\n"
+                "    1 : 169.254/16\n  }\n  FTPPassive : 1\n}\n",
+        "proxies": [],
+        "settings": {"exclude_simple": False, "exceptions": ["*.local", "169.254/16"]},
+    },
+    {
+        "name": "http_https_scoped",
+        "text": "<dictionary> {\n"
+                "  ExceptionsList : <array> {\n    0 : *.local\n    1 : 169.254/16\n"
+                "    2 : 10.0/16\n    3 : *.corp.example\n    4 : intranet\n  }\n"
+                "  ExcludeSimpleHostnames : 1\n  FTPPassive : 1\n"
+                "  HTTPEnable : 1\n  HTTPPort : 3128\n  HTTPProxy : proxy.corp.example\n"
+                "  HTTPSEnable : 1\n  HTTPSPort : 3129\n  HTTPSProxy : secure-proxy.corp.example\n"
+                "  ProxyAutoConfigEnable : 0\n  SOCKSEnable : 0\n"
+                "  __SCOPED__ : <dictionary> {\n    en0 : <dictionary> {\n"
+                "      ExceptionsList : <array> {\n        0 : *.local\n      }\n"
+                "      HTTPEnable : 0\n      HTTPProxy : scoped.example\n    }\n  }\n}\n",
+        "proxies": [("http", "http://proxy.corp.example:3128"),
+                    ("https", "http://secure-proxy.corp.example:3129")],
+        "settings": {"exclude_simple": True,
+                     "exceptions": ["*.local", "169.254/16", "10.0/16", "*.corp.example", "intranet"]},
+    },
+    {
+        "name": "all_four_no_port",
+        "text": "<dictionary> {\n"
+                "  ExceptionsList : <array> {\n    0 : \n    1 : 192.168.1.0/24\n"
+                "    2 : [a-c]*.test\n    3 : host-?\n  }\n"
+                "  ExcludeSimpleHostnames : 0\n"
+                "  FTPEnable : 1\n  FTPPassive : 1\n  FTPPort : 2121\n  FTPProxy : ftp-proxy.example\n"
+                "  GopherEnable : 1\n  GopherPort : 70\n  GopherProxy : gopher.example\n"
+                "  HTTPEnable : 1\n  HTTPProxy : 10.0.0.8\n"
+                "  HTTPSEnable : 0\n  HTTPSPort : 443\n  HTTPSProxy : unused.example\n}\n",
+        "proxies": [("http", "http://10.0.0.8"), ("ftp", "http://ftp-proxy.example:2121"),
+                    ("gopher", "http://gopher.example:70")],
+        "settings": {"exclude_simple": False,
+                     "exceptions": ["", "192.168.1.0/24", "[a-c]*.test", "host-?"]},
+    },
+    {
+        "name": "enabled_without_host",
+        "text": "<dictionary> {\n"
+                "  GopherEnable : 1\n  GopherPort : 7070\n  GopherProxy : gopher-proxy.example\n"
+                "  HTTPEnable : 1\n  HTTPPort : 3128\n"
+                "  HTTPSEnable : 1\n  HTTPSProxy : https-proxy.example\n}\n",
+        "proxies": [("https", "http://https-proxy.example"),
+                    ("gopher", "http://gopher-proxy.example:7070")],
+        "settings": {"exclude_simple": False},
+    },
+]
+PROXY_SCUTIL_HOSTS = [
+    "localhost", "intranet", "intranet:80", "www.example.com", "foo.local", "169.254.3.4",
+    "10.0.9.9", "10.1.0.1", "a.corp.example", "corp.example", "192.168.1.200", "192.168.2.1",
+    "abc.test", "dog.test", "host-1", "host-12", "",
+]
+# (environment, scutil sample): the environment wins when getproxies_environment()
+# gives anything, even only a "no" entry.
+PROXY_DISPATCH = [
+    ([], "http_https_scoped"),
+    ([("no_proxy", "example.com")], "http_https_scoped"),
+    ([("http_proxy", PROXY_HOST), ("no_proxy", "localhost")], "http_https_scoped"),
+    ([("HTTP_PROXY", ""), ("PATH", "/bin")], "all_four_no_port"),
+    ([("REQUEST_METHOD", "GET"), ("HTTP_PROXY", PROXY_HOST)], "all_four_no_port"),
+]
+
+
+def proxy_items(d):
+    return [[k, v] for k, v in d.items()]
+
+
+def gen_proxy(out):
+    import urllib.request as ur
+    assert sys.platform == "darwin", "the darwin getproxies/proxy_bypass are recorded"
+    assert sys.version.split()[0] == PINNED_PYTHON
+    saved = (os.environ, ur._get_proxies, ur._get_proxy_settings)
+    samples = {s["name"]: s for s in PROXY_SCUTIL}
+
+    def use(env, sample=None):
+        assert len({k for k, _ in env}) == len(env), env
+        os.environ = dict(env)
+        s = samples[sample] if sample else {"proxies": [], "settings": {"exclude_simple": False}}
+        ur._get_proxies = lambda: dict(s["proxies"])
+        ur._get_proxy_settings = lambda: copy.deepcopy(s["settings"])
+
+    def darwin(hosts):
+        return proxy_items(ur.getproxies()), [[h, ur.proxy_bypass(h)] for h in hosts]
+
+    try:
+        environment = []
+        for env in PROXY_ENVS:
+            use(env)
+            proxies = ur.getproxies_environment()
+            environment.append({
+                "env": [list(x) for x in env], "getproxies": proxy_items(proxies),
+                "bypass": [[h, ur.proxy_bypass_environment(h, proxies)] for h in PROXY_ENV_HOSTS],
+            })
+        sysconf = [
+            {"settings": s, "bypass": [[h, ur._proxy_bypass_macosx_sysconf(h, s)]
+                                       for h in PROXY_SYSCONF_HOSTS]}
+            for s in PROXY_SYSCONF
+        ]
+        scutil = []
+        for s in PROXY_SCUTIL:
+            use([], s["name"])
+            got, bypass = darwin(PROXY_SCUTIL_HOSTS)
+            scutil.append({
+                "name": s["name"], "text": s["text"],
+                "scproxy_get_proxies": [list(x) for x in s["proxies"]],
+                "scproxy_get_proxy_settings": s["settings"],
+                "getproxies": got, "bypass": bypass,
+            })
+        dispatch = []
+        for env, name in PROXY_DISPATCH:
+            use(env, name)
+            got, bypass = darwin(PROXY_SCUTIL_HOSTS + PROXY_ENV_HOSTS)
+            dispatch.append({"env": [list(x) for x in env], "scutil": name,
+                             "getproxies": got, "bypass": bypass})
+    finally:
+        os.environ, ur._get_proxies, ur._get_proxy_settings = saved
+    write_sections(out / "proxy.json", [
+        ("about", [{"python": PINNED_PYTHON, "scproxy": PROXY_SCPROXY_NOTE}]),
+        ("environment", environment),
+        ("sysconf", sysconf),
+        ("scutil", scutil),
+        ("dispatch", dispatch),
+    ])
+    return len(environment) + len(sysconf) + len(scutil) + len(dispatch)
+
+
 # ---------------------------------------------------------------- signals
 
 # Upstream's CLI as a script (``__main__``, so an uncaught KeyboardInterrupt
@@ -1694,6 +1934,7 @@ def main():
                          "src/scanner/py_word.rs")
     ap.add_argument("--phash-only", action="store_true",
                     help="only write tests/golden/phash (runs under DEST/venv-phash)")
+    ap.add_argument("--proxy-only", action="store_true", help="only write tests/golden/proxy.json")
     a = ap.parse_args()
     out = Path(a.out)
     if a.phash_only:
@@ -1717,6 +1958,9 @@ def main():
     if a.phash_only:
         print("%-12s %d" % ("phash", gen_phash(M, out)))
         return
+    if a.proxy_only:
+        print("%-12s %d" % ("proxy", gen_proxy(out)))
+        return
     import tld
     psl_path = Path(tld.__file__).parent / "res" / "effective_tld_names.dat.txt"
 
@@ -1735,6 +1979,7 @@ def main():
     counts["signals"] = gen_signals(script, out)
     counts["lsh"] = gen_lsh(M, out)
     counts["phash"] = run_phash(a)
+    counts["proxy"] = gen_proxy(out)
     for k, v in counts.items():
         print("%-12s %d" % (k, v))
 

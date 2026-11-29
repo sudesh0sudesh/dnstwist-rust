@@ -48,6 +48,7 @@ pub mod testing {
     pub use crate::scanner::net::connect as net_connect;
     pub use crate::scanner::options::TestHooks;
     pub use crate::scanner::phash::phash_from_bits;
+    pub use crate::scanner::proxy::{Proxies, SysconfSettings, parse_scutil};
     pub use crate::scanner::registration::{
         PyDateTime, brute_datetime, py_strptime, whois_extract, whois_refer,
     };

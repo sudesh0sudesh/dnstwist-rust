@@ -40,6 +40,7 @@
 mod strptime;
 mod whois;
 
+pub(crate) use strptime::digit_value;
 pub use strptime::{PyDateTime, brute_datetime, py_strptime};
 pub use whois::{whois_extract, whois_refer};
 

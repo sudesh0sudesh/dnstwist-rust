@@ -8,6 +8,8 @@
 //! - `http`: the `UrlOpener` port (page normalisation, meta refresh);
 //! - `lsh`: the ssdeep and TLSH page digests for `--lsh`;
 //! - `phash`: the screenshot pHash and its score for `--phash`;
+//! - `proxy`: urllib's `getproxies()`/`proxy_bypass()` and the macOS
+//!   system proxies;
 //! - `net`: the connect and sliced-wait helpers;
 //! - `py_word`: generated Python `re` tables for the meta-refresh pattern;
 //! - `options`: [`ScanOptions`], [`Tunables`] and the test hooks;
@@ -63,6 +65,7 @@ pub(crate) mod lsh;
 pub(crate) mod net;
 pub(crate) mod options;
 pub(crate) mod phash;
+pub(crate) mod proxy;
 pub(crate) mod py_word;
 pub(crate) mod registration;
 

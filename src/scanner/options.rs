@@ -258,6 +258,11 @@ pub struct TestHooks {
     /// would make it wait.
     #[cfg_attr(feature = "test-hooks", serde(deserialize_with = "seconds_opt"))]
     pub signal_write_delay: Option<Duration>,
+    /// `Some`: the proxy settings, replacing the system's (the environment
+    /// and macOS's), as `urllib.request.getproxies()` would return them
+    /// (scheme, proxy URL); a `no` entry is the bypass list. `None` with a
+    /// network hook (`connect_map`, `dns_servers`) set: no proxies.
+    pub proxies: Option<Vec<(String, String)>>,
 }
 
 /// An optional duration given in seconds (`DNSTWIST_RUST_TEST_HOOKS`).
