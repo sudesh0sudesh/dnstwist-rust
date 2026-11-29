@@ -1,0 +1,13 @@
+{
+ "name": "page_premature_close",
+ "url": "http://www.example.test/",
+ "verify": false,
+ "useragent": "Mozilla/5.0 (dnstwist-rust page test)",
+ "note": "10 of 100 body bytes, then close: IncompleteRead (raw).",
+ "connect": {
+  "www.example.test:80": {
+   "kind": "http",
+   "response": "HTTP/1.1 200 OK\r\nContent-Length: 100\r\nConnection: close\r\n\r\n0123456789"
+  }
+ }
+}

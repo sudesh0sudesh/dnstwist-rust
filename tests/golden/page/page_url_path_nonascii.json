@@ -1,0 +1,11 @@
+{
+ "scenario": "page_url_path_nonascii",
+ "timeout": 1.0,
+ "meta_limit": 9,
+ "error": "'ascii' codec can't encode character '\\xe9' in position 8: ordinal not in range(128)",
+ "error_type": "UnicodeEncodeError",
+ "meta_hops": 0,
+ "requests": {
+  "www.example.test:80": []
+ }
+}

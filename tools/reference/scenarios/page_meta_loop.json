@@ -1,0 +1,14 @@
+{
+ "name": "page_meta_loop",
+ "url": "http://www.example.test/",
+ "verify": false,
+ "useragent": "Mozilla/5.0 (dnstwist-rust page test)",
+ "deviation": 7,
+ "note": "A page that refreshes to itself: upstream recurses without limit. Recorded with the harness cut after 9 refreshes (meta_cut); the port stops after 8 (9 fetches), with the same content.",
+ "connect": {
+  "www.example.test:80": {
+   "kind": "http",
+   "response": "HTTP/1.1 200 OK\r\nContent-Length: 113\r\nConnection: close\r\n\r\n<html><head><meta http-equiv=\"refresh\" content=\"0; url=http://www.example.test/\"></head><body>moved</body></html>"
+  }
+ }
+}

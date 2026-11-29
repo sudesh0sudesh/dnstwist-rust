@@ -1,0 +1,13 @@
+{
+ "name": "page_gzip_no_header",
+ "url": "http://www.example.test/",
+ "verify": false,
+ "useragent": "Mozilla/5.0 (dnstwist-rust page test)",
+ "note": "Gzip without Content-Encoding: decompressed all the same.",
+ "connect": {
+  "www.example.test:80": {
+   "kind": "http",
+   "response": "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: 173\r\nConnection: close\r\n\r\n\u001f\u008b\b\u0000\u0000\u0000\u0000\u0000\u0000\u00ff\u00ed\u00d61\u000e\u00c3 \f@\u00d1\u00abXL\u00edR\u00ef\u0095\u00e3\u00ad[/A\u0002%\u00a8\u0010\u0010!Qr\u00fb&\u00e5\u0012\u00ad\u00e4\u0089'\u00db\u00f3\u00174\u00d6\u0018\u0098F\u00ab\rS\u00f55X~l:\u00e6`!kg!\u00a4b#\u00f8</Q,\u0016\u008b\u007f\u00da\u0084-b\u0084-i}2;S\u0096\u00a8\u0089\u00c5\u00e2\u00ff4af\u00d20\u0016\u00fb\u00ea\u0014\u0086\u00e4\u00fc\u00a4\u00f8y>\u0084\u009a\u0081|t0\u0097\u00a1\u00ed\u00d2-ON\u001dS\u00e3W\u0098\u00eb\u001el\u00a7z=\u00bc]I\u00cbd\u00ee\u00b0\u0094p\u00c1\u00de\u009dWW\u00c5\u001b\u00e1qw\u00e4\u00b2\u0085\u0012\u00bf\u00df\u00c1\u000f[Qh\u008f\u0015\n\u0000\u0000"
+  }
+ }
+}

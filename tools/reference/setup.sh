@@ -3,6 +3,17 @@
 # Usage: tools/reference/setup.sh DEST
 set -eu
 
+# tests/data/tls/{cert.pem,key.pem} (the TLS fakes' self-signed certificate,
+# fakes.py and tests/support/fakes.rs) were generated once, from the
+# repository root, with OpenSSL 4.1.0, and are committed; this script does
+# not regenerate them:
+#
+#   openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes \
+#       -days 36525 -subj "/CN=dnstwist-rust test" \
+#       -addext "subjectAltName=DNS:*.test,DNS:localhost,IP:127.0.0.1" \
+#       -addext "basicConstraints=critical,CA:FALSE" \
+#       -keyout tests/data/tls/key.pem -out tests/data/tls/cert.pem
+
 DEST="${1:?usage: setup.sh DEST}"
 REV=341395377f40761fe4152f43fd18eea757b6069a
 SHA=18829fce703a79339ab858bb5c7d8042233c78466f724b4ab6eb6776784ee6ad

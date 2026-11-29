@@ -1,0 +1,13 @@
+{
+ "name": "page_gzip_corrupt",
+ "url": "http://www.example.test/",
+ "verify": false,
+ "useragent": "Mozilla/5.0 (dnstwist-rust page test)",
+ "note": "Gzip magic, then garbage where the header goes on: the raw gzip error (EOFError).",
+ "connect": {
+  "www.example.test:80": {
+   "kind": "http",
+   "response": "HTTP/1.1 200 OK\r\nContent-Length: 99\r\nConnection: close\r\n\r\n\u001f\u008b\bnot a gzip stream at allnot a gzip stream at allnot a gzip stream at allnot a gzip stream at all"
+  }
+ }
+}

@@ -1,0 +1,11 @@
+{
+ "scenario": "page_url_path_space",
+ "timeout": 1.0,
+ "meta_limit": 9,
+ "error": "URL can't contain control characters. '/a b/été?q=x y' (found at least ' ')",
+ "error_type": "InvalidURL",
+ "meta_hops": 0,
+ "requests": {
+  "www.example.test:80": []
+ }
+}

@@ -178,6 +178,7 @@ dependencies = [
  "image",
  "libc",
  "maxminddb",
+ "rustls",
  "serde",
  "serde_json",
  "sha2",

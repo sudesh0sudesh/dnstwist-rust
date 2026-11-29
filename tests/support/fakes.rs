@@ -19,10 +19,21 @@
 //! case variation never reaches the wire).
 //!
 //! The scripted servers (`ScriptedUdp`, `ScriptedTcp`, `FakeHttp`) let a
-//! test misbehave on purpose. A scenario's `connect` endpoints (HTTP, SMTP
-//! and WHOIS) are served by [`FakeEndpoint`]; [`FakeRdap`] serves an RDAP
-//! bootstrap file and per-domain RDAP replies over plain HTTP. All
+//! test misbehave on purpose. A scenario's `connect` endpoints (HTTP, SMTP,
+//! WHOIS and proxy) are served by [`FakeEndpoint`]; [`FakeRdap`] serves an
+//! RDAP bootstrap file and per-domain RDAP replies over plain HTTP. All
 //! scenario payload strings are latin-1 byte strings (see [`latin1`]).
+//!
+//! Page scenarios (`page_*.json`, [`page_scenarios`]) have only `connect`.
+//! Their `http` endpoints may have `routes` (by request target as sent,
+//! each with `response`, `delay_ms`, `body_repeat` and
+//! `stall_after_headers`) and `tls: true` (served with
+//! `tests/data/tls/{cert,key}.pem`); the `proxy` kind answers `CONNECT`
+//! with [`CONNECT_OK`] and tunnels to the endpoint, or forwards an
+//! absolute-form request to it. Every endpoint records the raw bytes it
+//! received per connection, in accept order ([`ConnectFakes::requests`];
+//! decrypted for TLS, empty for a failed handshake), as the page goldens'
+//! `requests` do.
 
 use hickory_proto::op::Message;
 use serde_json::Value;
@@ -45,6 +56,32 @@ pub fn scenario_dir() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tools/reference/scenarios")
 }
 
+/// Page scenarios (`gen_page`) share [`scenario_dir`] with the scan ones.
+pub const PAGE_PREFIX: &str = "page_";
+
+/// Every scenario name in [`scenario_dir`], sorted; `page` selects the page
+/// scenarios, else the scan ones.
+pub fn scenario_names(page: bool) -> Vec<String> {
+    let mut names: Vec<String> = std::fs::read_dir(scenario_dir())
+        .unwrap()
+        .map(|e| e.unwrap().file_name().into_string().unwrap())
+        .filter_map(|n| n.strip_suffix(".json").map(str::to_string))
+        .filter(|n| n.starts_with(PAGE_PREFIX) == page)
+        .collect();
+    names.sort();
+    names
+}
+
+/// The page scenario names, sorted.
+pub fn page_scenarios() -> Vec<String> {
+    scenario_names(true)
+}
+
+/// The directory of the TLS fakes' certificate and key.
+pub fn tls_dir() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/data/tls")
+}
+
 /// A scenario file, with the parts the Rust fakes understand so far.
 pub struct Scenario {
     pub name: String,
@@ -58,12 +95,17 @@ impl Scenario {
         let text =
             std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
         let json: Value = serde_json::from_str(&text).expect("scenario JSON");
-        let dns_servers = json["dns_servers"]
-            .as_array()
-            .expect("dns_servers list")
-            .iter()
-            .map(DnsTable::from_json)
-            .collect();
+        // page scenarios have no DNS servers
+        let dns_servers = json
+            .get("dns_servers")
+            .map(|v| {
+                v.as_array()
+                    .expect("dns_servers list")
+                    .iter()
+                    .map(DnsTable::from_json)
+                    .collect()
+            })
+            .unwrap_or_default();
         Scenario {
             name: json["name"].as_str().expect("name").to_string(),
             json,
@@ -1023,11 +1065,62 @@ impl Drop for FakeHttp {
 
 // ------------------------------------------------- scenario `connect` fakes
 
+/// What a `proxy` endpoint answers to `CONNECT` before tunnelling.
+pub const CONNECT_OK: &[u8] = b"HTTP/1.1 200 Connection established\r\n\r\n";
+
+/// One `routes` entry of an `http` endpoint.
+#[derive(Clone, Debug, Default)]
+pub struct Route {
+    pub response: Vec<u8>,
+    /// Wait this long before answering.
+    pub delay_ms: u64,
+    /// After sending, stay open and silent until the client closes.
+    pub stall_after_headers: bool,
+    /// `(chunk, times)`: `chunk` sent `times` times after `response`.
+    pub body_repeat: Option<(Vec<u8>, usize)>,
+}
+
+impl Route {
+    pub fn from_json(route: &Value) -> Route {
+        let obj = route.as_object().expect("route object");
+        for field in obj.keys() {
+            assert!(
+                matches!(
+                    field.as_str(),
+                    "response" | "delay_ms" | "stall_after_headers" | "body_repeat"
+                ),
+                "route: unknown field {field}"
+            );
+        }
+        Route {
+            response: latin1(obj["response"].as_str().expect("route response")),
+            delay_ms: obj.get("delay_ms").and_then(Value::as_u64).unwrap_or(0),
+            stall_after_headers: obj
+                .get("stall_after_headers")
+                .and_then(Value::as_bool)
+                .unwrap_or(false),
+            body_repeat: obj.get("body_repeat").map(|r| {
+                (
+                    latin1(r["chunk"].as_str().expect("body_repeat chunk")),
+                    usize::try_from(r["times"].as_u64().expect("body_repeat times")).unwrap(),
+                )
+            }),
+        }
+    }
+}
+
 /// What a scenario `connect` endpoint says.
 #[derive(Clone, Debug)]
 pub enum Endpoint {
-    /// Reads the request up to the blank line, sends `response`, closes.
-    Http { response: Vec<u8> },
+    /// Reads the request up to the blank line; answers with
+    /// `routes[target]` (the request target as sent), else with
+    /// `response`; closes after sending unless the route stalls. `tls`:
+    /// served over TLS with [`tls_dir`]'s certificate.
+    Http {
+        response: Vec<u8>,
+        routes: BTreeMap<String, Route>,
+        tls: bool,
+    },
     /// Sends `greeting` on accept, then one of `replies` per line received;
     /// silent (connection kept) after `stall_after` replies; closes on the
     /// next line once `replies` run out.
@@ -1041,6 +1134,15 @@ pub enum Endpoint {
     Whois {
         server: String,
         replies: BTreeMap<String, Vec<u8>>,
+    },
+    /// Reads and records a request head. `CONNECT host:port`: answers
+    /// [`CONNECT_OK`], then tunnels to `targets[(host, port)]`. Any other
+    /// request (absolute-form): forwards it unchanged to the target of its
+    /// URL's host and port (80 by default) and tunnels the reply back. An
+    /// unknown target is closed without a reply. `targets` is the
+    /// scenario's connect map ([`Scenario::start_connect`] fills it).
+    Proxy {
+        targets: Vec<((String, u16), SocketAddr)>,
     },
 }
 
@@ -1061,6 +1163,20 @@ impl Endpoint {
             }),
             "http" => Some(Endpoint::Http {
                 response: bytes(&ep["response"]),
+                routes: ep
+                    .get("routes")
+                    .map(|r| {
+                        r.as_object()
+                            .expect("routes object")
+                            .iter()
+                            .map(|(target, route)| (target.clone(), Route::from_json(route)))
+                            .collect()
+                    })
+                    .unwrap_or_default(),
+                tls: ep.get("tls").and_then(Value::as_bool).unwrap_or(false),
+            }),
+            "proxy" => Some(Endpoint::Proxy {
+                targets: Vec::new(),
             }),
             "smtp" => Some(Endpoint::Smtp {
                 greeting: bytes(&ep["greeting"]),
@@ -1079,118 +1195,438 @@ impl Endpoint {
     }
 }
 
+/// The TLS fakes' server configuration: [`tls_dir`]'s certificate and key,
+/// TLS 1.2 and 1.3 (ring).
+pub fn tls_server_config() -> Arc<rustls::ServerConfig> {
+    use rustls::pki_types::pem::PemObject;
+    use rustls::pki_types::{CertificateDer, PrivateKeyDer};
+    let certs = CertificateDer::pem_file_iter(tls_dir().join("cert.pem"))
+        .expect("cert.pem")
+        .collect::<Result<Vec<_>, _>>()
+        .expect("cert.pem certificates");
+    let key = PrivateKeyDer::from_pem_file(tls_dir().join("key.pem")).expect("key.pem");
+    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    let config = rustls::ServerConfig::builder_with_provider(provider)
+        .with_safe_default_protocol_versions()
+        .expect("protocol versions")
+        .with_no_client_auth()
+        .with_single_cert(certs, key)
+        .expect("server certificate");
+    Arc::new(config)
+}
+
+/// A served connection, plain or TLS.
+enum Io {
+    Plain(TcpStream),
+    Tls(Box<rustls::StreamOwned<rustls::ServerConnection, TcpStream>>),
+}
+
+impl Read for Io {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        match self {
+            Io::Plain(s) => s.read(buf),
+            Io::Tls(s) => s.read(buf),
+        }
+    }
+}
+
+impl Write for Io {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        match self {
+            Io::Plain(s) => s.write(buf),
+            Io::Tls(s) => s.write(buf),
+        }
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        match self {
+            Io::Plain(s) => s.flush(),
+            Io::Tls(s) => s.flush(),
+        }
+    }
+}
+
+/// The raw bytes received on one connection.
+type Record = Arc<Mutex<Vec<u8>>>;
+
+/// A served connection whose received bytes go to `record` while
+/// `recording` is set.
+struct Conn {
+    io: Io,
+    record: Record,
+    recording: bool,
+}
+
+impl Read for Conn {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        let n = self.io.read(buf)?;
+        if self.recording {
+            self.record.lock().unwrap().extend_from_slice(&buf[..n]);
+        }
+        Ok(n)
+    }
+}
+
+impl Write for Conn {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        self.io.write(buf)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.io.flush()
+    }
+}
+
+impl Conn {
+    /// Reads a request head (up to the blank line); `None` on EOF, error
+    /// or shutdown before it is complete.
+    fn read_head(&mut self, stopper: &Stopper) -> Option<Vec<u8>> {
+        let mut head = Vec::new();
+        let mut buf = [0u8; 1024];
+        while !head.windows(4).any(|w| w == b"\r\n\r\n") {
+            if stopper.stopped() {
+                return None;
+            }
+            match self.read(&mut buf) {
+                Ok(0) => return None,
+                Ok(n) => head.extend_from_slice(&buf[..n]),
+                Err(e) if is_tick(&e) => {}
+                Err(_) => return None,
+            }
+        }
+        Some(head)
+    }
+
+    /// Reads (and records) until the peer closes, an error, shutdown or
+    /// `limit` elapses.
+    fn drain(&mut self, stopper: &Stopper, limit: Option<Duration>) {
+        let end = limit.map(|d| Instant::now() + d);
+        let mut sink = [0u8; 4096];
+        while !stopper.stopped() && end.is_none_or(|e| Instant::now() < e) {
+            match self.read(&mut sink) {
+                Ok(0) => break,
+                Ok(_) => {}
+                Err(e) if is_tick(&e) => {}
+                Err(_) => break,
+            }
+        }
+    }
+
+    /// [`finish`] for either kind: half-close (TLS: close_notify), then
+    /// wait (bounded) for the peer to close.
+    fn finish(mut self, stopper: &Stopper) {
+        match &mut self.io {
+            Io::Plain(s) => {
+                let _ = s.shutdown(Shutdown::Write);
+            }
+            Io::Tls(s) => {
+                s.conn.send_close_notify();
+                let _ = s.flush();
+            }
+        }
+        self.drain(stopper, Some(Duration::from_secs(3)));
+    }
+}
+
+/// The request target of a request head, as sent (latin-1), if the request
+/// line has at least three parts.
+pub fn request_target(head: &[u8]) -> Option<String> {
+    let line = head.split(|b| *b == b'\r').next().unwrap_or_default();
+    let parts: Vec<&[u8]> = line.split(|b| *b == b' ').collect();
+    (parts.len() >= 3).then(|| parts[1].iter().map(|b| char::from(*b)).collect())
+}
+
+/// Copies `from` to `to` until EOF, an error or shutdown, then half-closes
+/// `to`.
+fn pump(mut from: TcpStream, mut to: TcpStream, stopper: &Stopper) {
+    let _ = from.set_read_timeout(Some(TICK));
+    let mut buf = [0u8; 16384];
+    while !stopper.stopped() {
+        match from.read(&mut buf) {
+            Ok(0) => break,
+            Ok(n) => {
+                if to.write_all(&buf[..n]).is_err() {
+                    break;
+                }
+            }
+            Err(e) if is_tick(&e) => {}
+            Err(_) => break,
+        }
+    }
+    let _ = to.shutdown(Shutdown::Write);
+}
+
 /// One scripted TCP endpoint on 127.0.0.1.
 pub struct FakeEndpoint {
     pub addr: SocketAddr,
-    _server: ScriptedTcp,
+    stopper: Stopper,
     lines: Arc<Mutex<Vec<String>>>,
+    requests: Arc<Mutex<Vec<Record>>>,
 }
 
 impl FakeEndpoint {
     pub fn start(endpoint: Endpoint) -> FakeEndpoint {
+        let listener = TcpListener::bind((LOOPBACK, 0)).unwrap();
+        let addr = listener.local_addr().unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let stopper = Stopper::default();
         let lines = Arc::new(Mutex::new(Vec::new()));
-        let seen = lines.clone();
-        let server = ScriptedTcp::start(move |mut conn, stopper| match &endpoint {
-            Endpoint::Http { response } => {
-                let mut request = Vec::new();
-                let mut buf = [0u8; 1024];
-                while !request.windows(4).any(|w| w == b"\r\n\r\n") {
-                    if stopper.stopped() {
-                        return;
-                    }
-                    match conn.read(&mut buf) {
-                        Ok(0) => return,
-                        Ok(n) => request.extend_from_slice(&buf[..n]),
-                        Err(e) if is_tick(&e) => {}
-                        Err(_) => return,
-                    }
-                }
-                seen.lock()
-                    .unwrap()
-                    .push(String::from_utf8_lossy(&request).into_owned());
-                let _ = conn.write_all(response);
-                finish(conn, stopper);
-            }
-            Endpoint::Smtp {
-                greeting,
-                replies,
-                stall_after,
-            } => {
-                if !greeting.is_empty() && conn.write_all(greeting).is_err() {
-                    return;
-                }
-                let mut sent = 0;
-                let mut pending = Vec::new();
-                let mut buf = [0u8; 1024];
-                loop {
-                    if stopper.stopped() {
-                        return;
-                    }
-                    while let Some(at) = pending.iter().position(|b| *b == b'\n') {
-                        let line: Vec<u8> = pending.drain(..=at).collect();
-                        seen.lock()
-                            .unwrap()
-                            .push(String::from_utf8_lossy(&line).into_owned());
-                        if *stall_after == Some(sent) {
-                            continue; // silent, connection kept
-                        }
-                        match replies.get(sent) {
-                            Some(reply) => {
-                                if conn.write_all(reply).is_err() {
-                                    return;
-                                }
-                                sent += 1;
-                            }
-                            None => return, // exhausted: close
-                        }
-                    }
-                    match conn.read(&mut buf) {
-                        Ok(0) => return,
-                        Ok(n) => pending.extend_from_slice(&buf[..n]),
-                        Err(e) if is_tick(&e) => {}
-                        Err(_) => return,
-                    }
-                }
-            }
-            Endpoint::Whois { server, replies } => {
-                let end = Instant::now() + Duration::from_secs(3);
-                let mut line = Vec::new();
-                let mut buf = [0u8; 1024];
-                while !line.contains(&b'\n') {
-                    if stopper.stopped() || Instant::now() > end {
-                        return;
-                    }
-                    match conn.read(&mut buf) {
-                        Ok(0) => break,
-                        Ok(n) => line.extend_from_slice(&buf[..n]),
-                        Err(e) if is_tick(&e) => {}
-                        Err(_) => return,
-                    }
-                }
-                let first = line.split(|b| *b == b'\n').next().unwrap_or_default();
-                let first = first.strip_suffix(b"\r").unwrap_or(first);
-                // latin-1: every byte is the code point of the same value
-                let query: String = first.iter().map(|b| char::from(*b)).collect();
-                seen.lock().unwrap().push(query.clone());
-                if let Some(reply) = replies.get(&format!("{server} {query}"))
-                    && conn.write_all(reply).is_err()
-                {
-                    return;
-                }
-                finish(conn, stopper);
+        let requests: Arc<Mutex<Vec<Record>>> = Arc::new(Mutex::new(Vec::new()));
+        let tls = matches!(endpoint, Endpoint::Http { tls: true, .. }).then(tls_server_config);
+        let endpoint = Arc::new(endpoint);
+        let (s, seen, reqs) = (stopper.clone(), lines.clone(), requests.clone());
+        stopper.spawn(move || {
+            while !s.stopped() {
+                let Ok((tcp, _)) = listener.accept() else {
+                    thread::sleep(TICK);
+                    continue;
+                };
+                tcp.set_nonblocking(false).unwrap();
+                tcp.set_read_timeout(Some(TICK)).unwrap();
+                // one record per connection, in accept order
+                let record = Arc::new(Mutex::new(Vec::new()));
+                reqs.lock().unwrap().push(record.clone());
+                let (ep, seen, s2, tls) = (endpoint.clone(), seen.clone(), s.clone(), tls.clone());
+                s.spawn(move || {
+                    let io = match tls {
+                        Some(config) => Io::Tls(Box::new(rustls::StreamOwned::new(
+                            rustls::ServerConnection::new(config).expect("TLS server"),
+                            tcp,
+                        ))),
+                        None => Io::Plain(tcp),
+                    };
+                    let conn = Conn {
+                        io,
+                        record,
+                        recording: true,
+                    };
+                    serve_endpoint(&ep, conn, &seen, &s2);
+                });
             }
         });
         FakeEndpoint {
-            addr: server.addr,
-            _server: server,
+            addr,
+            stopper,
             lines,
+            requests,
         }
     }
 
-    /// What the client sent: the HTTP request head, each SMTP line, or
-    /// each WHOIS query (one per connection).
+    /// What the client sent: the HTTP or proxy request head, each SMTP
+    /// line, or each WHOIS query (one per connection).
     pub fn received(&self) -> Vec<String> {
         self.lines.lock().unwrap().clone()
+    }
+
+    /// The raw bytes received on each connection so far, in accept order
+    /// (TLS: decrypted; a proxy: the request head only).
+    pub fn requests(&self) -> Vec<Vec<u8>> {
+        self.requests
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|r| r.lock().unwrap().clone())
+            .collect()
+    }
+}
+
+impl Drop for FakeEndpoint {
+    fn drop(&mut self) {
+        self.stopper.shutdown();
+    }
+}
+
+fn serve_http(
+    response: &[u8],
+    routes: &BTreeMap<String, Route>,
+    mut conn: Conn,
+    seen: &Mutex<Vec<String>>,
+    stopper: &Stopper,
+) {
+    let Some(head) = conn.read_head(stopper) else {
+        return;
+    };
+    seen.lock()
+        .unwrap()
+        .push(String::from_utf8_lossy(&head).into_owned());
+    let fallback;
+    let route = match request_target(&head).and_then(|t| routes.get(&t)) {
+        Some(route) => route,
+        None => {
+            fallback = Route {
+                response: response.to_vec(),
+                ..Route::default()
+            };
+            &fallback
+        }
+    };
+    if stopper.sleep(Duration::from_millis(route.delay_ms)) {
+        return;
+    }
+    if conn.write_all(&route.response).is_err() {
+        return;
+    }
+    if let Some((chunk, times)) = &route.body_repeat {
+        for _ in 0..*times {
+            if stopper.stopped() || conn.write_all(chunk).is_err() {
+                return;
+            }
+        }
+    }
+    if route.stall_after_headers {
+        let _ = conn.flush();
+        conn.drain(stopper, None); // silent until the client closes
+        return;
+    }
+    conn.finish(stopper);
+}
+
+fn serve_proxy(
+    targets: &[((String, u16), SocketAddr)],
+    mut conn: Conn,
+    seen: &Mutex<Vec<String>>,
+    stopper: &Stopper,
+) {
+    let Some(head) = conn.read_head(stopper) else {
+        return;
+    };
+    conn.recording = false; // the target endpoint records the rest
+    seen.lock()
+        .unwrap()
+        .push(String::from_utf8_lossy(&head).into_owned());
+    let line: String = head
+        .split(|b| *b == b'\r')
+        .next()
+        .unwrap_or_default()
+        .iter()
+        .map(|b| char::from(*b))
+        .collect();
+    let parts: Vec<&str> = line.split(' ').collect();
+    if parts.len() < 3 {
+        return;
+    }
+    let (method, target) = (parts[0], parts[1]);
+    let (host, port, forward) = if method == "CONNECT" {
+        let Some((host, port)) = target.rsplit_once(':') else {
+            return;
+        };
+        let Ok(port) = port.parse::<u16>() else {
+            return;
+        };
+        let end = head.windows(4).position(|w| w == b"\r\n\r\n").unwrap() + 4;
+        (host.to_string(), port, head[end..].to_vec())
+    } else {
+        // urlsplit(target).netloc, then rpartition(':') as fakes.py does
+        let rest = target.split_once("://").map_or("", |(_, r)| r);
+        let netloc = rest.split(['/', '?', '#']).next().unwrap_or_default();
+        let (host, port) = match netloc.rsplit_once(':') {
+            Some((h, p)) if !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()) => {
+                (h, p.parse::<u16>().unwrap_or(0))
+            }
+            _ => (netloc, 80),
+        };
+        (host.to_string(), port, head.clone())
+    };
+    let Some(&(_, addr)) = targets.iter().find(|((h, p), _)| *h == host && *p == port) else {
+        return;
+    };
+    if method == "CONNECT" && conn.write_all(CONNECT_OK).is_err() {
+        return;
+    }
+    let Ok(mut upstream) = TcpStream::connect_timeout(&addr, Duration::from_secs(3)) else {
+        return;
+    };
+    if !forward.is_empty() && upstream.write_all(&forward).is_err() {
+        return;
+    }
+    let Io::Plain(client) = conn.io else {
+        return; // a proxy is never TLS
+    };
+    let (client2, upstream2) = (client.try_clone().unwrap(), upstream.try_clone().unwrap());
+    let s2 = stopper.clone();
+    stopper.spawn(move || pump(client2, upstream2, &s2));
+    pump(upstream, client, stopper);
+}
+
+fn serve_endpoint(
+    endpoint: &Endpoint,
+    mut conn: Conn,
+    seen: &Mutex<Vec<String>>,
+    stopper: &Stopper,
+) {
+    match endpoint {
+        Endpoint::Http {
+            response, routes, ..
+        } => serve_http(response, routes, conn, seen, stopper),
+        Endpoint::Proxy { targets } => serve_proxy(targets, conn, seen, stopper),
+        Endpoint::Smtp {
+            greeting,
+            replies,
+            stall_after,
+        } => {
+            if !greeting.is_empty() && conn.write_all(greeting).is_err() {
+                return;
+            }
+            let mut sent = 0;
+            let mut pending = Vec::new();
+            let mut buf = [0u8; 1024];
+            loop {
+                if stopper.stopped() {
+                    return;
+                }
+                while let Some(at) = pending.iter().position(|b| *b == b'\n') {
+                    let line: Vec<u8> = pending.drain(..=at).collect();
+                    seen.lock()
+                        .unwrap()
+                        .push(String::from_utf8_lossy(&line).into_owned());
+                    if *stall_after == Some(sent) {
+                        continue; // silent, connection kept
+                    }
+                    match replies.get(sent) {
+                        Some(reply) => {
+                            if conn.write_all(reply).is_err() {
+                                return;
+                            }
+                            sent += 1;
+                        }
+                        None => return, // exhausted: close
+                    }
+                }
+                match conn.read(&mut buf) {
+                    Ok(0) => return,
+                    Ok(n) => pending.extend_from_slice(&buf[..n]),
+                    Err(e) if is_tick(&e) => {}
+                    Err(_) => return,
+                }
+            }
+        }
+        Endpoint::Whois { server, replies } => {
+            let end = Instant::now() + Duration::from_secs(3);
+            let mut line = Vec::new();
+            let mut buf = [0u8; 1024];
+            while !line.contains(&b'\n') {
+                if stopper.stopped() || Instant::now() > end {
+                    return;
+                }
+                match conn.read(&mut buf) {
+                    Ok(0) => break,
+                    Ok(n) => line.extend_from_slice(&buf[..n]),
+                    Err(e) if is_tick(&e) => {}
+                    Err(_) => return,
+                }
+            }
+            let first = line.split(|b| *b == b'\n').next().unwrap_or_default();
+            let first = first.strip_suffix(b"\r").unwrap_or(first);
+            // latin-1: every byte is the code point of the same value
+            let query: String = first.iter().map(|b| char::from(*b)).collect();
+            seen.lock().unwrap().push(query.clone());
+            if let Some(reply) = replies.get(&format!("{server} {query}"))
+                && conn.write_all(reply).is_err()
+            {
+                return;
+            }
+            conn.finish(stopper);
+        }
     }
 }
 
@@ -1201,19 +1637,55 @@ pub struct ConnectFakes {
     pub endpoints: Vec<(String, FakeEndpoint)>,
 }
 
+impl ConnectFakes {
+    /// `connect` key -> the raw bytes received on each connection so far,
+    /// in accept order: the page goldens' `requests` (base64-decoded).
+    pub fn requests(&self) -> BTreeMap<String, Vec<Vec<u8>>> {
+        self.endpoints
+            .iter()
+            .map(|(key, fake)| (key.clone(), fake.requests()))
+            .collect()
+    }
+
+    /// The fake for a `connect` key.
+    pub fn endpoint(&self, key: &str) -> &FakeEndpoint {
+        &self
+            .endpoints
+            .iter()
+            .find(|(k, _)| k == key)
+            .unwrap_or_else(|| panic!("no endpoint {key}"))
+            .1
+    }
+}
+
 impl Scenario {
-    /// Starts one fake per endpoint of `connect`.
+    /// Starts one fake per endpoint of `connect`; proxies last, so that
+    /// they can tunnel to the others.
     pub fn start_connect(&self) -> ConnectFakes {
         let mut map = Vec::new();
         let mut endpoints = Vec::new();
+        let mut proxies = Vec::new();
         for (key, ep) in self.json["connect"].as_object().expect("connect map") {
             let (host, port) = key.rsplit_once(':').expect("host:port key");
             let Some(endpoint) = Endpoint::from_json(ep, host, &self.json["whois"]) else {
                 continue;
             };
+            let host_port = (host.to_string(), port.parse().unwrap());
+            if matches!(endpoint, Endpoint::Proxy { .. }) {
+                proxies.push((key.clone(), host_port));
+                continue;
+            }
             let fake = FakeEndpoint::start(endpoint);
-            map.push(((host.to_string(), port.parse().unwrap()), fake.addr));
+            map.push((host_port, fake.addr));
             endpoints.push((key.clone(), fake));
+        }
+        let targets = map.clone();
+        for (key, host_port) in proxies {
+            let fake = FakeEndpoint::start(Endpoint::Proxy {
+                targets: targets.clone(),
+            });
+            map.push((host_port, fake.addr));
+            endpoints.push((key, fake));
         }
         ConnectFakes { map, endpoints }
     }

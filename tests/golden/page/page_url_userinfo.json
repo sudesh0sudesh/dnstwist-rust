@@ -1,0 +1,11 @@
+{
+ "scenario": "page_url_userinfo",
+ "timeout": 1.0,
+ "meta_limit": 9,
+ "error": "nonnumeric port: 'pass@www.example.test'",
+ "error_type": "InvalidURL",
+ "meta_hops": 0,
+ "requests": {
+  "www.example.test:80": []
+ }
+}

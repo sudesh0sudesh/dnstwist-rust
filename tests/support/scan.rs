@@ -1,7 +1,7 @@
 //! Shared helpers for the scanner tests: upstream's scan fixtures, the
 //! options a scenario runs with, and rows as upstream's dicts.
 
-use super::fakes::{FakeDns, Scenario, scenario_dir};
+use super::fakes::{FakeDns, Scenario, scenario_names};
 use dnstwist::testing::TestHooks;
 use dnstwist::{CliStyle, Format, Permutation, ScanOptions};
 use serde_json::{Map, Value, json};
@@ -32,14 +32,10 @@ pub fn net_only(scenario: &Scenario) -> bool {
 }
 
 fn names_where(keep: impl Fn(&Scenario) -> bool) -> Vec<String> {
-    let mut names: Vec<String> = std::fs::read_dir(scenario_dir())
-        .unwrap()
-        .map(|e| e.unwrap().file_name().into_string().unwrap())
-        .filter_map(|n| n.strip_suffix(".json").map(str::to_string))
+    scenario_names(false)
+        .into_iter()
         .filter(|n| keep(&Scenario::load(n)))
-        .collect();
-    names.sort();
-    names
+        .collect()
 }
 
 /// The names of the DNS-only scenarios, sorted.

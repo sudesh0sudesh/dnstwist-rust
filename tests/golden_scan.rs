@@ -579,15 +579,9 @@ fn printed(name: &str) -> String {
     }
 }
 
-/// Every scenario name, sorted.
+/// Every scan scenario name (not the `page_*` ones), sorted.
 fn all_scenarios() -> Vec<String> {
-    let mut names: Vec<String> = std::fs::read_dir(support::fakes::scenario_dir())
-        .unwrap()
-        .map(|e| e.unwrap().file_name().into_string().unwrap())
-        .filter_map(|n| n.strip_suffix(".json").map(str::to_string))
-        .collect();
-    names.sort();
-    names
+    support::fakes::scenario_names(false)
 }
 
 #[test]

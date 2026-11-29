@@ -1,0 +1,13 @@
+{
+ "scenario": "page_https_verify",
+ "timeout": 1.0,
+ "meta_limit": 9,
+ "error": "<urlopen error [SSL: CERTIFICATE_VERIFY_FAILED] certificate verify failed: self-signed certificate (_ssl.c:1011)>",
+ "error_type": "URLError",
+ "meta_hops": 0,
+ "requests": {
+  "secure.test:443": [
+   ""
+  ]
+ }
+}

@@ -1,0 +1,13 @@
+{
+ "name": "page_gzip_multi",
+ "url": "http://www.example.test/",
+ "verify": false,
+ "useragent": "Mozilla/5.0 (dnstwist-rust page test)",
+ "note": "Two gzip members: gzip.decompress joins them.",
+ "connect": {
+  "www.example.test:80": {
+   "kind": "http",
+   "response": "HTTP/1.1 200 OK\r\nContent-Length: 79\r\nConnection: close\r\n\r\n\u001f\u008b\b\u0000\u0000\u0000\u0000\u0000\u0000\u00ff\u00b3\u00c9(\u00c9\u00cd\u00b1K\u00cb,*.Q\u00c8M\u00cdMJ-R\u0000\u0000\u00e8R\u00e6a\u0013\u0000\u0000\u0000\u001f\u008b\b\u0000\u0000\u0000\u0000\u0000\u0000\u00ff+NM\u00ce\u00cfKQ\u00c8M\u00cdMJ-\u00b2\u00d1\u00cf(\u00c9\u00cd\u00b1\u0003\u0000\u00d9&\u008aM\u0014\u0000\u0000\u0000"
+  }
+ }
+}

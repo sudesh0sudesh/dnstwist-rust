@@ -1,0 +1,13 @@
+{
+ "name": "page_bad_status",
+ "url": "http://www.example.test/",
+ "verify": false,
+ "useragent": "Mozilla/5.0 (dnstwist-rust page test)",
+ "note": "A status line that is not HTTP: BadStatusLine (raw).",
+ "connect": {
+  "www.example.test:80": {
+   "kind": "http",
+   "response": "SPAM/1.1 200 OK\r\nContent-Length: 2\r\n\r\nhi"
+  }
+ }
+}

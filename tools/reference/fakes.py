@@ -2,7 +2,9 @@
 
 A scenario file (tools/reference/scenarios/*.json) describes everything the
 scanner may talk to. The same files drive the Rust fakes in
-tests/support/fakes.rs, so the conventions below are the contract:
+tests/support/fakes.rs, so the conventions below are the contract. Scan
+scenarios have every section; page scenarios (``page_*.json``, see
+golden.py ``gen_page``) have only ``connect``.
 
 * ``dns_servers``: a list; each entry is one fake DNS server (UDP and TCP on
   the same 127.0.0.1 port) mapping ``"<qname> <TYPE>"`` to a reply script.
@@ -22,8 +24,29 @@ tests/support/fakes.rs, so the conventions below are the contract:
   Every payload string (``response``, ``greeting``, ``replies``, WHOIS text)
   is a sequence of latin-1 code points sent as those raw bytes, so any byte
   sequence can be scripted.
-  - ``http``: reads the request up to the blank line, sends ``response``,
-    then closes.
+  Every endpoint records, per connection and in accept order, the raw bytes
+  it received (for TLS, the decrypted bytes; a failed handshake records
+  nothing, an empty entry).
+  - ``http``: reads the request up to the blank line and picks a route by
+    the request target exactly as sent (``/path?query``, or the whole URL in
+    a proxy's absolute-form request): ``routes[target]``, else
+    ``{"response": response}``. A route has ``response`` and optional
+    ``delay_ms`` (wait before answering), ``body_repeat``
+    (``{"chunk": <latin-1>, "times": n}``: ``chunk`` sent ``n`` times after
+    ``response``) and ``stall_after_headers`` (after sending, keep the
+    connection open and silent until the client closes it; the name says
+    what it is for: ``response`` is then usually just a head). Without a
+    stall the server closes after sending (TLS: close_notify first).
+    Optional ``tls: true`` serves TLS with tests/data/tls/{cert,key}.pem
+    (self-signed, SANs ``*.test``, ``localhost``, ``127.0.0.1``).
+  - ``proxy``: reads a request head and records it. ``CONNECT host:port``:
+    answers ``HTTP/1.1 200 Connection established`` and a blank line, then
+    tunnels raw bytes to the ``connect`` endpoint ``host:port``. Any other
+    method (absolute-form ``GET http://host[:port]/...``): forwards the
+    head unchanged to the endpoint for that URL's host and port (80 by
+    default) and tunnels the reply back. A target that is not a ``connect``
+    endpoint is closed without a reply. Only the head is recorded, never
+    the tunnelled bytes (the endpoint records those).
   - ``smtp``: sends ``greeting`` (nothing if empty) on accept; then for each
     line received sends the next entry of ``replies``. After
     ``stall_after`` replies (``0`` = right after the greeting; ``null`` =
@@ -34,15 +57,24 @@ tests/support/fakes.rs, so the conventions below are the contract:
     the endpoint's configured server name, i.e. the host part of its key.
 
 ``NetworkGuard`` replaces the socket entry points the scanner and dnspython
-use, so that nothing but these fakes is reachable (default deny).
+use, so that nothing but these fakes is reachable (default deny). A
+``connect`` key's host is also a name: ``getaddrinfo(host, port)`` answers
+it with its fake's 127.0.0.1 address, so urllib's ``create_connection``
+works unchanged.
 """
 
+import ctypes
+import ctypes.util
 import errno
+import os
 import selectors
 import socket
+import ssl
 import struct
 import threading
 import time
+import urllib.parse
+from pathlib import Path
 
 import dns.flags
 import dns.message
@@ -56,12 +88,17 @@ import dns.rrset
 LOOPBACK = "127.0.0.1"
 RCODES = ("NOERROR", "NXDOMAIN", "SERVFAIL", "REFUSED", "YXDOMAIN")
 DNS_FIELDS = {"rcode", "answer", "authority", "delay_ms", "truncate", "drop"}
+# kind -> (required fields, optional fields)
 KIND_FIELDS = {
-    "http": {"kind", "response"},
-    "smtp": {"kind", "greeting", "replies", "stall_after"},
-    "whois": {"kind"},
+    "http": ({"kind", "response"}, {"tls", "routes"}),
+    "smtp": ({"kind", "greeting", "replies", "stall_after"}, set()),
+    "whois": ({"kind"}, set()),
+    "proxy": ({"kind"}, set()),
 }
+ROUTE_FIELDS = ({"response"}, {"delay_ms", "stall_after_headers", "body_repeat"})
 TICK = 0.05  # every blocking wait in the fakes is sliced to notice stop()
+TLS_DIR = Path(__file__).resolve().parents[2] / "tests" / "data" / "tls"
+CONNECT_OK = b"HTTP/1.1 200 Connection established\r\n\r\n"
 
 # Originals, captured before any patching: the fakes themselves use these.
 _SOCKET_CONNECT = socket.socket.connect
@@ -95,8 +132,27 @@ def split_hostport(key):
     return host, int(port)
 
 
+def check_fields(where, obj, fields):
+    required, optional = fields
+    assert required <= set(obj) <= required | optional, "%s: fields %s" % (where, sorted(obj))
+
+
+def gai_strerror(code):
+    """The platform's gai_strerror(), as socket.gaierror's message uses it."""
+    libc = ctypes.CDLL(ctypes.util.find_library("c"))
+    libc.gai_strerror.restype = ctypes.c_char_p
+    libc.gai_strerror.argtypes = [ctypes.c_int]
+    return libc.gai_strerror(code).decode()
+
+
+def request_target(head):
+    """The request target of a request head, as sent (None if absent)."""
+    parts = head.split(b"\r\n", 1)[0].split(b" ")
+    return parts[1].decode("latin-1") if len(parts) >= 3 else None
+
+
 def validate_scenario(sc):
-    for i, table in enumerate(sc["dns_servers"]):
+    for i, table in enumerate(sc.get("dns_servers", [])):
         for key, entry in table.items():
             qname, rdtype = key.rsplit(" ", 1)
             assert key == dns_key(qname, rdtype), "dns key not canonical: %r" % key
@@ -108,11 +164,18 @@ def validate_scenario(sc):
                 parse_rr(line)
     for key, ep in sc["connect"].items():
         split_hostport(key)
-        kind = ep["kind"]
-        assert set(ep) == KIND_FIELDS[kind], "connect[%r]: fields %s" % (key, sorted(ep))
+        check_fields("connect[%r]" % key, ep, KIND_FIELDS[ep["kind"]])
         for text in [ep.get("response", ""), ep.get("greeting", "")] + ep.get("replies", []):
             latin1(text)
-    for key, text in sc["whois"].items():
+        assert ep.get("tls", False) in (True, False), key
+        for target, route in ep.get("routes", {}).items():
+            check_fields("connect[%r].routes[%r]" % (key, target), route, ROUTE_FIELDS)
+            latin1(route["response"])
+            rep = route.get("body_repeat")
+            if rep is not None:
+                assert set(rep) == {"chunk", "times"} and rep["times"] >= 0, (key, target)
+                latin1(rep["chunk"])
+    for key, text in sc.get("whois", {}).items():
         server, _, query = key.partition(" ")
         assert server and query, key
         assert "%s:43" % server in sc["connect"], "whois server not in connect: %s" % server
@@ -176,7 +239,18 @@ class _Server:
 
     def finish(self, conn):
         """Half-close, then wait for the peer to close, so unread request
-        bytes never turn our close into an RST that eats the reply."""
+        bytes never turn our close into an RST that eats the reply. TLS:
+        send close_notify, then wait (bounded) for the peer to close."""
+        if isinstance(conn, _Recorded):
+            conn = conn.sock
+        if isinstance(conn, ssl.SSLSocket):
+            conn.settimeout(1)
+            try:
+                conn.unwrap().close()
+            except (OSError, ValueError):
+                pass
+            conn.close()
+            return
         try:
             conn.shutdown(socket.SHUT_WR)
             deadline = time.monotonic() + 3
@@ -192,6 +266,25 @@ class _Server:
             t.join(5)
         alive = [t for t in self.threads if t.is_alive()]
         assert not alive, "fake server threads still running: %d" % len(alive)
+
+
+class _Recorded:
+    """A connection whose received bytes are appended to ``buf`` while
+    ``on`` is set; everything else is the wrapped socket's."""
+
+    def __init__(self, sock, buf):
+        self.sock = sock
+        self.buf = buf
+        self.on = True
+
+    def recv(self, n):
+        data = self.sock.recv(n)
+        if self.on:
+            self.buf += data
+        return data
+
+    def __getattr__(self, name):
+        return getattr(self.sock, name)
 
 
 def _bind_pair():
@@ -322,7 +415,14 @@ class FakeTcp(_Server):
         self.sock.listen(16)
         self.sock.settimeout(TICK)
         self.port = self.sock.getsockname()[1]
-        self.handler = {"http": self._http, "smtp": self._smtp, "whois": self._whois}[endpoint["kind"]]
+        self.handler = {"http": self._http, "smtp": self._smtp, "whois": self._whois,
+                        "proxy": self._proxy}[endpoint["kind"]]
+        self.tls = None
+        if endpoint.get("tls"):
+            self.tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+            self.tls.load_cert_chain(TLS_DIR / "cert.pem", TLS_DIR / "key.pem")
+        self.received = []  # one bytearray per connection, accept order
+        self.routes = {}  # the scenario's connect map, for proxies (FakeNet sets it)
 
     def start(self):
         self.spawn(self._loop)
@@ -337,22 +437,120 @@ class FakeTcp(_Server):
                     continue
                 self.note_peer(addr)
                 conn.settimeout(TICK)
-                self.spawn(self._serve, conn)
+                buf = bytearray()
+                with self.lock:
+                    self.received.append(buf)
+                self.spawn(self._serve, conn, buf)
         finally:
             self.sock.close()
 
-    def _serve(self, conn):
+    def _serve(self, conn, buf):
         try:
-            self.handler(conn)
+            if self.tls is not None:
+                conn.settimeout(3)
+                try:
+                    conn = self.tls.wrap_socket(conn, server_side=True)
+                except OSError:
+                    conn.close()  # failed handshake: nothing recorded
+                    return
+                conn.settimeout(TICK)
+            self.handler(_Recorded(conn, buf))
         except OSError:
             conn.close()
 
     def _http(self, conn):
-        self.recv_until(conn, b"\r\n\r\n", time.monotonic() + 3)
-        if not self.send(conn, latin1(self.ep["response"])):
+        head = self.recv_until(conn, b"\r\n\r\n", time.monotonic() + 3)
+        route = self.ep.get("routes", {}).get(request_target(head))
+        if route is None:
+            route = {"response": self.ep["response"]}
+        delay = route.get("delay_ms", 0) / 1000.0
+        if delay and self.stop_event.wait(delay):
+            conn.close()
+            return
+        if not self.send(conn, latin1(route["response"])):
+            conn.close()
+            return
+        rep = route.get("body_repeat")
+        if rep:
+            chunk = latin1(rep["chunk"])
+            for _ in range(rep["times"]):
+                if self.stop_event.is_set() or not self.send(conn, chunk):
+                    conn.close()
+                    return
+        if route.get("stall_after_headers"):
+            while self.recv_some(conn):
+                pass  # silent until the client closes (or stop)
             conn.close()
             return
         self.finish(conn)
+
+    def _proxy(self, conn):
+        head = self.recv_until(conn, b"\r\n\r\n", time.monotonic() + 3)
+        conn.on = False  # the head only; the target endpoint records the rest
+        first = head.split(b"\r\n", 1)[0].decode("latin-1").split(" ")
+        if len(first) < 3:
+            conn.close()
+            return
+        method, target = first[0], first[1]
+        if method == "CONNECT":
+            host, port = split_hostport(target)
+            forward = head[head.find(b"\r\n\r\n") + 4:]
+        else:
+            netloc = urllib.parse.urlsplit(target).netloc
+            host, sep, port = netloc.rpartition(":")
+            if not sep or not port.isdigit():
+                host, port = netloc, "80"
+            port = int(port)
+            forward = head
+        fake = self.routes.get((host, port))
+        if fake is None:
+            conn.close()
+            return
+        if method == "CONNECT" and not self.send(conn, CONNECT_OK):
+            conn.close()
+            return
+        upstream = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        upstream.settimeout(3)
+        try:
+            _SOCKET_CONNECT(upstream, (LOOPBACK, fake))
+            if forward:
+                upstream.sendall(forward)
+        except OSError:
+            upstream.close()
+            conn.close()
+            return
+        self._splice(conn.sock, upstream)
+
+    def _splice(self, a, b):
+        """Copy bytes both ways until both sides have closed (a side's EOF
+        is passed on as a half-close) or the server stops."""
+        sel = selectors.DefaultSelector()
+        peer = {a: b, b: a}
+        for s in (a, b):
+            s.settimeout(TICK)
+            sel.register(s, selectors.EVENT_READ)
+        try:
+            while len(sel.get_map()) and not self.stop_event.is_set():
+                for key, _ in sel.select(TICK):
+                    src = key.fileobj
+                    try:
+                        data = src.recv(65536)
+                    except socket.timeout:
+                        continue
+                    except OSError:
+                        data = b""
+                    if not data:
+                        sel.unregister(src)
+                        try:
+                            peer[src].shutdown(socket.SHUT_WR)
+                        except OSError:
+                            pass
+                    elif not self.send(peer[src], data):
+                        return
+        finally:
+            sel.close()
+            a.close()
+            b.close()
 
     def _smtp(self, conn):
         greeting = self.ep["greeting"]
@@ -401,11 +599,15 @@ class FakeNet:
 
     def __init__(self, scenario):
         validate_scenario(scenario)
-        self.dns = [FakeDns(t) for t in scenario["dns_servers"]]
+        self.dns = [FakeDns(t) for t in scenario.get("dns_servers", [])]
         self.tcp = {}
+        self.keys = {}
         for key, ep in sorted(scenario["connect"].items()):
             host, port = split_hostport(key)
-            self.tcp[(host, port)] = FakeTcp(host, ep, scenario["whois"])
+            self.tcp[(host, port)] = FakeTcp(host, ep, scenario.get("whois", {}))
+            self.keys[(host, port)] = key
+        for s in self.tcp.values():
+            s.routes = self.connect_map
 
     def __enter__(self):
         for s in self.dns + list(self.tcp.values()):
@@ -425,6 +627,11 @@ class FakeNet:
     def connect_map(self):
         return {k: s.port for k, s in self.tcp.items()}
 
+    def requests(self):
+        """``connect`` key -> the raw bytes received on each connection, in
+        accept order (read after the servers have stopped)."""
+        return {self.keys[k]: [bytes(b) for b in s.received] for k, s in self.tcp.items()}
+
     def peers(self):
         out = []
         for s in self.dns + list(self.tcp.values()):
@@ -436,25 +643,38 @@ class NetworkGuard:
     """Default-deny routing of every outbound socket operation.
 
     * ``socket.connect``/``connect_ex``: ``(host, port)`` found in the
-      scenario's connect map goes to that fake; ``127.0.0.1:<fake DNS
-      port>`` (dnspython's TCP fallback) passes; anything else is refused
-      with ``ConnectionRefusedError`` and logged as denied.
+      scenario's connect map goes to that fake; ``127.0.0.1:<fake port>``
+      (a fake TCP endpoint, or dnspython's TCP fallback to a fake DNS
+      server) passes; anything else is refused with
+      ``ConnectionRefusedError`` and logged as denied.
     * ``socket.sendto`` (dnspython UDP, unconnected sockets): only to
       ``127.0.0.1:<fake DNS port>``; anything else is a violation.
-    * ``getaddrinfo``/``gethostbyname*``: only the literal ``127.0.0.1``;
-      anything else is a violation (a name lookup would leave the host).
+    * ``getaddrinfo(host, port)`` with ``(host, port)`` in the connect map
+      answers ``127.0.0.1:<that fake's port>`` (one AF_INET/SOCK_STREAM
+      entry) and is logged as resolved; the literal ``127.0.0.1`` is
+      resolved for real. ``gethostbyname*`` resolve only ``127.0.0.1``.
+      Any other lookup is a violation (it would leave the host).
+
+    ``page=True`` (page goldens) makes the failures look like the real
+    thing instead: an unknown name raises ``socket.gaierror(EAI_NONAME,
+    gai_strerror(EAI_NONAME))`` and is logged as unresolved, not as a
+    violation, and a denied connection raises ``ConnectionRefusedError``
+    with ``os.strerror(ECONNREFUSED)``.
 
     Every routed connection and every violation is logged; ``check()``
     asserts that each connection went to a fake on 127.0.0.1 and that there
     were no violations.
     """
 
-    def __init__(self, net):
+    def __init__(self, net, page=False):
         self.routes = net.connect_map
         self.dns_ports = set(net.dns_ports)
         self.fake_ports = self.dns_ports | set(self.routes.values())
+        self.page = page
         self.connected = []  # (requested, actual)
         self.denied = []
+        self.resolved = []  # (host, port)
+        self.unresolved = []  # (function, host), page mode only
         self.violations = []
         self.lock = threading.Lock()
 
@@ -462,9 +682,21 @@ class NetworkGuard:
         host, port = address[0], address[1]
         if (host, port) in self.routes:
             return (LOOPBACK, self.routes[(host, port)])
-        if host == LOOPBACK and port in self.dns_ports:
+        if host == LOOPBACK and port in self.fake_ports:
             return (LOOPBACK, port)
         return None
+
+    def _unknown(self, what, host):
+        if self.page:
+            self._log(self.unresolved, (what, host))
+            raise socket.gaierror(socket.EAI_NONAME, gai_strerror(socket.EAI_NONAME))
+        self._log(self.violations, (what, repr(host)))
+        raise socket.gaierror(socket.EAI_NONAME, "denied by NetworkGuard")
+
+    def _refused(self):
+        if self.page:
+            return ConnectionRefusedError(errno.ECONNREFUSED, os.strerror(errno.ECONNREFUSED))
+        return ConnectionRefusedError(errno.ECONNREFUSED, "denied by NetworkGuard")
 
     def _log(self, bucket, item):
         with self.lock:
@@ -477,7 +709,7 @@ class NetworkGuard:
             actual = guard._route(address)
             if actual is None:
                 guard._log(guard.denied, tuple(address[:2]))
-                raise ConnectionRefusedError(errno.ECONNREFUSED, "denied by NetworkGuard")
+                raise guard._refused()
             guard._log(guard.connected, (tuple(address[:2]), actual))
             return _SOCKET_CONNECT(sock, actual)
 
@@ -500,15 +732,25 @@ class NetworkGuard:
         def lookup(orig, what):
             def wrapped(host, *args, **kwargs):
                 if host != LOOPBACK:
-                    guard._log(guard.violations, (what, repr(host)))
-                    raise socket.gaierror(socket.EAI_NONAME, "denied by NetworkGuard")
+                    guard._unknown(what, host)
                 return orig(host, *args, **kwargs)
             return wrapped
+
+        def getaddrinfo(host, port, *args, **kwargs):
+            if host == LOOPBACK:
+                return _GETADDRINFO(host, port, *args, **kwargs)
+            if isinstance(port, str) and port.isdigit():
+                port = int(port)
+            fake = guard.routes.get((host, port))
+            if fake is None:
+                guard._unknown("getaddrinfo", host)
+            guard._log(guard.resolved, (host, port))
+            return [(socket.AF_INET, socket.SOCK_STREAM, socket.IPPROTO_TCP, "", (LOOPBACK, fake))]
 
         socket.socket.connect = connect
         socket.socket.connect_ex = connect_ex
         socket.socket.sendto = sendto
-        socket.getaddrinfo = lookup(_GETADDRINFO, "getaddrinfo")
+        socket.getaddrinfo = getaddrinfo
         socket.gethostbyname = lookup(_GETHOSTBYNAME, "gethostbyname")
         socket.gethostbyname_ex = lookup(_GETHOSTBYNAME_EX, "gethostbyname_ex")
         return self

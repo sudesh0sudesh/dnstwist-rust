@@ -15,6 +15,12 @@ rewrites only tests/golden/scan/ from tools/reference/scenarios/*.json: each
 scenario runs upstream's Scanner and run() steps against the scripted fakes
 in fakes.py, with every socket operation confined to them on 127.0.0.1.
 
+    ... golden.py --upstream DEST --out tests/golden --page-only [--scenario NAME]
+
+rewrites only tests/golden/page/ from tools/reference/scenarios/page_*.json:
+upstream's UrlOpener fetching each scenario's URL from the same fakes, with
+the raw request bytes every fake received (see gen_page).
+
     ... golden.py --upstream DEST --out tests/golden --signals-only
 
 rewrites only tests/golden/signals.json: upstream's CLI interrupted by
@@ -683,6 +689,7 @@ def gen_cli(M, script, out):
 # ---------------------------------------------------------------- scan
 
 SCENARIOS = HERE / "scenarios"
+PAGE_PREFIX = "page_"  # page scenarios share the directory (gen_page)
 # Fixture tunables (upstream's environment-variable names); HTTP is unused
 # here (no LSH) and stays at its default.
 SCAN_TUNABLES = {
@@ -948,7 +955,7 @@ EXPECT_RUST_DIFF = {"null_mx_banners", "mxcheck_reject_rcpt"}
 
 def gen_scan(M, out, only=None):
     pristine_whois = dict(M.Whois.WHOIS_TLD)
-    paths = sorted(SCENARIOS.glob("*.json"))
+    paths = sorted(p for p in SCENARIOS.glob("*.json") if not p.name.startswith(PAGE_PREFIX))
     assert paths, "no scenarios"
     count = 0
     for path in paths:
@@ -1846,6 +1853,110 @@ def gen_proxy(out):
     return len(environment) + len(sysconf) + len(scutil) + len(dispatch)
 
 
+# ---------------------------------------------------------------- page
+
+# Upstream's UrlOpener (L274-316) on CPython 3.12.16's urllib, against the
+# fakes of tools/reference/scenarios/page_*.json under NetworkGuard(page=True).
+# Each run passes upstream's arguments: timeout PAGE_TIMEOUT (the scanner
+# passes REQUEST_TIMEOUT_HTTP), headers {'user-agent': <useragent>} and the
+# scenario's verify. urllib.request.getproxies() returns the scenario's
+# ``proxies`` (default {}) and proxy_bypass(host) is
+# proxy_bypass_environment(host, proxies), so the machine's proxy settings
+# never leak in.
+#
+# Upstream follows a meta refresh by calling self.__init__ again, without
+# limit. UrlOpener.__init__ is wrapped with a call counter: calls 1 to
+# PAGE_META_LIMIT + 1 (the fetch and PAGE_META_LIMIT refreshes) run
+# upstream's code; a further call returns at once without fetching and is
+# recorded as ``meta_cut`` (the URL it was given). The object then keeps the
+# state of the last page fetched, and every enclosing __init__ frame
+# re-normalises that page's content, as an unwound recursion would.
+# ``meta_hops`` is the number of refreshes fetched.
+
+PAGE_TIMEOUT = 1.0
+PAGE_META_LIMIT = 9
+PAGE_KEYS = ({"name", "url", "verify", "useragent", "connect"},
+             {"proxies", "deviation", "note"})
+
+
+def load_page_scenario(path):
+    sc = json.loads(path.read_text(encoding="utf-8"))
+    fakes.check_fields(path.name, sc, PAGE_KEYS)
+    assert sc["name"] == path.stem, path.name
+    assert sc["verify"] in (True, False), path.name
+    assert sc.get("deviation") in (None, 7, 22), path.name
+    for k, v in sc.get("proxies", {}).items():
+        assert isinstance(k, str) and isinstance(v, str), path.name
+    return sc
+
+
+def capture_page(M, sc):
+    import urllib.request as ur
+    proxies = dict(sc.get("proxies", {}))
+    calls = {"n": 0, "cut": None}
+    orig_init = M.UrlOpener.__init__
+
+    def init(self, url, *args, **kwargs):
+        calls["n"] += 1
+        if calls["n"] > PAGE_META_LIMIT + 1:
+            calls["cut"] = url
+            return
+        orig_init(self, url, *args, **kwargs)
+
+    errors = []
+    saved = (ur.getproxies, ur.proxy_bypass, threading.excepthook)
+    threading.excepthook = lambda a: errors.append(a)
+    ur.getproxies = lambda: dict(proxies)
+    ur.proxy_bypass = lambda host: ur.proxy_bypass_environment(host, dict(proxies))
+    M.UrlOpener.__init__ = init
+    try:
+        with fakes.FakeNet(sc) as net:
+            guard = fakes.NetworkGuard(net, page=True)
+            with guard:
+                try:
+                    r = M.UrlOpener(sc["url"], timeout=PAGE_TIMEOUT,
+                                    headers={"user-agent": sc["useragent"]}, verify=sc["verify"])
+                except Exception as e:
+                    result = {"error": str(e), "error_type": type(e).__name__}
+                else:
+                    result = {"url": r.url, "code": r.code, "reason": r.reason,
+                              "content_b64": b64(r.content),
+                              "normalized_b64": b64(r.normalized_content)}
+        guard.check(net)
+    finally:
+        ur.getproxies, ur.proxy_bypass, threading.excepthook = saved
+        M.UrlOpener.__init__ = orig_init
+    assert not errors, "thread raised: %r" % [(e.exc_type, e.exc_value) for e in errors]
+
+    fixture = {"scenario": sc["name"], "timeout": PAGE_TIMEOUT, "meta_limit": PAGE_META_LIMIT}
+    fixture.update(result)
+    fixture["meta_hops"] = min(calls["n"], PAGE_META_LIMIT + 1) - 1
+    if calls["cut"] is not None:
+        fixture["meta_cut"] = calls["cut"]
+    fixture["requests"] = {k: [b64(x) for x in v] for k, v in sorted(net.requests().items())}
+    if guard.unresolved:
+        fixture["unresolved"] = [list(x) for x in guard.unresolved]
+    if guard.denied:
+        fixture["denied"] = [list(x) for x in guard.denied]
+    print("  %-28s %s" % (sc["name"], result.get("error_type") or result["code"]), file=sys.stderr)
+    return fixture
+
+
+def gen_page(M, out, only=None):
+    paths = sorted(SCENARIOS.glob(PAGE_PREFIX + "*.json"))
+    assert paths, "no page scenarios"
+    count = 0
+    for path in paths:
+        sc = load_page_scenario(path)
+        if only and sc["name"] not in only:
+            continue
+        fixture = capture_page(M, sc)
+        write_text(out / "page" / (sc["name"] + ".json"),
+                   json.dumps(fixture, ensure_ascii=False, indent=1) + "\n")
+        count += 1
+    return count
+
+
 # ---------------------------------------------------------------- signals
 
 # Upstream's CLI as a script (``__main__``, so an uncaught KeyboardInterrupt
@@ -1927,7 +2038,9 @@ def main():
     ap.add_argument("--out", required=True)
     ap.add_argument("--cli-only", action="store_true")
     ap.add_argument("--scan-only", action="store_true", help="only write tests/golden/scan")
-    ap.add_argument("--scenario", action="append", help="with --scan-only: just these scenarios")
+    ap.add_argument("--scenario", action="append",
+                    help="with --scan-only or --page-only: just these scenarios")
+    ap.add_argument("--page-only", action="store_true", help="only write tests/golden/page")
     ap.add_argument("--signals-only", action="store_true", help="only write tests/golden/signals.json")
     ap.add_argument("--lsh-only", action="store_true",
                     help="only write tests/golden/lsh and (always in this repository) "
@@ -1948,6 +2061,9 @@ def main():
         return
     if a.scan_only:
         print("%-12s %d" % ("scan", gen_scan(M, out, a.scenario)))
+        return
+    if a.page_only:
+        print("%-12s %d" % ("page", gen_page(M, out, a.scenario)))
         return
     if a.signals_only:
         print("%-12s %d" % ("signals", gen_signals(script, out)))
@@ -1976,6 +2092,7 @@ def main():
     counts["format rows"] = gen_format(M, out)
     counts["cli"] = gen_cli(M, script, out)
     counts["scan"] = gen_scan(M, out)
+    counts["page"] = gen_page(M, out)
     counts["signals"] = gen_signals(script, out)
     counts["lsh"] = gen_lsh(M, out)
     counts["phash"] = run_phash(a)

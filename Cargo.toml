@@ -45,4 +45,7 @@ test-hooks = ["dep:serde"]
 opt-level = 1
 
 [dev-dependencies]
+# The TLS fakes in tests/support/fakes.rs (ring only, as ureq uses it; PEM
+# parsing through rustls::pki_types).
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 sha2 = "0.11.2"

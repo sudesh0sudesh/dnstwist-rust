@@ -1,0 +1,48 @@
+{
+ "name": "page_redirect_max",
+ "url": "http://www.example.test/r0",
+ "verify": false,
+ "useragent": "Mozilla/5.0 (dnstwist-rust page test)",
+ "note": "11 redirects (/r0 to /r11): the 11th exceeds max_redirections (10).",
+ "connect": {
+  "www.example.test:80": {
+   "kind": "http",
+   "response": "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: 2581\r\nConnection: close\r\n\r\n<html><head><title>Example page lorem ipsum lorem ipsum lorem ipsum lorem ipsum lorem ipsum lorem ipsum lorem ipsum lorem ipsum lorem ipsum lorem ipsum lorem ipsum lorem ipsum lorem ipsum lorem ipsum lorem ipsum lorem ipsum lorem ipsum lorem ipsum lorem ipsum lorem ipsum lorem ipsum lorem ipsum lorem ipsum lorem ipsum lorem ipsum lorem ipsum lorem ipsum lorem ipsum lorem ipsum lorem ipsum lorem ipsum lorem ipsum lorem ipsum lorem ipsum lorem ipsum lorem ipsum lorem ipsum lorem ipsum lorem ipsum lorem ipsum lorem ipsum lorem ipsum lorem ipsum lorem ipsum lorem ipsum lorem ipsum lorem ipsum lorem ipsum lorem ipsum lorem ipsum lorem ipsum lorem ipsum lorem ipsum lorem ipsum lorem ipsum lorem ipsum lorem ipsum lorem ipsum lorem ipsum lorem ipsum lorem ipsum lorem ipsum lorem ipsum lorem ipsum lorem ipsum lorem ipsum lorem ipsum lorem ipsum lorem ipsum lorem ipsum lorem ipsum lorem ipsum lorem ipsum lorem ipsum lorem ipsum lorem ipsum lorem ipsum lorem ipsum lorem ipsum lorem ipsum lorem ipsum lorem ipsum lorem ipsum lorem ipsum lorem ipsum lorem ipsum lorem ipsum lorem ipsum lorem ipsum lorem ipsum lorem ipsum lorem ipsum lorem ipsum lorem ipsum lorem ipsum lorem ipsum lorem ipsum lorem ipsum lorem ipsum lorem ipsum </title></head><body><p>Example page lorem ipsum lorem ipsum lorem ipsum lorem ipsum lorem ipsum lorem ipsum lorem ipsum lorem ipsum lorem ipsum lorem ipsum lorem ipsum lorem ipsum lorem ipsum lorem ipsum lorem ipsum lorem ipsum lorem ipsum lorem ipsum lorem ipsum lorem ipsum lorem ipsum lorem ipsum lorem ipsum lorem ipsum lorem ipsum lorem ipsum lorem ipsum lorem ipsum lorem ipsum lorem ipsum lorem ipsum lorem ipsum lorem ipsum lorem ipsum lorem ipsum lorem ipsum lorem ipsum lorem ipsum lorem ipsum lorem ipsum lorem ipsum lorem ipsum lorem ipsum lorem ipsum lorem ipsum lorem ipsum lorem ipsum lorem ipsum lorem ipsum lorem ipsum lorem ipsum lorem ipsum lorem ipsum lorem ipsum lorem ipsum lorem ipsum lorem ipsum lorem ipsum lorem ipsum lorem ipsum lorem ipsum lorem ipsum lorem ipsum lorem ipsum lorem ipsum lorem ipsum lorem ipsum lorem ipsum lorem ipsum lorem ipsum lorem ipsum lorem ipsum lorem ipsum lorem ipsum lorem ipsum lorem ipsum lorem ipsum lorem ipsum lorem ipsum lorem ipsum lorem ipsum lorem ipsum lorem ipsum lorem ipsum lorem ipsum lorem ipsum lorem ipsum lorem ipsum lorem ipsum lorem ipsum lorem ipsum lorem ipsum lorem ipsum lorem ipsum lorem ipsum lorem ipsum lorem ipsum lorem ipsum lorem ipsum lorem ipsum </p><a href=\"/login\">Login</a> <img src=\"/logo.png\"> <div style=\"background: url(/bg.png)\">x</div></body></html>",
+   "routes": {
+    "/r0": {
+     "response": "HTTP/1.1 302 Found\r\nLocation: /r1\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+    },
+    "/r1": {
+     "response": "HTTP/1.1 302 Found\r\nLocation: /r2\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+    },
+    "/r2": {
+     "response": "HTTP/1.1 302 Found\r\nLocation: /r3\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+    },
+    "/r3": {
+     "response": "HTTP/1.1 302 Found\r\nLocation: /r4\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+    },
+    "/r4": {
+     "response": "HTTP/1.1 302 Found\r\nLocation: /r5\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+    },
+    "/r5": {
+     "response": "HTTP/1.1 302 Found\r\nLocation: /r6\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+    },
+    "/r6": {
+     "response": "HTTP/1.1 302 Found\r\nLocation: /r7\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+    },
+    "/r7": {
+     "response": "HTTP/1.1 302 Found\r\nLocation: /r8\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+    },
+    "/r8": {
+     "response": "HTTP/1.1 302 Found\r\nLocation: /r9\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+    },
+    "/r9": {
+     "response": "HTTP/1.1 302 Found\r\nLocation: /r10\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+    },
+    "/r10": {
+     "response": "HTTP/1.1 302 Found\r\nLocation: /r11\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+    }
+   }
+  }
+ }
+}

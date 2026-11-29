@@ -1,0 +1,13 @@
+{
+ "name": "page_404_reason",
+ "url": "http://www.example.test/",
+ "verify": false,
+ "useragent": "Mozilla/5.0 (dnstwist-rust page test)",
+ "note": "The server's own reason phrase.",
+ "connect": {
+  "www.example.test:80": {
+   "kind": "http",
+   "response": "HTTP/1.1 404 Gone Fishing\r\nContent-Length: 169\r\nConnection: close\r\n\r\n<html><head><title>missing</title></head><body><p>missing</p><a href=\"/login\">Login</a> <img src=\"/logo.png\"> <div style=\"background: url(/bg.png)\">x</div></body></html>"
+  }
+ }
+}

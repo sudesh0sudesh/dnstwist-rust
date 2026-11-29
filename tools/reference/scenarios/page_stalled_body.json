@@ -1,0 +1,19 @@
+{
+ "name": "page_stalled_body",
+ "url": "http://www.example.test/",
+ "verify": false,
+ "useragent": "Mozilla/5.0 (dnstwist-rust page test)",
+ "note": "Headers and 10 of 100 body bytes, then silence: r.read() times out (raw TimeoutError).",
+ "connect": {
+  "www.example.test:80": {
+   "kind": "http",
+   "response": "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: 2855\r\nConnection: close\r\n\r\n<html><head><title>fallback fallback fallback fallback fallback fallback fallback fallback fallback fallback fallback fallback fallback fallback fallback fallback fallback fallback fallback fallback fallback fallback fallback fallback fallback fallback fallback fallback fallback fallback fallback fallback fallback fallback fallback fallback fallback fallback fallback fallback fallback fallback fallback fallback fallback fallback fallback fallback fallback fallback fallback fallback fallback fallback fallback fallback fallback fallback fallback fallback fallback fallback fallback fallback fallback fallback fallback fallback fallback fallback fallback fallback fallback fallback fallback fallback fallback fallback fallback fallback fallback fallback fallback fallback fallback fallback fallback fallback fallback fallback fallback fallback fallback fallback fallback fallback fallback fallback fallback fallback fallback fallback fallback fallback fallback fallback fallback fallback fallback fallback fallback fallback fallback fallback fallback fallback fallback fallback fallback fallback fallback fallback fallback fallback fallback fallback fallback fallback fallback fallback fallback fallback fallback fallback fallback fallback fallback fallback fallback fallback fallback fallback fallback fallback fallback fallback fallback fallback fallback fallback </title></head><body><p>fallback fallback fallback fallback fallback fallback fallback fallback fallback fallback fallback fallback fallback fallback fallback fallback fallback fallback fallback fallback fallback fallback fallback fallback fallback fallback fallback fallback fallback fallback fallback fallback fallback fallback fallback fallback fallback fallback fallback fallback fallback fallback fallback fallback fallback fallback fallback fallback fallback fallback fallback fallback fallback fallback fallback fallback fallback fallback fallback fallback fallback fallback fallback fallback fallback fallback fallback fallback fallback fallback fallback fallback fallback fallback fallback fallback fallback fallback fallback fallback fallback fallback fallback fallback fallback fallback fallback fallback fallback fallback fallback fallback fallback fallback fallback fallback fallback fallback fallback fallback fallback fallback fallback fallback fallback fallback fallback fallback fallback fallback fallback fallback fallback fallback fallback fallback fallback fallback fallback fallback fallback fallback fallback fallback fallback fallback fallback fallback fallback fallback fallback fallback fallback fallback fallback fallback fallback fallback fallback fallback fallback fallback fallback fallback fallback fallback fallback fallback fallback fallback </p><a href=\"/login\">Login</a> <img src=\"/logo.png\"> <div style=\"background: url(/bg.png)\">x</div></body></html>",
+   "routes": {
+    "/": {
+     "response": "HTTP/1.1 200 OK\r\nContent-Length: 100\r\nConnection: close\r\n\r\n0123456789",
+     "stall_after_headers": true
+    }
+   }
+  }
+ }
+}

@@ -1,0 +1,13 @@
+{
+ "scenario": "page_gzip_corrupt",
+ "timeout": 1.0,
+ "meta_limit": 9,
+ "error": "Compressed file ended before the end-of-stream marker was reached",
+ "error_type": "EOFError",
+ "meta_hops": 0,
+ "requests": {
+  "www.example.test:80": [
+   "R0VUIC8gSFRUUC8xLjENCkhvc3Q6IHd3dy5leGFtcGxlLnRlc3QNCkFjY2VwdDogdGV4dC9odG1sLGFwcGxpY2F0aW9uL3hodG1sK3htbCxhcHBsaWNhdGlvbi94bWw7cT0wLjkNCkFjY2VwdC1FbmNvZGluZzogZ3ppcCxpZGVudGl0eQ0KQWNjZXB0LUxhbmd1YWdlOiBlbi1HQixlbi1VUztxPTAuOSxlbjtxPTAuOA0KVXNlci1BZ2VudDogTW96aWxsYS81LjAgKGRuc3R3aXN0LXJ1c3QgcGFnZSB0ZXN0KQ0KQ29ubmVjdGlvbjogY2xvc2UNCg0K"
+  ]
+ }
+}
