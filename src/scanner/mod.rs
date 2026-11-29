@@ -5,7 +5,10 @@
 //! - `geoip`: GeoIP country lookups;
 //! - `registration`: RDAP and WHOIS for `-w` (deviations 6, 7);
 //! - `health`: DNS health handling (deviation 20);
+//! - `http`: the `UrlOpener` port (page normalisation, meta refresh);
+//! - `lsh`: the ssdeep and TLSH page digests for `--lsh`;
 //! - `net`: the connect and sliced-wait helpers;
+//! - `py_word`: generated Python `re` tables for the meta-refresh pattern;
 //! - `options`: [`ScanOptions`], [`Tunables`] and the test hooks;
 //! - this module: [`Scanner`], its worker pool and the per-domain pipeline.
 //!
@@ -54,11 +57,15 @@ pub(crate) mod banner;
 pub(crate) mod dns;
 pub(crate) mod geoip;
 pub(crate) mod health;
+pub(crate) mod http;
+pub(crate) mod lsh;
 pub(crate) mod net;
 pub(crate) mod options;
+pub(crate) mod py_word;
 pub(crate) mod registration;
 
 pub use geoip::default_geoip_path;
+pub use lsh::{ssdeep_compare, ssdeep_hash, tlsh_diff, tlsh_hash, tlsh_score};
 pub use options::{ScanOptions, Tunables};
 pub(crate) use registration::fill_registration_debug;
 pub use registration::{MAX_WHOIS_AT_ONCE, Registration, fill_registration};

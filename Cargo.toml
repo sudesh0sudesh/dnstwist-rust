@@ -15,6 +15,8 @@ name = "dnstwist-rust"
 path = "src/main.rs"
 
 [dependencies]
+# TLSH as py-tlsh 5.0.0 computes it (128 buckets, 1-byte checksum); no SIMD.
+fast-tlsh = { version = "0.1.10", default-features = false, features = ["easy-functions", "opt-default"] }
 getrandom = "0.4"
 hickory-proto = { version = "0.26.4", default-features = false, features = ["std"] }
 libc = "0.2"

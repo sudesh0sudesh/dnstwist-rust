@@ -19,6 +19,13 @@ in fakes.py, with every socket operation confined to them on 127.0.0.1.
 
 rewrites only tests/golden/signals.json: upstream's CLI interrupted by
 SIGINT and SIGTERM mid-scan, its DNS on a silent loopback socket.
+
+    ... golden.py --upstream DEST --out tests/golden --lsh-only
+
+rewrites only tests/golden/lsh/ (ppdeep 20260221, py-tlsh 5.0.0 and
+UrlOpener's page normalisation and meta-refresh pattern, on inputs from a
+seeded random.Random) and src/scanner/py_word.rs (Python's `re` `\\w` and
+case-insensitive letter tables for that pattern).
 """
 
 import argparse
@@ -29,6 +36,7 @@ import importlib.util
 import json
 import os
 import queue
+import random
 import re
 import subprocess
 import sys
@@ -935,6 +943,383 @@ def gen_scan(M, out, only=None):
     return count
 
 
+# ---------------------------------------------------------------- lsh
+
+# Upstream's meta-refresh pattern (UrlOpener, L297), checked against the
+# pinned source in gen_lsh.
+META_PATTERN = r'<meta[^>]*?url=(https?://[\w.,?!:;/*#@$&+=[\]()%~-]*?)"'
+# The pattern's non-\w class members and its literal letters.
+META_CLASS_EXTRA = ".,?!:;/*#@$&+=[]()%~-"
+META_LETTERS = "aehlmprstu"
+PY_WORD_RS = REPO / "src" / "scanner" / "py_word.rs"
+LSH_WORDS = [
+    "the", "login", "account", "secure", "bank", "verify", "password",
+    "update", "click", "here", "welcome", "to", "your", "online", "service",
+    "<div>", "</div>", "<p>", "</p>", "<a href=\"/x\">", "</a>", "&nbsp;",
+    "2026", "contact", "support", "privacy", "terms", "help", "home",
+]
+
+
+def b64(data):
+    return base64.b64encode(data).decode("ascii")
+
+
+def write_sections(path, sections):
+    """A JSON object of named arrays, one array element per line."""
+    body = ",\n".join(
+        "%s: [\n%s\n]" % (jline(name), ",\n".join(jline(x) for x in items))
+        for name, items in sections)
+    write_text(path, "{\n" + body + "\n}\n")
+
+
+def lsh_text(rnd, n):
+    """n bytes of seeded HTML-like text."""
+    parts, size = [], 0
+    while size < n:
+        w = rnd.choice(LSH_WORDS)
+        if rnd.random() < 0.1:
+            w = '<span class="c%d">%s</span>' % (rnd.randrange(1000), w)
+        parts.append(w)
+        size += len(w) + 1
+    return " ".join(parts).encode()[:n]
+
+
+def lsh_inputs(rnd):
+    out = [b""]
+    out += [rnd.randbytes(n) for n in range(1, 131)]
+    out += [rnd.randbytes(n) for n in (4095, 4096, 4097, 8191, 8192)]
+    # low entropy, runs longer than 3, and all-zero data (rolling hash 0)
+    out += [b"a" * n for n in (3, 4, 7, 49, 50, 51, 64, 100, 200, 1000, 5000)]
+    out += [b"\x00" * n for n in (1, 6, 7, 64, 100, 4096, 10000)]
+    out += [b"ab" * 100, b"abc" * 50, b"aaaab" * 300, b"\xff" * 192 + b"x",
+            b"abcd" * 25, b"0123456789" * 30]
+    # data ending in 6 and 7 zero bytes: the rolling hash is 0 only after 7
+    out += [rnd.randbytes(500) + b"\x00" * k for k in (6, 7, 8)]
+    out += [rnd.randbytes(5000) + b"\x00" * k for k in (6, 7)]
+    html = b'<html><head><title>t</title></head><body><a href="/x">hello</a></body></html>\n'
+    out += [html * k for k in (1, 2, 5, 20, 100, 400)]
+    # TLSH length boundaries with high variance
+    out += [rnd.randbytes(n) for n in (49, 50, 51)]
+    out += [lsh_text(rnd, n) for n in (49, 50, 51)]
+    for n in (64, 100, 191, 192, 193, 300, 383, 384, 385, 500, 767, 768, 769,
+              1000, 1536, 2000, 3000, 3072, 5000, 6144, 10000, 12288, 20000,
+              24576, 30000, 49152, 100000):
+        out.append(lsh_text(rnd, n))
+    for n in (192, 193, 384, 385, 768, 1536, 3072, 6144, 12288, 24576, 49152,
+              65535, 65536, 65537, 262144):
+        out.append(rnd.randbytes(n))
+    return out
+
+
+def lsh_edit(rnd, data, kind, k):
+    b = bytearray(data)
+    for _ in range(k):
+        i = rnd.randrange(len(b) + (kind == "insert"))
+        if kind == "replace":
+            b[i] = rnd.randrange(256)
+        elif kind == "insert":
+            b[i:i] = rnd.randbytes(rnd.randrange(1, 8))
+        elif kind == "delete":
+            del b[i:i + rnd.randrange(1, 8)]
+    return bytes(b)
+
+
+def lsh_data_pairs(rnd):
+    pairs = []
+    sizes = (300, 600, 1000, 2000, 4000, 8000, 16000, 50000)
+    for n in sizes:  # near-duplicates by small edits
+        base = lsh_text(rnd, n)
+        for kind in ("replace", "insert", "delete"):
+            for k in (1, 3, 10, 40):
+                pairs.append((base, lsh_edit(rnd, base, kind, k)))
+        pairs.append((base, base + lsh_text(rnd, n // 10)))
+        pairs.append((base, base[: n - n // 10]))
+        pairs.append((base, base[n // 3:]))
+    for n in sizes:  # unrelated
+        pairs.append((lsh_text(rnd, n), lsh_text(rnd, n)))
+        pairs.append((rnd.randbytes(n), rnd.randbytes(n)))
+    for n in (100, 1000, 10000):  # equal
+        d = lsh_text(rnd, n)
+        pairs.append((d, d))
+    for n in (150, 400, 1000, 3000, 9000):  # block sizes 1x, 2x, 4x apart
+        base = lsh_text(rnd, n)
+        pairs.append((base, base + base))
+        pairs.append((base + base, base))
+        pairs.append((base, base * 4))
+        pairs.append((base, base + lsh_text(rnd, n // 2)))
+        pairs.append((base, base[: n // 2]))
+    # low entropy (ssdeep 3:: or TLSH TNULL) against real data
+    pairs.append((b"", lsh_text(rnd, 1000)))
+    pairs.append((b"a" * 1000, lsh_text(rnd, 1000)))
+    pairs.append((lsh_text(rnd, 1000), b"a" * 1000))
+    pairs.append((b"a" * 1000, b"a" * 1000))
+    pairs.append((b"", b""))
+    pairs.append((lsh_text(rnd, 49), lsh_text(rnd, 49)))
+    return pairs
+
+
+def lsh_synthetic_ssdeep():
+    """Hand-made digests: block sizes 3 apart and 2x apart, long runs."""
+    a = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdef"
+    b = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdeX"
+    return [
+        ("3::", "3::"), ("3::", "6::"), ("3:" + a + ":" + b, "6:" + a + ":" + b),
+        ("6:" + a + ":" + b, "3:" + b + ":" + a), ("3:" + a + ":x", "9:" + a + ":x"),
+        ("6:" + a + ":x", "9:" + a + ":x"), ("12:" + a + ":" + a, "3:" + a + ":" + a),
+        ("3:" + a + ":" + a, "3:" + b + ":" + b), ("3:AAAAAAAAAAAA:BBBB", "3:AAAAAA:BBBB"),
+        ("3:AAAAAAAAAAAAxyzwvuts:B", "3:AAAxyzwvuts:C"), ("3:ABCDEF:x", "3:ABCDEFG:y"),
+        ("3:ABCDEFGH:x", "3:ABCDEFGI:y"), ("96:" + a + ":" + a, "48:" + a + ":" + a + "Z"),
+        ("3:abcdefghij:", "3:abcdefghik:"), ("6:" + a * 2 + ":" + a, "6:" + b * 2 + ":" + b),
+    ]
+
+
+def py_tlsh_diff(tlsh, a, b):
+    try:
+        return tlsh.diff(a, b)
+    except ValueError:
+        return "ValueError"
+
+
+def lsh_tlsh_edges(rnd, valid):
+    """Digest spellings for py-tlsh's parser: (digest, partner)."""
+    h = valid
+    bodies = ["T1" + "".join(rnd.choice("0123456789ABCDEF") for _ in range(70)) for _ in range(8)]
+    out = [(h, x) for x in bodies] + list(zip(bodies, bodies[1:]))
+    for x in (h.lower(), "t1" + h[2:], h[2:], h + "0", h + "Z", h + " ", h[:-1],
+              "T1" + h, "", "TNULL", "T2" + h[2:], " " + h, h[:2] + h[2:].lower(),
+              h + "\x00", h[:10] + "\x00" + h[11:], h[2:] + "G", "T1" + h[2:-1] + "g"):
+        out.append((h, x))
+        out.append((x, h))
+    return out
+
+
+def py_word_ranges():
+    word = re.compile(r"\w")
+    ranges = []
+    for cp in range(0x110000):
+        if word.fullmatch(chr(cp)):
+            if ranges and ranges[-1][1] == cp - 1:
+                ranges[-1][1] = cp
+            else:
+                ranges.append([cp, cp])
+    return ranges
+
+
+def py_word_check(ranges):
+    """The table must be exactly what the pinned pattern sees."""
+    in_word = set()
+    for s, e in ranges:
+        in_word.update(range(s, e + 1))
+    cls = re.compile(r"[\w.,?!:;/*#@$&+=[\]()%~-]", re.IGNORECASE)
+    neg = re.compile(r"[^>]", re.IGNORECASE)
+    for cp in range(0x110000):
+        c = chr(cp)
+        want = cp in in_word or c in META_CLASS_EXTRA
+        assert bool(cls.fullmatch(c)) == want, hex(cp)
+        assert bool(neg.fullmatch(c)) == (c != ">"), hex(cp)
+        for lit in '<=:/"':
+            assert bool(re.fullmatch("(?i)" + re.escape(lit), c)) == (c == lit), (lit, hex(cp))
+
+
+def py_word_caseless():
+    out = []
+    for letter in META_LETTERS:
+        pat = re.compile("(?i)" + letter)
+        out.append((letter, [cp for cp in range(0x110000) if pat.fullmatch(chr(cp))]))
+    return out
+
+
+def write_py_word(path):
+    ranges = py_word_ranges()
+    py_word_check(ranges)
+    caseless = py_word_caseless()
+    lines = [
+        "// GENERATED by tools/reference/golden.py (gen_py_word) from Python %s `re`; do not edit"
+        % PINNED_PYTHON,
+        "",
+        "//! Python's `re` on a `str`, as upstream's meta-refresh pattern (L297) sees it:",
+        "//! `\\w` and the case-insensitive equivalents of the pattern's literal letters.",
+        "",
+        "/// Code points where `re.fullmatch(r'\\w', c)` holds, as sorted inclusive",
+        "/// ranges. With `re.IGNORECASE` the pattern's class matches exactly these",
+        "/// plus `.,?!:;/*#@$&+=[]()%~-` (checked by the generator).",
+        "#[rustfmt::skip]",
+        "static WORD: &[(u32, u32)] = &[",
+    ]
+    row = []
+    for s, e in ranges:
+        row.append("(0x%x, 0x%x)," % (s, e))
+        if len(row) == 6:
+            lines.append("    " + " ".join(row))
+            row = []
+    if row:
+        lines.append("    " + " ".join(row))
+    lines += [
+        "];",
+        "",
+        "/// For each ASCII letter in the pattern's literals, every code point that",
+        "/// `re.fullmatch('(?i)' + letter, c)` accepts.",
+        "#[rustfmt::skip]",
+        "static CASELESS: &[(u8, &[char])] = &[",
+    ]
+    for letter, cps in caseless:
+        chars = ", ".join("'\\u{%x}'" % cp for cp in cps)
+        lines.append("    (b'%s', &[%s])," % (letter, chars))
+    lines += [
+        "];",
+        "",
+        "/// `re.fullmatch(r'\\w', c)`.",
+        "pub(crate) fn is_word(c: char) -> bool {",
+        "    let cp = u32::from(c);",
+        "    WORD.binary_search_by(|&(s, e)| {",
+        "        if e < cp {",
+        "            std::cmp::Ordering::Less",
+        "        } else if s > cp {",
+        "            std::cmp::Ordering::Greater",
+        "        } else {",
+        "            std::cmp::Ordering::Equal",
+        "        }",
+        "    })",
+        "    .is_ok()",
+        "}",
+        "",
+        "/// `re.fullmatch('(?i)' + letter, c)` for an ASCII letter of the pattern.",
+        "pub(crate) fn caseless_eq(letter: u8, c: char) -> bool {",
+        "    CASELESS",
+        "        .iter()",
+        "        .find(|&&(l, _)| l == letter)",
+        "        .is_some_and(|(_, set)| set.contains(&c))",
+        "}",
+        "",
+    ]
+    write_text(path, "\n".join(lines))
+    return len(ranges)
+
+
+def py_meta(content):
+    # upstream L295-299: strict UTF-8, any exception means no refresh
+    try:
+        m = re.search(META_PATTERN, content.decode(), re.IGNORECASE)
+    except Exception:
+        return None
+    return m.group(1) if m else None
+
+
+def normalize_inputs():
+    out = [b"", b" ", b"a", b"\r\n\r\n", b"  a  b  ", b"a\t\n\x0b\x0c\r b"]
+    for ws in b"\t\n\x0b\x0c\r \x1c\x1d\x1e\x1f\x85\xa0\x00":
+        out.append(b"x" + bytes([ws]) + b"y" + bytes([ws]) * 3 + b"z")
+    out += [
+        b'<a href="x">t</a>', b'<a HREF="x">t</a>', b'<img Src="a.png">',
+        b'<form ACTION="/post">', b'<a hReF="x">', b'aCtIoN="z"',
+        b'<a href="">t</a>', b'<a href=""">t', b'<a href="a" title="t" src="b">text</a>',
+        b'<a href="a">x</a> <img src="b"> <form action="c">',
+        b'<a href="a=b">', b'<a href="k=v&x=y">z</a>', b'<img data-src="x">',
+        b'<a xhref="x">', b'<a href = "x">', b"<a href='x'>", b'<a href="x',
+        b'<a href=x">', b'<a href="a\nb">', b'<a href="a\x0bb" >',
+        b'<a\nhref="x"\n>y</a>', b'src="\xff"', b'<a href="\x80\x81">\xc3',
+        b'\xff\xfe<a href="x">\xfd', b'background:url(a.png) b', b'BODY{background:URL(x)}',
+        b'url', b'url(', b'xurl', b'a url', b'url(\n)', b'url\n(x)', b'curly braces',
+        b'<a href="x" style="background:url(y)">z</a>', b'url(x) <a href="y">',
+        b'style="a:url(b)"', b'Url(inside)', b'uRl', b'urL x',
+        b' A\x0b\tHREF="a" src="b" Z Url(inside) \xff \r\n', b'href="\xff"',
+        b'<html>\n  <head>\n    <link href="/s.css" rel="stylesheet">\n  </head>\n'
+        b'  <body style="background: url(/bg.png)">\n    <p>hi</p>\n  </body>\n</html>\n',
+        b'src="a"src="b"', b'srcsrc="x"', b'acti\non="x"', b'href="x"\x00"y"',
+    ]
+    return dedupe(out)
+
+
+def meta_inputs():
+    tag = '<meta http-equiv="refresh" content="0; %s">'
+    s = [
+        tag % 'url=http://example.com/',
+        '<meta http-equiv="refresh" content="0;url=http://x.com/>',
+        tag % 'URL=HTTPS://X.COM/A',
+        '<META HTTP-EQUIV="REFRESH" CONTENT="0; URL=http://x.com/">',
+        "<meta http-equiv='refresh' content='0; url=http://x.com/'>",
+        tag % 'url=http://x.com/a b', tag % 'url=http://x.com/<', tag % "url=http://x.com/'",
+        tag % 'url=http://x.com/{', tag % 'url=http://x.com/^', tag % 'url=http://x.com/|',
+        tag % 'url=http://x.com/\\', tag % 'url=http://x.com/`',
+        tag % 'url=http://bücher.de/', tag % 'url=httpſ://x.com/', tag % 'url=HTTPſ://x.com/',
+        tag % 'urL=http://x.com/', tag % 'urK=http://x.com/', tag % 'url=http://K.com/',
+        '<meta content="url=ftp://a url=http://b.com/">',
+        '<meta content="url=ftp://a"> url=http://b.com/"',
+        '<meta name="x"><meta http-equiv="refresh" content="0;url=http://b.com/">',
+        '<metaurl=http://x"', tag % 'url=http://', tag % 'url=https://x',
+        tag % 'url=httpss://x', tag % 'url= http://x', tag % 'url=http:/x',
+        '<meta\nhttp-equiv="refresh"\ncontent="0;\nurl=http://x/">',
+        tag % 'url=http://a.com/?q=1&b=[2](3)%20~-!*#@$+,;:',
+        tag % 'url=http://a_b.com/٣²½Ⅷ', tag % 'url=http://\U0001d49c.com/',
+        tag % 'url=http://\U0001f600.com/', tag % 'url=http://a b/',
+        tag % 'url=http://a·b/', tag % 'url=http://é.com/',
+        '<meta url=http://a.com/"> <meta url=http://b.com/">',
+        '<META URL=HTTP://X"', '<meta http-equiv="refresh">',
+        'x' * 70 + tag % 'url=http://x.com/', '<ΜETA url=http://x"',
+        '<MEТA url=http://x"', '<meta url=http://x.com/', 'url=http://x.com/"',
+        '<meta >url=http://x.com/"', '<meta url=url=http://x.com/"',
+        '<meta url=http://x.com/" url=http://y.com/"', '﻿' + tag % 'url=http://x.com/',
+    ]
+    out = [x.encode() for x in s]
+    out += [
+        (tag % 'url=http://x.com/').encode() + b"\xff",
+        b"\xc0\xaf" + (tag % 'url=http://x.com/').encode(),
+        b"\xed\xa0\x80" + (tag % 'url=http://x.com/').encode(),
+        (tag % 'url=http://x.com/\xe9').encode("latin-1"),
+        b"",
+    ]
+    return dedupe(out)
+
+
+def gen_lsh(M, out):
+    import inspect
+
+    import ppdeep
+    import tlsh
+    assert ppdeep.__version__ == "20260221", ppdeep.__version__
+    assert tlsh.__version__ == "5.0.0", tlsh.__version__
+    assert ("r'%s'" % META_PATTERN) in inspect.getsource(M.UrlOpener.__init__), "meta pattern drifted"
+    literals = META_PATTERN.replace("[^>]", "").replace(r"[\w.,?!:;/*#@$&+=[\]()%~-]", "")
+    assert sorted(set(re.sub("[^a-z]", "", literals))) == list(META_LETTERS), literals
+    rnd = random.Random(20261129)
+    d = out / "lsh"
+
+    inputs = lsh_inputs(rnd)
+    data_pairs = lsh_data_pairs(rnd)
+    ss_pairs = [(ppdeep.hash(a), ppdeep.hash(b)) for a, b in data_pairs] + lsh_synthetic_ssdeep()
+    write_sections(d / "ssdeep.json", [
+        ("inputs", [{"data_b64": b64(x), "hash": ppdeep.hash(x)} for x in inputs]),
+        ("pairs", [{"a": a, "b": b, "compare": ppdeep.compare(a, b)} for a, b in ss_pairs]),
+    ])
+
+    valid = tlsh.hash(lsh_text(rnd, 2000))
+    tl_pairs = [(tlsh.hash(a), tlsh.hash(b)) for a, b in data_pairs] + lsh_tlsh_edges(rnd, valid)
+    rows = []
+    for a, b in tl_pairs:
+        diff = py_tlsh_diff(tlsh, a, b)
+        score = None if diff == "ValueError" else int(100 - (min(diff, 300) / 3))
+        rows.append({"a": a, "b": b, "diff": diff, "score": score})
+    for x in (0, 1, 2, 3, 4, 150, 298, 299, 300, 301, 1000):
+        rows.append({"a": None, "b": None, "diff": x, "score": int(100 - (min(x, 300) / 3))})
+    write_sections(d / "tlsh.json", [
+        ("inputs", [{"data_b64": b64(x), "hash": tlsh.hash(x)} for x in inputs]),
+        ("pairs", rows),
+    ])
+
+    opener = object.__new__(M.UrlOpener)
+    norm = []
+    for x in normalize_inputs():
+        opener.content = x
+        norm.append({"content_b64": b64(x), "normalized_b64": b64(opener._normalize())})
+    write_list(d / "normalize.json", norm)
+
+    write_list(d / "meta.json", [
+        {"content_b64": b64(x), "url": py_meta(x)} for x in meta_inputs()
+    ])
+    word_ranges = write_py_word(PY_WORD_RS)
+    return len(inputs) + len(ss_pairs) + len(tl_pairs) + len(norm) + word_ranges
+
+
 # ---------------------------------------------------------------- signals
 
 # Upstream's CLI as a script (``__main__``, so an uncaught KeyboardInterrupt
@@ -1018,6 +1403,8 @@ def main():
     ap.add_argument("--scan-only", action="store_true", help="only write tests/golden/scan")
     ap.add_argument("--scenario", action="append", help="with --scan-only: just these scenarios")
     ap.add_argument("--signals-only", action="store_true", help="only write tests/golden/signals.json")
+    ap.add_argument("--lsh-only", action="store_true",
+                    help="only write tests/golden/lsh and src/scanner/py_word.rs")
     a = ap.parse_args()
     out = Path(a.out)
     M, script = load_upstream(a.upstream)
@@ -1029,6 +1416,9 @@ def main():
         return
     if a.signals_only:
         print("%-12s %d" % ("signals", gen_signals(script, out)))
+        return
+    if a.lsh_only:
+        print("%-12s %d" % ("lsh", gen_lsh(M, out)))
         return
     import tld
     psl_path = Path(tld.__file__).parent / "res" / "effective_tld_names.dat.txt"
@@ -1046,6 +1436,7 @@ def main():
     counts["cli"] = gen_cli(M, script, out)
     counts["scan"] = gen_scan(M, out)
     counts["signals"] = gen_signals(script, out)
+    counts["lsh"] = gen_lsh(M, out)
     for k, v in counts.items():
         print("%-12s %d" % (k, v))
 

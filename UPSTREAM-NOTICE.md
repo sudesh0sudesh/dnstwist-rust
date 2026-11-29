@@ -93,6 +93,10 @@ Summary of changes (PSF License clause 3):
 - `py_lower` in `src/idna/mod.rs` reproduces `str.lower()`, including its
   final-sigma handling; its case tables in `src/idna/tables.rs` derive from
   CPython's `unicodedata` 15.0.0.
+- `src/scanner/py_word.rs` holds tables generated from CPython 3.12.16's
+  `re` (the `str` `\w` class and case-insensitive letter matching), and
+  `src/scanner/http.rs` reproduces `re`'s matching of upstream's two
+  `UrlOpener` patterns.
 - `src/py.rs` reimplements the `str.strip()`, `str.splitlines()` and
   `OSError.strerror` behaviour the port depends on.
 
@@ -248,6 +252,19 @@ ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT
 OF OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
 ```
 
+## ppdeep 20260221
+
+`ssdeep_hash` and `ssdeep_compare` in `src/scanner/lsh.rs` port
+[ppdeep](https://github.com/elceef/ppdeep) 20260221 (pure-Python ssdeep,
+based on SpamSum by Dr. Andrew Tridgell), which upstream dnstwist imports as
+`ssdeep`. ppdeep is Copyright Marcin Ulikowski and is licensed under the
+Apache License 2.0 (see `LICENSE`); its `f_table` is reproduced unmodified.
+The port computes ppdeep's `_common_substring` test as a longest common
+substring by dynamic programming, which gives the same result.
+
+TLSH digests come from the `fast-tlsh` crate (Apache-2.0 OR MIT), checked
+against py-tlsh 5.0.0 by the golden tests; no py-tlsh code is copied.
+
 ## Salvaged code and dependencies
 
 - The DNS wire-format handling (use of `hickory-proto` for message
@@ -260,7 +277,7 @@ OF OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
 - Crates the build depends on keep their own licences and are not
   redistributed in this repository: `hickory-proto`, `ureq` (with
   `rustls`), `maxminddb`, `signal-hook`, `libc`, `getrandom`, `serde`,
-  `serde_json` and `unicode-normalization` and their dependencies are
+  `serde_json`, `unicode-normalization` and `fast-tlsh` and their dependencies are
   under permissive licences (MIT, Apache-2.0, ISC and similar; see each
   crate). A binary distribution must carry the notices those licences
   require; generate them from `Cargo.lock` (for example with
