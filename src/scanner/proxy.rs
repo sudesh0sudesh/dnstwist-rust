@@ -50,8 +50,8 @@ pub struct SysconfSettings {
 impl Proxies {
     /// The proxies for one run:
     /// - `hooks.proxies` when set (the bypass comes from a `no` entry);
-    /// - else none when a network hook is set, so tests never use the
-    ///   machine's proxies;
+    /// - else none when a network hook (`connect_map`, `resolve_map`,
+    ///   `dns_servers`) is set, so tests never use the machine's proxies;
     /// - else the environment (entries that are not UTF-8 are skipped);
     /// - on macOS, when that gives nothing, `scutil --proxy` (2 s timeout;
     ///   a failure or unparsable output means no proxies).
@@ -62,8 +62,7 @@ impl Proxies {
                 bypass: Bypass::Environment,
             };
         }
-        // `resolve_map` joins this rule when it is added (Task 5a).
-        if hooks.connect_map.is_some() || !hooks.dns_servers.is_empty() {
+        if hooks.network_hooked() {
             return Proxies::default();
         }
         let env = environment();

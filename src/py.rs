@@ -99,19 +99,117 @@ pub(crate) fn decode_ignore(bytes: &[u8]) -> String {
 /// Python `err.strerror.lower()`: the C library's message for the error
 /// number, lowercased, without Rust's " (os error N)" suffix.
 pub(crate) fn os_reason(err: &std::io::Error) -> String {
-    let Some(code) = err.raw_os_error() else {
-        return py_lower(&err.to_string());
-    };
+    match err.raw_os_error().and_then(strerror) {
+        Some(msg) => py_lower(&msg),
+        None => py_lower(&err.to_string()),
+    }
+}
+
+/// The C library's `strerror` text for `code`, as `os.strerror` gives it.
+fn strerror(code: i32) -> Option<String> {
     let mut buf = [0 as libc::c_char; 512];
     // SAFETY: `buf` is writable for `buf.len()` bytes; XSI `strerror_r`
     // NUL-terminates within that length when it returns 0.
     let rc = unsafe { libc::strerror_r(code, buf.as_mut_ptr(), buf.len()) };
     if rc != 0 {
-        return py_lower(&err.to_string());
+        return None;
     }
     // SAFETY: on success the buffer holds a NUL-terminated C string.
     let msg = unsafe { std::ffi::CStr::from_ptr(buf.as_ptr()) };
-    py_lower(&msg.to_string_lossy())
+    Some(msg.to_string_lossy().into_owned())
+}
+
+/// `str(OSError(code, os.strerror(code)))`: `[Errno N] <strerror>`, the
+/// text of a socket error raised from an errno.
+pub fn errno_text(code: i32) -> String {
+    let msg = strerror(code).unwrap_or_else(|| format!("Unknown error: {code}"));
+    format!("[Errno {code}] {msg}")
+}
+
+/// `str(err)` for an `OSError` Python would raise for `err`: [`errno_text`]
+/// when it carries an errno, else its own text.
+pub(crate) fn os_error_text(err: &std::io::Error) -> String {
+    match err.raw_os_error() {
+        Some(code) => errno_text(code),
+        None => err.to_string(),
+    }
+}
+
+/// `str(socket.gaierror(code, gai_strerror(code)))`: `[Errno N] <text>`,
+/// what Python's `getaddrinfo` raises for an `EAI_*` code.
+pub fn gai_reason(code: i32) -> String {
+    // SAFETY: gai_strerror returns a pointer to a static NUL-terminated
+    // string (or NULL, checked).
+    let ptr = unsafe { libc::gai_strerror(code) };
+    let msg = if ptr.is_null() {
+        "Unknown error".to_string()
+    } else {
+        // SAFETY: non-null, static and NUL-terminated.
+        unsafe { std::ffi::CStr::from_ptr(ptr) }
+            .to_string_lossy()
+            .into_owned()
+    };
+    format!("[Errno {code}] {msg}")
+}
+
+/// `str(e)` of the `UnicodeEncodeError` that `s.encode(codec)` raises,
+/// where `codec` maps exactly the code points below `limit` (`ascii`: 128,
+/// `latin-1`: 256); `None` when it encodes. Positions count code points,
+/// and the error covers the whole run of unencodable characters, as
+/// CPython's encoders report it.
+pub(crate) fn encode_error(codec: &str, s: &str, limit: u32) -> Option<String> {
+    let chars: Vec<char> = s.chars().collect();
+    let start = chars.iter().position(|&c| c as u32 >= limit)?;
+    let end = start
+        + chars[start..]
+            .iter()
+            .take_while(|&&c| c as u32 >= limit)
+            .count();
+    let range = format!("ordinal not in range({limit})");
+    Some(if end - start == 1 {
+        let c = chars[start] as u32;
+        let esc = if c < 0x100 {
+            format!("\\x{c:02x}")
+        } else if c < 0x10000 {
+            format!("\\u{c:04x}")
+        } else {
+            format!("\\U{c:08x}")
+        };
+        format!("'{codec}' codec can't encode character '{esc}' in position {start}: {range}")
+    } else {
+        format!(
+            "'{codec}' codec can't encode characters in position {start}-{}: {range}",
+            end - 1
+        )
+    })
+}
+
+/// Python `repr(bytes)`.
+pub(crate) fn py_bytes_repr(b: &[u8]) -> String {
+    let quote = if b.contains(&b'\'') && !b.contains(&b'"') {
+        b'"'
+    } else {
+        b'\''
+    };
+    let mut out = String::with_capacity(b.len() + 3);
+    out.push('b');
+    out.push(char::from(quote));
+    for &c in b {
+        match c {
+            b'\\' => out.push_str("\\\\"),
+            b'\t' => out.push_str("\\t"),
+            b'\n' => out.push_str("\\n"),
+            b'\r' => out.push_str("\\r"),
+            c if c == quote => {
+                out.push('\\');
+                out.push(char::from(c));
+            }
+            0x20..=0x7e => out.push(char::from(c)),
+            c => out.push_str(&format!("\\x{c:02x}")),
+        }
+    }
+    out.push(char::from(quote));
+    out
 }
 
 /// Python `int(s)` for base 10, saturated to `i64`. ASCII digits only;
@@ -284,6 +382,58 @@ mod tests {
         assert_eq!(os_reason(&e), "no such file or directory");
         let e = std::io::Error::from_raw_os_error(libc::EACCES);
         assert_eq!(os_reason(&e), "permission denied");
+    }
+
+    #[test]
+    fn python_error_texts() {
+        // values from CPython 3.12.16
+        let refused = errno_text(libc::ECONNREFUSED);
+        assert_eq!(
+            refused,
+            format!("[Errno {}] Connection refused", libc::ECONNREFUSED)
+        );
+        let e = std::io::Error::from_raw_os_error(libc::ECONNREFUSED);
+        assert_eq!(os_error_text(&e), refused);
+        #[cfg(target_os = "macos")]
+        assert_eq!(
+            gai_reason(libc::EAI_NONAME),
+            "[Errno 8] nodename nor servname provided, or not known"
+        );
+        #[cfg(target_os = "linux")]
+        assert_eq!(
+            gai_reason(libc::EAI_NONAME),
+            "[Errno -2] Name or service not known"
+        );
+        assert_eq!(encode_error("ascii", "GET /", 128), None);
+        assert_eq!(
+            encode_error("ascii", "GET /a/b/été", 128).as_deref(),
+            Some(
+                "'ascii' codec can't encode character '\\xe9' in position 9: ordinal not in range(128)"
+            )
+        );
+        assert_eq!(
+            encode_error("ascii", "GET /éé x", 128).as_deref(),
+            Some(
+                "'ascii' codec can't encode characters in position 5-6: ordinal not in range(128)"
+            )
+        );
+        assert_eq!(
+            encode_error("ascii", "GET /\u{1f600} x", 128).as_deref(),
+            Some(
+                "'ascii' codec can't encode character '\\U0001f600' in position 5: ordinal not in range(128)"
+            )
+        );
+        assert_eq!(
+            encode_error("latin-1", "a\u{101}", 256).as_deref(),
+            Some(
+                "'latin-1' codec can't encode character '\\u0101' in position 1: ordinal not in range(256)"
+            )
+        );
+        assert_eq!(
+            py_bytes_repr(b"a\r\nb'\x7f\xff"),
+            "b\"a\\r\\nb'\\x7f\\xff\""
+        );
+        assert_eq!(py_bytes_repr(b"x\"'\\\t"), "b'x\"\\'\\\\\\t'");
     }
 
     #[test]

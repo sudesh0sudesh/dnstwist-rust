@@ -25,9 +25,9 @@ pub use run::{
     Error, Options, Prepared, RunOutput, Validated, run, validate_post_output, validate_pre_output,
 };
 pub use scanner::{
-    CancelToken, MAX_WHOIS_AT_ONCE, PHash, PhashError, Progress, Registration, ScanCallbacks,
-    ScanError, ScanOptions, ScanReport, Scanner, Tunables, default_geoip_path, fill_registration,
-    ssdeep_compare, ssdeep_hash, tlsh_diff, tlsh_hash, tlsh_score,
+    CancelToken, FetchError, MAX_WHOIS_AT_ONCE, PHash, PhashError, Progress, Registration,
+    ScanCallbacks, ScanError, ScanOptions, ScanReport, Scanner, Tunables, default_geoip_path,
+    fill_registration, ssdeep_compare, ssdeep_hash, tlsh_diff, tlsh_hash, tlsh_score,
 };
 pub use tld::{DomainParts, SuffixList, domain_tld, domain_tld_with};
 pub use url::{Url, UrlError, valid_fqdn};
@@ -36,6 +36,7 @@ pub use url::{Url, UrlError, valid_fqdn};
 /// the public API: no stability guarantee, may change at any time.
 #[doc(hidden)]
 pub mod testing {
+    pub use crate::py::{errno_text, gai_reason};
     pub use crate::scanner::dns::resolver::{
         Answer, AttemptObserver, AttemptOutcome, ExchangeFn, Resolution, ResolvConf, ResolveError,
         Resolver, answer_to_list, parse_resolv_conf,
@@ -44,7 +45,9 @@ pub mod testing {
         NsAddr, TransportError, exchange, exchange_allow_http,
     };
     pub use crate::scanner::dns::wire::{RRset, merge_rrsets, name_to_text, rdata_to_text};
-    pub use crate::scanner::http::{meta_refresh_url, normalize};
+    pub use crate::scanner::http::{
+        FetchError, Hop, OpenResponse, Response, http_get, http_open, meta_refresh_url, normalize,
+    };
     pub use crate::scanner::net::connect as net_connect;
     pub use crate::scanner::options::TestHooks;
     pub use crate::scanner::phash::phash_from_bits;
@@ -74,6 +77,7 @@ const _: () = {
     send_sync::<ScanReport>();
     send_sync::<PHash>();
     send_sync::<PhashError>();
+    send_sync::<FetchError>();
     send_sync::<Progress>();
     send_sync::<Permutation>();
     send_sync::<DnsStatus>();

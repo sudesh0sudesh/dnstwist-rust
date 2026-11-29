@@ -304,6 +304,10 @@ fn network_hooks_mean_no_system_proxies() {
             dns_servers: vec!["127.0.0.1:9".parse().unwrap()],
             ..TestHooks::default()
         },
+        TestHooks {
+            resolve_map: Some(Vec::new()),
+            ..TestHooks::default()
+        },
     ] {
         let p = Proxies::system(&hooks);
         assert!(p.is_empty(), "{:?}", p.entries());
@@ -323,4 +327,18 @@ fn hooks_json_sets_proxies() {
     let p = Proxies::system(&hooks);
     assert_eq!(p.for_url("http", "any.test"), None);
     assert_eq!(p.for_scheme_no_bypass("http"), Some("http://p.test:1"));
+}
+
+#[cfg(feature = "test-hooks")]
+#[test]
+fn hooks_json_sets_resolve_map() {
+    let hooks: TestHooks =
+        serde_json::from_str(r#"{"resolve_map": [["a.test", ["127.0.0.1", "::1"]]]}"#).unwrap();
+    let want: Vec<(String, Vec<std::net::IpAddr>)> = vec![(
+        "a.test".to_string(),
+        vec!["127.0.0.1".parse().unwrap(), "::1".parse().unwrap()],
+    )];
+    assert_eq!(hooks.resolve_map, Some(want));
+    // a network hook: no system proxies
+    assert!(Proxies::system(&hooks).is_empty());
 }

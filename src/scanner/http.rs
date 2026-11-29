@@ -1,11 +1,19 @@
 //! A port of upstream's `UrlOpener` (L274-316).
 //!
-//! For now this holds the two pieces of it that need no network: the
-//! meta-refresh pattern (L297) and `_normalize` (L305-316). Both regular
-//! expressions are hand-written matchers with Python `re`'s
-//! leftmost-first, backtracking semantics.
+//! - [`client`]: one `urllib.request.urlopen` exchange ([`http_get`]), on
+//!   a port of `http.client` ([`response`]) over plain or TLS connections
+//!   ([`wire`]).
+//! - Here: the two pieces that need no network, the meta-refresh pattern
+//!   (L297) and `_normalize` (L305-316). Both regular expressions are
+//!   hand-written matchers with Python `re`'s leftmost-first, backtracking
+//!   semantics.
+
+mod client;
+mod response;
+mod wire;
 
 use super::py_word::{caseless_eq, is_word};
+pub use client::{FetchError, Hop, OpenResponse, Response, http_get, http_open};
 
 /// `bytes.split()` whitespace: `Py_ISSPACE`, so not `\x1c`-`\x1f`, which
 /// `str.split()` would split on.

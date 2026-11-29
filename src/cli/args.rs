@@ -44,7 +44,8 @@ pub struct Args {
     /// Hidden `--dns-outage-budget SECONDS` (deviation 20), as Python's
     /// `float()` parsed it.
     pub dns_outage_budget: Option<f64>,
-    /// Hidden `--allow-private-targets` (deviation 21).
+    /// Hidden `--allow-private-targets` (deviation 21): banners, mxcheck,
+    /// WHOIS and candidate page fetches may reach non-public addresses.
     pub allow_private_targets: bool,
 }
 

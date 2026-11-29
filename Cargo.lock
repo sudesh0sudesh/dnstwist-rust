@@ -185,6 +185,7 @@ dependencies = [
  "signal-hook",
  "unicode-normalization",
  "ureq",
+ "webpki-roots",
 ]
 
 [[package]]

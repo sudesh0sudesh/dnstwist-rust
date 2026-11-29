@@ -725,9 +725,16 @@ Kept short and listed in the README:
       replies, whose `refer:` lines name the next server to ask.
     - **What it covers.** The HTTP banner, SMTP banner and mxcheck
       connections, and every WHOIS connection, including the referral
-      servers named by `refer:` lines (ruling R11); in Plan 3, page
-      fetches too. The target address is checked after resolution and
-      before connecting.
+      servers named by `refer:` lines (ruling R11); in Plan 3, the
+      candidates' page fetches too. The target address is checked after
+      resolution and before connecting.
+    - **Page fetches.** Every hop of a candidate's fetch (each redirect and
+      each meta refresh) resolves the host through the system resolver
+      and drops non-public addresses. It then connects only to a remaining
+      address, trying them in getaddrinfo order as
+      `socket.create_connection` does. When none remain, the hop fails like
+      a refused connection (`<urlopen error [Errno 61] Connection
+      refused>`, with the platform's errno text).
     - **Refused IPv4.** Unspecified and "this network" 0/8, loopback
       127/8, RFC 1918 (10/8, 172.16/12, 192.168/16), CGNAT 100.64/10,
       link-local 169.254/16 (including 169.254.169.254), IETF protocol
@@ -743,13 +750,59 @@ Kept short and listed in the README:
       the banner or `mx_spy` field is left absent, and a WHOIS lookup
       fails as on a connection error (the error goes to `on_debug`).
     - **Opt-out.** `ScanOptions::allow_private_targets` (hidden CLI flag
-      `--allow-private-targets`) lifts it for banners, mxcheck and WHOIS.
-      It is independent of `--strict-parity`, which does not re-enable
-      private targets.
-    - **Not covered.** DNS resolvers, which are user-configured.
-    - **Addresses tried.** Connections follow upstream's `AF_INET`
-      `connect`: only the first IPv4 address the system resolver returns
-      is tried.
+      `--allow-private-targets`) lifts it for banners, mxcheck, WHOIS and
+      page fetches. It is independent of `--strict-parity`, which does not
+      re-enable private targets.
+    - **Not covered.**
+      - DNS resolvers, which are user-configured.
+      - The reference pages (`url`, `--lsh-url`, `--phash-url`), their
+        redirects and their subresources: internal sites must keep
+        working.
+      - Requests sent through a user-configured proxy (`*_proxy` or the
+        macOS system setting), which that proxy resolves. The proxy's own
+        address is not checked either.
+    - **Addresses tried.** Banner, SMTP and WHOIS connections follow
+      upstream's `AF_INET` `connect`: only the first IPv4 address the
+      system resolver returns is tried. Page fetches follow
+      `create_connection`: every address (IPv4 and IPv6), in order.
+    - **Tests.** `TestHooks::resolve_map` stands in for the system
+      resolver and the guard still applies to its addresses;
+      `TestHooks::connect_map` entries bypass the guard, as in Plan 2.
+
+22. **Page fetch differences** (Plan 3: LSH's `UrlOpener`).
+    - **TLS:** TLS 1.2+ only (rustls). The reference (`verify=True`) is
+      checked against the Mozilla roots (`webpki-roots`); candidates skip
+      verification, as `_create_unverified_context` does (the handshake
+      signatures are still checked, as OpenSSL checks them). TLS error
+      text is rustls's, inside urllib's `<urlopen error ...>` wrapper
+      (`<urlopen error invalid peer certificate: UnknownIssuer>` where
+      Python says `[SSL: CERTIFICATE_VERIFY_FAILED] ...`); a TLS handshake
+      that times out says `timed out`.
+    - **Size caps** (deviation 4): the body is capped at 16 MiB as read
+      and at 16 MiB after gzip decompression. Over either cap the fetch
+      fails with `response too large`.
+    - **Time ceiling:** each hop has a wall-clock ceiling of 4 ×
+      `http_timeout` (deviation 4), connect, TLS and body included; past it
+      the hop fails with `timed out` (`<urlopen error timed out>` while
+      connecting). Each socket operation still has `http_timeout`, as
+      Python's socket timeout.
+    - **Non-ASCII hosts** in a redirect or meta refresh fail with
+      `<urlopen error non-ASCII host not supported>`. Upstream resolves
+      them with the stdlib's IDNA 2003 codec and sends `Host` as latin-1.
+      Candidate URLs are always ASCII (punycode), so only third-party
+      redirects are affected.
+    - **Proxies:** one proxy per hop, the one `ProxyHandler` picks for the
+      URL. An `http` URL whose proxy URL is `https://` goes to that proxy
+      over TLS, as upstream; upstream's handler would then also look up
+      an `https` proxy for the proxy itself, which the port does not.
+    - Everything else matches urllib byte for byte: request bytes,
+      header casing and order, `Connection: close`, `Host`, proxy
+      absolute-form and `CONNECT`, the server's own reason phrase in
+      `HTTP Error <code>: <reason>`, and raw `http.client` errors
+      (`Remote end closed connection without response`, `timed out`,
+      `IncompleteRead(...)`, a bad status line, `InvalidURL` texts).
+      `[Errno N] <strerror>` and getaddrinfo text come from the platform's
+      `strerror`/`gai_strerror`, as Python's do.
 
 **Plan 2 status (scanner): complete.** Deviations 1, 3, 4, 6, 7 (WHOIS
 referral cap), 10, 11 and 16-21 are observable. Only LSH and pHash

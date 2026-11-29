@@ -2,7 +2,7 @@
 //! test hooks.
 
 use crate::py::{py_float, py_int};
-use std::net::SocketAddr;
+use std::net::{IpAddr, SocketAddr};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -116,13 +116,17 @@ pub struct ScanOptions {
     /// Check whether mail servers accept any recipient (upstream
     /// `--mxcheck`).
     pub mxcheck: bool,
-    /// Allow banners, mxcheck and WHOIS (referral servers included) to
-    /// connect to non-public addresses (loopback, private, link-local,
-    /// CGNAT, multicast, documentation, reserved ...). Off by default
-    /// (deviation 21): a candidate domain's A and MX records, and the
-    /// `refer:` lines of WHOIS replies, are attacker-controlled and would
-    /// otherwise point the scanner at the operator's own network.
-    /// Independent of `strict_parity`.
+    /// Allow banners, mxcheck, WHOIS (referral servers included) and the
+    /// candidates' page fetches for LSH (every redirect and meta-refresh
+    /// hop) to connect to non-public addresses (loopback, private,
+    /// link-local, CGNAT, multicast, documentation, reserved ...). Off by
+    /// default (deviation 21): a candidate domain's A and MX records, its
+    /// web server's redirects, and the `refer:` lines of WHOIS replies are
+    /// attacker-controlled and would otherwise point the scanner at the
+    /// operator's own network. The reference pages (`--lsh-url`,
+    /// `--phash-url`, the input URL) and requests sent through a
+    /// user-configured proxy are never guarded. Independent of
+    /// `strict_parity`.
     pub allow_private_targets: bool,
     /// The HTTP `User-Agent` (upstream `--useragent`).
     pub useragent: String,
@@ -225,11 +229,23 @@ pub struct TestHooks {
     /// TCP fallback, on the given ports) and never reads the system's
     /// configuration nor `ScanOptions::nameservers`.
     pub dns_servers: Vec<SocketAddr>,
-    /// `None`: connect for real. `Some(map)`: every TCP connect made
-    /// through `net::connect` is looked up by the literal `(host, port)`
-    /// it was given and goes to the mapped address instead; anything
-    /// unmapped fails with `ConnectionRefused` (default deny).
+    /// `None`: connect for real. `Some(map)`: every TCP connect is looked
+    /// up by the literal `(host, port)` it was given and goes to the mapped
+    /// address instead, bypassing the private-target guard (deviation 21).
+    /// - Banners, SMTP and WHOIS (`net::connect`): anything unmapped fails
+    ///   with `ConnectionRefused` (default deny).
+    /// - Page fetches (`net::connect_host`): anything unmapped goes to
+    ///   `resolve_map`, and fails like getaddrinfo's `EAI_NONAME` when
+    ///   that does not list it either; the system resolver is never asked.
     pub connect_map: Option<Vec<((String, u16), SocketAddr)>>,
+    /// `Some(map)`: page fetches resolve a host through this list instead
+    /// of the system resolver (any port); a name it does not list fails
+    /// like getaddrinfo's `EAI_NONAME`, and so does a port outside
+    /// 0-65535. Unlike `connect_map`, the private-target guard still
+    /// applies to the addresses, so tests can point a name at a loopback
+    /// fake and check that a guarded fetch refuses it. JSON:
+    /// `[["name", ["127.0.0.1", "::1"]], ...]`.
+    pub resolve_map: Option<Vec<(String, Vec<IpAddr>)>>,
     /// Where RDAP fetches its bootstrap file (plain `http` allowed). With
     /// `connect_map` set and this `None`, RDAP is off: tests never reach
     /// IANA.
@@ -261,8 +277,18 @@ pub struct TestHooks {
     /// `Some`: the proxy settings, replacing the system's (the environment
     /// and macOS's), as `urllib.request.getproxies()` would return them
     /// (scheme, proxy URL); a `no` entry is the bypass list. `None` with a
-    /// network hook (`connect_map`, `dns_servers`) set: no proxies.
+    /// network hook (`connect_map`, `resolve_map`, `dns_servers`) set: no
+    /// proxies.
     pub proxies: Option<Vec<(String, String)>>,
+}
+
+impl TestHooks {
+    /// Whether a hook replaces the network (`connect_map`, `resolve_map`
+    /// or `dns_servers`): tests must then never reach the machine's own
+    /// settings (proxies) or the real network.
+    pub(crate) fn network_hooked(&self) -> bool {
+        self.connect_map.is_some() || self.resolve_map.is_some() || !self.dns_servers.is_empty()
+    }
 }
 
 /// An optional duration given in seconds (`DNSTWIST_RUST_TEST_HOOKS`).

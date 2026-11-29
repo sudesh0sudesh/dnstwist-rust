@@ -70,6 +70,7 @@ pub(crate) mod py_word;
 pub(crate) mod registration;
 
 pub use geoip::default_geoip_path;
+pub use http::FetchError;
 pub use lsh::{ssdeep_compare, ssdeep_hash, tlsh_diff, tlsh_hash, tlsh_score};
 pub use options::{ScanOptions, Tunables};
 pub use phash::{PHash, PhashError};

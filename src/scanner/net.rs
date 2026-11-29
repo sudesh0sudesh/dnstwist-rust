@@ -1,5 +1,11 @@
-//! Connect helper honouring `TestHooks::connect_map`, and sliced waits
-//! honouring a [`CancelToken`].
+//! Connect helpers honouring the test hooks (`TestHooks::connect_map`,
+//! and for page fetches `TestHooks::resolve_map`) and the private-target
+//! guard (deviation 21), and sliced waits honouring a [`CancelToken`].
+//!
+//! - [`connect`]: banners, SMTP and WHOIS (one IPv4 attempt, as an
+//!   `AF_INET` socket's `connect`).
+//! - [`connect_host`]: page fetches and the guard proxy (`create_connection`:
+//!   every address getaddrinfo returns, in order).
 //!
 //! Every blocking wait in the scanner goes through [`wait_slices`]: it is
 //! cut into slices of at most [`SLICE`] that check the token between them,
@@ -7,8 +13,10 @@
 
 use super::CancelToken;
 use super::options::TestHooks;
+use crate::py;
+use std::ffi::CString;
 use std::io;
-use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpStream, ToSocketAddrs};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, SocketAddrV6, TcpStream, ToSocketAddrs};
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -251,6 +259,208 @@ pub(crate) fn connect_cancellable(
     connect_addr(addr, deadline, cancel)
 }
 
+/// Why [`connect_host`] failed: what Python's `socket.create_connection`
+/// would raise.
+#[derive(Debug)]
+pub(crate) enum ConnectError {
+    /// `socket.gaierror` for this `EAI_*` code.
+    Gai(i32),
+    /// An `OSError` from the connect (errno text, [`py::os_error_text`]).
+    Os(io::Error),
+    /// Every address was refused by the private-target guard (deviation
+    /// 21); reported as `ECONNREFUSED`.
+    Refused,
+    /// `TimeoutError('timed out')`: the connect timeout, or the request's
+    /// ceiling.
+    Timeout,
+    /// `OSError('getaddrinfo returns an empty list')`.
+    Empty,
+    /// The `idna` codec's `UnicodeError` (`getaddrinfo` encodes the host
+    /// first); not an `OSError`.
+    Idna(&'static str),
+    /// The token was cancelled.
+    Cancelled,
+}
+
+impl ConnectError {
+    /// Whether Python raises it as an `OSError` (which urllib wraps in
+    /// `URLError`); only the IDNA error is not one.
+    pub(crate) fn is_os_error(&self) -> bool {
+        !matches!(self, ConnectError::Idna(_) | ConnectError::Cancelled)
+    }
+
+    /// `str(e)` of the exception.
+    pub(crate) fn text(&self) -> String {
+        match self {
+            ConnectError::Gai(code) => py::gai_reason(*code),
+            ConnectError::Os(e) => py::os_error_text(e),
+            ConnectError::Refused => py::errno_text(libc::ECONNREFUSED),
+            ConnectError::Timeout => "timed out".to_string(),
+            ConnectError::Empty => "getaddrinfo returns an empty list".to_string(),
+            ConnectError::Idna(msg) => (*msg).to_string(),
+            ConnectError::Cancelled => CANCELLED.to_string(),
+        }
+    }
+}
+
+/// The `idna` codec's checks on an ASCII host, which Python's
+/// `getaddrinfo` (and `http.client`'s `CONNECT` line) run before
+/// anything else: every label but the last must have 1 to 63 bytes, the
+/// last at most 63.
+pub(crate) fn idna_check(host: &str) -> Result<(), &'static str> {
+    if host.is_empty() || !host.is_ascii() {
+        return Ok(());
+    }
+    let labels: Vec<&str> = host.split('.').collect();
+    let (last, rest) = labels.split_last().expect("split yields one");
+    if rest.iter().any(|l| l.is_empty() || l.len() >= 64) {
+        return Err("label empty or too long");
+    }
+    if last.len() >= 64 {
+        return Err("label too long");
+    }
+    Ok(())
+}
+
+/// `socket.getaddrinfo(host, port, 0, SOCK_STREAM)` through the C
+/// library, so that the `EAI_*` code reaches [`py::gai_reason`]. The port
+/// goes in as its decimal text, as Python passes an `int` port; `AF_INET`
+/// and `AF_INET6` results are kept, in the order returned.
+fn getaddrinfo(host: &str, port: i64) -> Result<Vec<SocketAddr>, ConnectError> {
+    let c_host = CString::new(host).map_err(|_| ConnectError::Gai(libc::EAI_NONAME))?;
+    let c_port = CString::new(port.to_string()).expect("digits");
+    // SAFETY: an all-zero addrinfo is a valid hints value.
+    let mut hints: libc::addrinfo = unsafe { std::mem::zeroed() };
+    hints.ai_family = libc::AF_UNSPEC;
+    hints.ai_socktype = libc::SOCK_STREAM;
+    let mut res: *mut libc::addrinfo = std::ptr::null_mut();
+    // SAFETY: valid NUL-terminated strings, hints and out pointer.
+    let rc = unsafe { libc::getaddrinfo(c_host.as_ptr(), c_port.as_ptr(), &hints, &mut res) };
+    if rc == libc::EAI_SYSTEM {
+        return Err(ConnectError::Os(io::Error::last_os_error()));
+    }
+    if rc != 0 {
+        return Err(ConnectError::Gai(rc));
+    }
+    let mut out = Vec::new();
+    let mut cur = res;
+    while !cur.is_null() {
+        // SAFETY: `cur` walks the list getaddrinfo returned.
+        let ai = unsafe { &*cur };
+        // SAFETY: ai_addr points at a sockaddr of the family it names.
+        unsafe {
+            if ai.ai_family == libc::AF_INET && !ai.ai_addr.is_null() {
+                let sin = &*(ai.ai_addr as *const libc::sockaddr_in);
+                let ip = Ipv4Addr::from(u32::from_be(sin.sin_addr.s_addr));
+                out.push(SocketAddr::new(IpAddr::V4(ip), u16::from_be(sin.sin_port)));
+            } else if ai.ai_family == libc::AF_INET6 && !ai.ai_addr.is_null() {
+                let sin6 = &*(ai.ai_addr as *const libc::sockaddr_in6);
+                out.push(SocketAddr::V6(SocketAddrV6::new(
+                    Ipv6Addr::from(sin6.sin6_addr.s6_addr),
+                    u16::from_be(sin6.sin6_port),
+                    sin6.sin6_flowinfo,
+                    sin6.sin6_scope_id,
+                )));
+            }
+        }
+        cur = ai.ai_next;
+    }
+    // SAFETY: `res` came from a successful getaddrinfo.
+    unsafe { libc::freeaddrinfo(res) };
+    Ok(out)
+}
+
+/// The addresses to try for `(host, port)`, and whether the guard applies
+/// to them:
+/// - a `connect_map` entry: that address, unguarded (as in Plan 2);
+/// - else, with `resolve_map` set: its addresses for `host`;
+/// - else, with any connect hook set: `EAI_NONAME`, so a test never
+///   reaches the system resolver;
+/// - else the system resolver ([`getaddrinfo`], on a helper thread, so
+///   that `cancel` and `ceiling` still apply).
+fn resolve(
+    host: &str,
+    port: i64,
+    hooks: &TestHooks,
+    ceiling: Instant,
+    cancel: &CancelToken,
+) -> Result<(Vec<SocketAddr>, bool), ConnectError> {
+    let hooked_port = u16::try_from(port).ok();
+    if let (Some(map), Some(p)) = (&hooks.connect_map, hooked_port)
+        && let Some((_, addr)) = map.iter().find(|((h, mp), _)| h == host && *mp == p)
+    {
+        return Ok((vec![*addr], false));
+    }
+    if let Some(map) = &hooks.resolve_map {
+        let (Some(p), Some((_, ips))) = (hooked_port, map.iter().find(|(h, _)| h == host)) else {
+            return Err(ConnectError::Gai(libc::EAI_NONAME));
+        };
+        return Ok((ips.iter().map(|ip| SocketAddr::new(*ip, p)).collect(), true));
+    }
+    if hooks.connect_map.is_some() {
+        return Err(ConnectError::Gai(libc::EAI_NONAME));
+    }
+    let owned = host.to_string();
+    match run_sliced(ceiling, cancel, move || getaddrinfo(&owned, port)) {
+        Ok(result) => result.map(|addrs| (addrs, true)),
+        Err(WaitError::Cancelled) => Err(ConnectError::Cancelled),
+        Err(WaitError::Timeout) => Err(ConnectError::Timeout),
+        Err(WaitError::Io(e)) => Err(ConnectError::Os(e)),
+    }
+}
+
+/// Python's `socket.create_connection((host, port), timeout)` for page
+/// fetches, with the private-target guard (deviation 21):
+/// - `host` is resolved ([`resolve`]: the system resolver, or the test
+///   hooks);
+/// - when `guarded`, non-public addresses ([`is_public_target`]) are
+///   dropped, and when none remain the connect fails like a refused one
+///   (`connect_map` entries are never filtered);
+/// - each remaining address is tried in order with `timeout`, and the
+///   last failure is the one reported, as `create_connection` does;
+/// - nothing outlasts `ceiling`, and `cancel` is checked at least every
+///   100 ms.
+///
+/// The connected socket has `TCP_NODELAY` set, as `http.client` sets it.
+pub(crate) fn connect_host(
+    host: &str,
+    port: i64,
+    guarded: bool,
+    timeout: Duration,
+    ceiling: Instant,
+    hooks: &TestHooks,
+    cancel: &CancelToken,
+) -> Result<TcpStream, ConnectError> {
+    idna_check(host).map_err(ConnectError::Idna)?;
+    let (mut addrs, guard) = resolve(host, port, hooks, ceiling, cancel)?;
+    if addrs.is_empty() {
+        return Err(ConnectError::Empty);
+    }
+    if guarded && guard {
+        addrs.retain(|a| is_public_target(a.ip()));
+        if addrs.is_empty() {
+            return Err(ConnectError::Refused);
+        }
+    }
+    let mut last = ConnectError::Timeout;
+    for addr in addrs {
+        let deadline = deadline_after(Instant::now(), timeout).min(ceiling);
+        match connect_addr(addr, deadline, cancel) {
+            Ok(stream) => {
+                let _ = stream.set_nodelay(true);
+                return Ok(stream);
+            }
+            Err(WaitError::Cancelled) => return Err(ConnectError::Cancelled),
+            Err(WaitError::Timeout) => last = ConnectError::Timeout,
+            Err(WaitError::Io(e)) => last = ConnectError::Os(e),
+        }
+        if Instant::now() >= ceiling {
+            return Err(ConnectError::Timeout);
+        }
+    }
+    Err(last)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -366,6 +576,79 @@ mod tests {
         let stream = connect("127.0.0.1", port, t, &hooks, true, &cancel).unwrap();
         assert_eq!(stream.peer_addr().unwrap().port(), port);
         assert!(listener.accept().is_ok());
+    }
+
+    #[test]
+    fn idna_label_checks() {
+        // CPython 3.12.16's `encodings.idna` ASCII path
+        assert_eq!(idna_check(""), Ok(()));
+        assert_eq!(idna_check("x."), Ok(()));
+        assert_eq!(idna_check("a.b.test"), Ok(()));
+        assert_eq!(idna_check("a..b"), Err("label empty or too long"));
+        assert_eq!(idna_check(".a"), Err("label empty or too long"));
+        assert_eq!(
+            idna_check(&format!("{}.test", "a".repeat(64))),
+            Err("label empty or too long")
+        );
+        assert_eq!(
+            idna_check(&format!("test.{}", "a".repeat(64))),
+            Err("label too long")
+        );
+        assert_eq!(idna_check(&"a".repeat(63)), Ok(()));
+    }
+
+    #[test]
+    fn connect_host_resolution_and_guard() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let loopback: IpAddr = "127.0.0.1".parse().unwrap();
+        let hooks = TestHooks {
+            resolve_map: Some(vec![
+                ("a.test".to_string(), vec![loopback]),
+                ("empty.test".to_string(), Vec::new()),
+            ]),
+            connect_map: Some(vec![(
+                ("mapped.test".to_string(), 80),
+                listener.local_addr().unwrap(),
+            )]),
+            ..TestHooks::default()
+        };
+        let cancel = CancelToken::new();
+        let t = Duration::from_secs(1);
+        let ceiling = deadline_after(Instant::now(), t * 4);
+        let go = |host: &str, port: i64, guarded: bool| {
+            connect_host(host, port, guarded, t, ceiling, &hooks, &cancel).map_err(|e| e.text())
+        };
+        let refused = py::errno_text(libc::ECONNREFUSED);
+        let noname = py::gai_reason(libc::EAI_NONAME);
+        assert_eq!(go("a.test", i64::from(port), true).unwrap_err(), refused);
+        assert!(go("a.test", i64::from(port), false).is_ok());
+        // connect_map entries are never filtered
+        assert!(go("mapped.test", 80, true).is_ok());
+        assert_eq!(go("other.test", 80, false).unwrap_err(), noname);
+        assert_eq!(go("a.test", 70000, false).unwrap_err(), noname);
+        assert_eq!(
+            go("empty.test", 80, false).unwrap_err(),
+            "getaddrinfo returns an empty list"
+        );
+        let idna = go("a..test", 80, false).unwrap_err();
+        assert_eq!(idna, "label empty or too long");
+        // the system resolver, for a numeric host (no DNS query)
+        let none = TestHooks::default();
+        let real = |guarded| {
+            connect_host(
+                "127.0.0.1",
+                i64::from(port),
+                guarded,
+                t,
+                ceiling,
+                &none,
+                &cancel,
+            )
+            .map_err(|e| e.text())
+        };
+        assert_eq!(real(true).unwrap_err(), refused);
+        assert!(real(false).is_ok());
     }
 
     #[test]
