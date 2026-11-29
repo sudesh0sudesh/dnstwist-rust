@@ -1,6 +1,7 @@
 //! Live scanning, ported from upstream's `Scanner` (L899-1123).
 //!
 //! - `dns`: the DNS wire layer, transports and the dnspython resolver;
+//! - `health`: DNS health handling (deviation 20);
 //! - `net`: the connect and sliced-wait helpers;
 //! - `options`: [`ScanOptions`], [`Tunables`] and the test hooks;
 //! - this module: [`Scanner`], its worker pool and the per-domain pipeline.
@@ -8,11 +9,13 @@
 //! # Pool and streaming
 //!
 //! [`Scanner::scan`] runs `threads` workers in a `std::thread::scope`. They
-//! take rows by a shared atomic index (upstream's job queue, in row order)
-//! and process a copy of each row. The finished copy goes back over a
-//! channel to the calling thread, which writes it into the caller's slice
-//! and fires `on_row` and `on_progress`; so the callbacks always run on the
-//! caller's thread, one at a time. `on_debug` is called from the workers.
+//! take rows in row order (upstream's job queue) and process a copy of each
+//! row. Each final row goes back over a channel to the calling thread,
+//! which writes it into the caller's slice and fires `on_row` and
+//! `on_progress`; so those callbacks always run on the caller's thread,
+//! one at a time. `on_debug` is called from the workers. If no worker
+//! thread can be spawned, the calling thread does the work itself and
+//! hands each row to the callbacks as soon as it is final.
 //!
 //! # Per-domain pipeline (L1036-1123)
 //!
@@ -22,38 +25,56 @@
 //! `['!ServFail']`; every other error leaves the field absent and goes to
 //! `on_debug`. Then mxcheck, GeoIP and banners, in upstream's order.
 //!
+//! # DNS health (deviation 20)
+//!
+//! Unless `strict_parity` is set, every resolution goes through the
+//! health layer (`health`): resolvers whose probe failed are skipped when
+//! a resolution starts, workers pause while all of them are down, rows
+//! that failed because of a failed resolver are scanned again once, and
+//! each row gets its [`DnsStatus`](crate::DnsStatus). A row is reported
+//! only once it is final.
+//!
 //! # Failures and cancellation
 //!
 //! A panic while processing one domain is caught: that row is left as it
 //! was before (no half-filled rows), `on_row` still fires for it, the
-//! panic goes to `on_debug`, and the other rows carry on (deviation 1).
-//! Once the cancel token fires, workers take no new rows and the
-//! resolution in progress returns within about 100 ms; a row interrupted
-//! this way is left as it was and gets no `on_row`.
+//! panic goes to `on_debug` (a panic there is caught too), and the other
+//! rows carry on (deviation 1). Once the cancel token fires, workers take
+//! no new rows and the resolution in progress returns within about
+//! 100 ms; a row interrupted this way is left as it was and gets no
+//! `on_row`.
 
 pub(crate) mod dns;
+pub(crate) mod health;
 pub(crate) mod net;
 pub(crate) mod options;
 
 pub use options::{ScanOptions, Tunables};
 
-use crate::fuzzer::Permutation;
+use crate::fuzzer::{DnsStatus, Permutation};
 use crate::url::Url;
 use dns::resolver::{Answer, RType, ResolveError, Resolver, answer_to_list, enrich_nameserver};
 use dns::transport::NsAddr;
+use health::{Health, HealthConfig, RowOutcome, Tag};
 use std::net::Ipv4Addr;
 use std::panic::{self, AssertUnwindSafe};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc;
 use std::thread;
+use std::time::Duration;
 
 /// Cooperative cancellation shared between a caller and scanner threads.
 ///
 /// Every blocking network wait is cut into slices of at most 100 ms that
 /// check this token, so a cancelled operation returns within about 100 ms.
 #[derive(Clone, Debug, Default)]
-pub struct CancelToken(Arc<AtomicBool>);
+pub struct CancelToken {
+    flag: Arc<AtomicBool>,
+    /// The flags of the tokens this one was derived from: cancelling any
+    /// of them cancels this one too.
+    parents: Vec<Arc<AtomicBool>>,
+}
 
 impl CancelToken {
     /// A token that is not cancelled.
@@ -63,12 +84,24 @@ impl CancelToken {
 
     /// Cancels every operation holding a clone of this token.
     pub fn cancel(&self) {
-        self.0.store(true, Ordering::SeqCst);
+        self.flag.store(true, Ordering::SeqCst);
     }
 
-    /// Whether [`cancel`](Self::cancel) was called on any clone.
+    /// Whether [`cancel`](Self::cancel) was called on any clone, or on a
+    /// token this one derives from.
     pub fn is_cancelled(&self) -> bool {
-        self.0.load(Ordering::SeqCst)
+        self.flag.load(Ordering::SeqCst) || self.parents.iter().any(|p| p.load(Ordering::SeqCst))
+    }
+
+    /// A token cancelled by this one, or on its own without affecting
+    /// this one.
+    pub(crate) fn child(&self) -> CancelToken {
+        let mut parents = self.parents.clone();
+        parents.push(self.flag.clone());
+        CancelToken {
+            flag: Arc::default(),
+            parents,
+        }
     }
 }
 
@@ -95,6 +128,9 @@ pub struct Progress {
     /// Rows that are registered (any scanner field present), finished or
     /// not, like upstream's `sum(is_registered() for x in domains)`.
     pub found: usize,
+    /// Every DNS resolver is down and the workers wait for one to come
+    /// back (deviation 20). Reported when it starts and when it ends.
+    pub paused: bool,
 }
 
 /// What a finished [`Scanner::scan`] has to say about the run.
@@ -103,11 +139,14 @@ pub struct Progress {
 pub struct ScanReport {
     /// Rows with at least one DNS field lost to a resolution timeout.
     pub timeouts: usize,
-    /// Rows left unscanned by a DNS outage (deviation 20; not yet used).
+    /// Rows left `NotScanned` by a DNS outage or the outage budget
+    /// (deviation 20).
     pub not_scanned: usize,
-    /// The DNS outage budget ran out (deviation 20; not yet used).
+    /// The DNS outage budget ran out and the scan stopped early.
     pub outage_exceeded: bool,
-    /// SERVFAIL from every resolver persisted (deviation 20; not yet used).
+    /// A resolver failed the recursion check after a run of `!ServFail`
+    /// rows and had not recovered at the end. With `strict_parity`: the
+    /// scan ended with five or more `!ServFail`-only rows in a row.
     pub servfail_outage: bool,
 }
 
@@ -115,9 +154,9 @@ pub struct ScanReport {
 /// thread that called `scan`; `on_debug` runs on the worker threads.
 #[derive(Default)]
 pub struct ScanCallbacks<'a> {
-    /// Called with each row once it is finished.
+    /// Called with each row once it is final, in the order rows finish.
     pub on_row: Option<&'a mut (dyn FnMut(&Permutation) + Send)>,
-    /// Called after each finished row.
+    /// Called after each final row, and when a DNS pause starts or ends.
     pub on_progress: Option<&'a mut (dyn FnMut(Progress) + Send)>,
     /// Called with the text of each error upstream passes to `_debug`.
     pub on_debug: Option<&'a (dyn Fn(&str) + Sync)>,
@@ -135,10 +174,8 @@ fn debug(on_debug: Debug<'_>, msg: impl FnOnce() -> String) {
 /// is not found or the lookup fails.
 pub(crate) type GeoLookup = dyn Fn(Ipv4Addr) -> Option<String> + Send + Sync;
 
-/// Where the workers get their resolvers: the seam for the DNS health
-/// layer (deviation 20, Task 5), which will choose among the healthy
-/// resolvers per resolution and hear every attempt's outcome. For now it
-/// hands each worker clones of one upstream-configured resolver.
+/// Where the workers get their resolvers: clones of one
+/// upstream-configured resolver, each tied to the scan's health layer.
 pub(crate) struct ResolverPool {
     template: Resolver,
 }
@@ -151,37 +188,60 @@ impl ResolverPool {
     /// A worker's own handle. Each one has its own resolver, so a seeded
     /// shuffle draws a reproducible sequence per lane instead of
     /// interleaving across threads.
-    fn lane(&self) -> DnsLane<'_> {
+    fn lane(&self, health: Option<Arc<Health>>) -> DnsLane {
         DnsLane {
-            _pool: self,
             resolver: self.template.clone(),
+            health,
         }
     }
 }
 
 /// One worker's way to resolve (see [`ResolverPool`]).
-pub(crate) struct DnsLane<'p> {
-    /// The pool's shared state, for the health layer.
-    _pool: &'p ResolverPool,
+pub(crate) struct DnsLane {
     resolver: Resolver,
+    /// `None` with `strict_parity`.
+    health: Option<Arc<Health>>,
 }
 
-impl DnsLane<'_> {
-    /// One upstream `resolve(domain, rdtype)`.
+impl DnsLane {
+    /// One upstream `resolve(domain, rdtype)`, and the tags that tie a
+    /// failure (`LifetimeTimeout`, `NoNameservers`) to resolver verdicts.
+    ///
+    /// With the health layer, the resolvers are chosen here, once, as the
+    /// resolution starts: Down ones are left out (all of them, in order,
+    /// when none is Down), and while all are Down this waits.
     fn resolve(
         &self,
         qname: &str,
         rdtype: RType,
         cancel: &CancelToken,
-    ) -> Result<Answer, ResolveError> {
-        self.resolver.resolve(qname, rdtype, cancel)
+    ) -> (Result<Answer, ResolveError>, Vec<Tag>) {
+        let Some(health) = &self.health else {
+            return (self.resolver.resolve(qname, rdtype, cancel), Vec::new());
+        };
+        let Ok(allowed) = health.wait_allowed(cancel) else {
+            return (Err(ResolveError::Cancelled), Vec::new());
+        };
+        let mut tags = Vec::new();
+        let result =
+            self.resolver
+                .resolve_with(qname, rdtype, cancel, allowed, &mut |index, outcome| {
+                    tags.extend(health.observe(index, outcome));
+                });
+        if !matches!(
+            result,
+            Err(ResolveError::LifetimeTimeout | ResolveError::NoNameservers)
+        ) {
+            tags.clear();
+        }
+        (result, tags)
     }
 }
 
 /// A worker's lanes: the A/AAAA step runs on two at once.
-struct Lanes<'p> {
-    main: DnsLane<'p>,
-    aaaa: DnsLane<'p>,
+struct Lanes {
+    main: DnsLane,
+    aaaa: DnsLane,
 }
 
 /// The scan was cancelled mid-row.
@@ -197,28 +257,219 @@ enum Lookup {
     Failed(ResolveError),
 }
 
+/// One lookup, with what it means for the row's status and verdicts.
+struct Looked {
+    lookup: Lookup,
+    status: DnsStatus,
+    tags: Vec<Tag>,
+}
+
 fn lookup(
-    lane: &DnsLane<'_>,
+    lane: &DnsLane,
     domain: &str,
     rdtype: RType,
     cancel: &CancelToken,
-) -> Result<Lookup, Cancelled> {
-    Ok(match lane.resolve(domain, rdtype, cancel) {
-        Ok(answer) => Lookup::Answer(answer_to_list(&answer)),
+) -> Result<Looked, Cancelled> {
+    let (result, tags) = lane.resolve(domain, rdtype, cancel);
+    let (lookup, status) = match result {
+        Ok(answer) => (Lookup::Answer(answer_to_list(&answer)), DnsStatus::Resolved),
         Err(ResolveError::Cancelled) => return Err(Cancelled),
-        Err(ResolveError::NxDomain) => Lookup::NxDomain,
-        Err(ResolveError::NoNameservers) => Lookup::ServFail,
-        Err(e) => Lookup::Failed(e),
+        Err(ResolveError::NxDomain) => (Lookup::NxDomain, DnsStatus::NxDomain),
+        Err(ResolveError::NoNameservers) => (Lookup::ServFail, DnsStatus::ServFail),
+        Err(e @ ResolveError::LifetimeTimeout) => (Lookup::Failed(e), DnsStatus::Timeout),
+        // NoAnswer, YXDOMAIN, and BadName (unreachable for scanner rows).
+        Err(e) => (Lookup::Failed(e), DnsStatus::NoData),
+    };
+    Ok(Looked {
+        lookup,
+        status,
+        tags,
     })
 }
 
-/// The finished state of one row, sent back to the calling thread.
-struct Done {
-    index: usize,
+/// A final row, sent to the calling thread.
+pub(crate) struct Done {
+    pub(crate) index: usize,
     /// `None`: processing panicked and the row stays as it was.
-    row: Option<Permutation>,
+    pub(crate) row: Option<Permutation>,
     /// A field was lost to `LifetimeTimeout`.
-    timeout: bool,
+    pub(crate) timeout: bool,
+    /// The row is `NotScanned`.
+    pub(crate) not_scanned: bool,
+    /// Every lookup ended in `!ServFail` (for `strict_parity`'s report).
+    pub(crate) servfail_only: bool,
+}
+
+/// What the workers and probes tell the calling thread.
+pub(crate) enum Msg {
+    Done(Box<Done>),
+    /// Every resolver went down (`true`), or one came back (`false`).
+    Paused(bool),
+    /// The last worker has exited.
+    Shutdown,
+}
+
+/// One scan call's state shared by its workers.
+struct Ctx<'s> {
+    snapshot: &'s [Permutation],
+    /// Cancelled by the caller's token, by the outage budget, or by the
+    /// last worker to exit.
+    stop: CancelToken,
+    tx: mpsc::Sender<Msg>,
+    /// The next row to start (`strict_parity`; the health layer keeps
+    /// its own queue).
+    next: AtomicUsize,
+    /// Workers not yet exited.
+    alive: AtomicUsize,
+    health: Option<Arc<Health>>,
+    on_debug: Debug<'s>,
+}
+
+impl Ctx<'_> {
+    fn next_job(&self, pump: &mut dyn FnMut()) -> Option<(usize, u8)> {
+        match &self.health {
+            Some(h) => h.next_job(pump),
+            None if self.stop.is_cancelled() => None,
+            None => {
+                let index = self.next.fetch_add(1, Ordering::SeqCst);
+                (index < self.snapshot.len()).then_some((index, 0))
+            }
+        }
+    }
+
+    fn finish(&self, index: usize, attempt: u8, mut row: Permutation, outcome: RowOutcome) {
+        match &self.health {
+            Some(h) => {
+                row.dns_status = outcome.status;
+                h.finish(index, attempt, row, outcome);
+            }
+            None => self.send(Done {
+                index,
+                row: Some(row),
+                timeout: outcome.timeout,
+                not_scanned: false,
+                servfail_only: outcome.status == Some(DnsStatus::ServFail),
+            }),
+        }
+    }
+
+    fn finish_panicked(&self, index: usize) {
+        match &self.health {
+            Some(h) => h.finish_panicked(index),
+            None => self.send(Done {
+                index,
+                row: None,
+                timeout: false,
+                not_scanned: false,
+                servfail_only: false,
+            }),
+        }
+    }
+
+    fn abandon(&self) {
+        if let Some(h) = &self.health {
+            h.abandon();
+        }
+    }
+
+    fn send(&self, done: Done) {
+        let _ = self.tx.send(Msg::Done(Box::new(done)));
+    }
+
+    /// `n` workers are gone. After the last one, the scan stops and the
+    /// calling thread hears `Shutdown`.
+    fn release(&self, n: usize) {
+        if n == 0 || self.alive.fetch_sub(n, Ordering::SeqCst) != n {
+            return;
+        }
+        self.stop.cancel();
+        if let Some(h) = &self.health {
+            h.notify();
+        }
+        let _ = self.tx.send(Msg::Shutdown);
+    }
+}
+
+/// Releases its worker however the worker ends, panics included.
+struct ExitGuard<'c, 's>(&'c Ctx<'s>);
+
+impl Drop for ExitGuard<'_, '_> {
+    fn drop(&mut self) {
+        self.0.release(1);
+    }
+}
+
+/// The calling thread's side: writes final rows back and fires the
+/// callbacks.
+struct Sink<'r, 'c> {
+    rows: &'r mut [Permutation],
+    on_row: Option<&'c mut (dyn FnMut(&Permutation) + Send)>,
+    on_progress: Option<&'c mut (dyn FnMut(Progress) + Send)>,
+    finals: Vec<bool>,
+    completed: usize,
+    found: usize,
+    paused: bool,
+    /// `!ServFail`-only rows at the end so far (`strict_parity`).
+    servfail_run: usize,
+    report: ScanReport,
+}
+
+impl Sink<'_, '_> {
+    fn progress(&mut self) {
+        if let Some(f) = self.on_progress.as_mut() {
+            f(Progress {
+                total: self.rows.len(),
+                completed: self.completed,
+                found: self.found,
+                paused: self.paused,
+            });
+        }
+    }
+
+    /// Handles one message; false for `Shutdown`.
+    fn handle(&mut self, msg: Msg) -> bool {
+        match msg {
+            Msg::Done(done) => self.done(*done),
+            Msg::Paused(paused) => {
+                self.paused = paused;
+                self.progress();
+            }
+            Msg::Shutdown => return false,
+        }
+        true
+    }
+
+    fn done(&mut self, done: Done) {
+        if self.finals[done.index] {
+            return;
+        }
+        self.finals[done.index] = true;
+        let row = &mut self.rows[done.index];
+        if let Some(new) = done.row {
+            self.found =
+                self.found + usize::from(new.is_registered()) - usize::from(row.is_registered());
+            *row = new;
+            self.report.timeouts += usize::from(done.timeout);
+            self.report.not_scanned += usize::from(done.not_scanned);
+        }
+        self.servfail_run = if done.servfail_only {
+            self.servfail_run + 1
+        } else {
+            0
+        };
+        self.completed += 1;
+        if let Some(f) = self.on_row.as_mut() {
+            f(&self.rows[done.index]);
+        }
+        self.progress();
+    }
+
+    /// Handles whatever is waiting in the channel.
+    fn drain(&mut self, rx: &mpsc::Receiver<Msg>) {
+        while let Ok(msg) = rx.try_recv() {
+            self.handle(msg);
+        }
+    }
 }
 
 /// Upstream's `Scanner` threads, as a reusable scanner.
@@ -226,12 +477,17 @@ pub struct Scanner {
     options: ScanOptions,
     /// `self.url.domain`, for mxcheck.
     origin_domain: String,
+    /// The origin's public suffix, for the DNS health recursion check.
+    origin_tld: String,
     pool: ResolverPool,
     /// Ruling R1: the GeoIP step's lookup, `None` until GeoIP is wired.
     geoip: Option<Box<GeoLookup>>,
     /// Panics while processing this domain (the panic-isolation test).
     #[cfg(test)]
     panic_on: Option<String>,
+    /// Spawns no worker thread, as when none can be had.
+    #[cfg(test)]
+    force_inline: bool,
 }
 
 impl Scanner {
@@ -265,16 +521,41 @@ impl Scanner {
         resolver.shuffle_seed = hooks.shuffle_seed;
         Ok(Scanner {
             origin_domain: origin.domain.clone(),
+            origin_tld: crate::tld::domain_tld(&origin.domain).tld,
             options,
             pool: ResolverPool::new(resolver),
             geoip: None,
             #[cfg(test)]
             panic_on: None,
+            #[cfg(test)]
+            force_inline: false,
         })
     }
 
+    /// The health layer of one scan call (none with `strict_parity`).
+    fn health(
+        &self,
+        snapshot: &Arc<[Permutation]>,
+        stop: &CancelToken,
+        tx: &mpsc::Sender<Msg>,
+    ) -> Option<Health> {
+        if self.options.strict_parity {
+            return None;
+        }
+        let hooks = &self.options.test_hooks;
+        let cfg = HealthConfig {
+            resolver: self.pool.template.clone(),
+            tld: self.origin_tld.clone(),
+            unit: hooks.health_backoff_unit.unwrap_or(Duration::from_secs(1)),
+            budget: self.options.dns_outage_budget,
+            log: hooks.health_log.clone(),
+        };
+        Some(Health::new(cfg, snapshot.clone(), stop.clone(), tx.clone()))
+    }
+
     /// Scans `rows` in place, filling their scanner fields, and returns
-    /// once every row is done or `cancel` fired (see the module docs).
+    /// once every row is final, the outage budget ran out, or `cancel`
+    /// fired (see the module docs).
     pub fn scan(
         &self,
         rows: &mut [Permutation],
@@ -282,148 +563,179 @@ impl Scanner {
         callbacks: ScanCallbacks<'_>,
     ) -> ScanReport {
         let ScanCallbacks {
-            mut on_row,
-            mut on_progress,
+            on_row,
+            on_progress,
             on_debug,
         } = callbacks;
-        let mut report = ScanReport::default();
         let total = rows.len();
         if total == 0 {
-            return report;
+            return ScanReport::default();
         }
-        let snapshot = rows.to_vec();
-        let next = AtomicUsize::new(0);
-        let mut found = rows.iter().filter(|r| r.is_registered()).count();
-        let mut completed = 0;
+        let snapshot: Arc<[Permutation]> = rows.to_vec().into();
+        let stop = cancel.child();
+        let (tx, rx) = mpsc::channel::<Msg>();
+        let health = self.health(&snapshot, &stop, &tx).map(Arc::new);
         let threads = self.options.threads.clamp(1, total);
+        let ctx = Ctx {
+            snapshot: &snapshot,
+            stop,
+            tx,
+            next: AtomicUsize::new(0),
+            alive: AtomicUsize::new(threads),
+            health,
+            on_debug,
+        };
+        let mut sink = Sink {
+            found: rows.iter().filter(|r| r.is_registered()).count(),
+            rows,
+            on_row,
+            on_progress,
+            finals: vec![false; total],
+            completed: 0,
+            paused: false,
+            servfail_run: 0,
+            report: ScanReport::default(),
+        };
+        #[cfg(test)]
+        let inline = self.force_inline;
+        #[cfg(not(test))]
+        let inline = false;
 
         thread::scope(|s| {
-            let (tx, rx) = mpsc::channel::<Done>();
             let mut spawned = 0;
             for n in 0..threads {
-                let (tx, snapshot, next) = (tx.clone(), &snapshot, &next);
+                if inline {
+                    break;
+                }
+                let ctx = &ctx;
                 let worker = thread::Builder::new()
                     .name(format!("dnstwist-scan-{n}"))
-                    .spawn_scoped(s, move || self.worker(snapshot, next, cancel, on_debug, tx));
+                    .spawn_scoped(s, move || self.worker(ctx, &mut || {}));
                 if worker.is_ok() {
                     spawned += 1;
                 }
             }
             if spawned == 0 {
-                // No thread to be had: scan on this one, then report.
-                self.worker(&snapshot, &next, cancel, on_debug, tx);
+                // No thread to be had: work on this one, handing each row
+                // to the callbacks as soon as it is final.
+                ctx.release(threads - 1);
+                self.worker(&ctx, &mut || sink.drain(&rx));
             } else {
-                drop(tx);
-            }
-            for done in rx {
-                let row = &mut rows[done.index];
-                if let Some(new) = done.row {
-                    found =
-                        found + usize::from(new.is_registered()) - usize::from(row.is_registered());
-                    *row = new;
-                    report.timeouts += usize::from(done.timeout);
-                }
-                completed += 1;
-                if let Some(f) = on_row.as_mut() {
-                    f(row);
-                }
-                if let Some(f) = on_progress.as_mut() {
-                    f(Progress {
-                        total,
-                        completed,
-                        found,
-                    });
+                ctx.release(threads - spawned);
+                for msg in rx.iter() {
+                    if !sink.handle(msg) {
+                        break;
+                    }
                 }
             }
         });
-        report
+        let (outage_exceeded, servfail_outage) = match &ctx.health {
+            Some(h) => {
+                h.join();
+                h.outcome()
+            }
+            None => (false, sink.servfail_run >= health::SERVFAIL_ROWS),
+        };
+        sink.drain(&rx);
+        if outage_exceeded {
+            for (index, original) in snapshot.iter().enumerate() {
+                if !sink.finals[index] {
+                    sink.done(Done {
+                        index,
+                        row: Some(health::not_scanned(original)),
+                        timeout: false,
+                        not_scanned: true,
+                        servfail_only: false,
+                    });
+                }
+            }
+        }
+        sink.report.outage_exceeded = outage_exceeded;
+        sink.report.servfail_outage = servfail_outage;
+        sink.report
     }
 
-    /// One worker: takes rows until there are none left or the scan is
-    /// cancelled. Each row is processed on a copy; a panic is caught and
-    /// reported as a row left as it was.
-    fn worker(
-        &self,
-        snapshot: &[Permutation],
-        next: &AtomicUsize,
-        cancel: &CancelToken,
-        on_debug: Debug<'_>,
-        tx: mpsc::Sender<Done>,
-    ) {
+    /// One worker: takes rows until there are none left or the scan
+    /// stopped. Each row is processed on a copy; a panic is caught and
+    /// reported as a row left as it was. `pump` runs between rows.
+    fn worker(&self, ctx: &Ctx<'_>, pump: &mut dyn FnMut()) {
+        let _exit = ExitGuard(ctx);
         let lanes = Lanes {
-            main: self.pool.lane(),
-            aaaa: self.pool.lane(),
+            main: self.pool.lane(ctx.health.clone()),
+            aaaa: self.pool.lane(ctx.health.clone()),
         };
-        while !cancel.is_cancelled() {
-            let index = next.fetch_add(1, Ordering::SeqCst);
-            let Some(original) = snapshot.get(index) else {
-                return;
+        loop {
+            pump();
+            let Some((index, attempt)) = ctx.next_job(pump) else {
+                break;
             };
+            let original = &ctx.snapshot[index];
             let mut row = original.clone();
             let result = panic::catch_unwind(AssertUnwindSafe(|| {
-                self.process(&mut row, &lanes, cancel, on_debug)
+                self.process(&mut row, &lanes, &ctx.stop, ctx.on_debug)
             }));
-            let done = match result {
-                Ok(Ok(timeout)) => Done {
-                    index,
-                    row: Some(row),
-                    timeout,
-                },
-                Ok(Err(Cancelled)) => return,
+            match result {
+                Ok(Ok(outcome)) => ctx.finish(index, attempt, row, outcome),
+                Ok(Err(Cancelled)) => {
+                    ctx.abandon();
+                    break;
+                }
                 Err(payload) => {
                     let msg = payload
                         .downcast_ref::<&str>()
                         .map(|s| (*s).to_string())
                         .or_else(|| payload.downcast_ref::<String>().cloned())
                         .unwrap_or_default();
-                    debug(on_debug, || {
-                        format!("{}: scanning panicked: {msg}", original.domain)
-                    });
-                    Done {
-                        index,
-                        row: None,
-                        timeout: false,
-                    }
+                    // The user's callback may panic too: that must not
+                    // take the worker down with the row (deviation 1).
+                    let _ = panic::catch_unwind(AssertUnwindSafe(|| {
+                        debug(ctx.on_debug, || {
+                            format!("{}: scanning panicked: {msg}", original.domain)
+                        });
+                    }));
+                    ctx.finish_panicked(index);
                 }
-            };
-            if tx.send(done).is_err() {
-                return;
             }
         }
+        pump();
     }
 
-    /// The per-domain pipeline (L1036-1123) on `row`. Returns whether a
-    /// field was lost to `LifetimeTimeout`.
+    /// The per-domain pipeline (L1036-1123) on `row`.
     fn process(
         &self,
         row: &mut Permutation,
-        lanes: &Lanes<'_>,
+        lanes: &Lanes,
         cancel: &CancelToken,
         on_debug: Debug<'_>,
-    ) -> Result<bool, Cancelled> {
+    ) -> Result<RowOutcome, Cancelled> {
         let domain = row.domain.clone();
-        let mut timeout = false;
+        let mut outcome = RowOutcome::default();
         // `task[field] = ...` for one answer; true when it answered.
-        let mut fill = |field: &mut Option<Vec<String>>, rdtype: RType, result: Lookup| match result
-        {
-            Lookup::Answer(list) => {
-                *field = Some(list);
-                true
-            }
-            Lookup::ServFail => {
-                *field = Some(vec!["!ServFail".to_string()]);
-                false
-            }
-            Lookup::NxDomain => {
-                debug(on_debug, || {
-                    format!("{domain} {rdtype}: {}", ResolveError::NxDomain)
-                });
-                false
-            }
-            Lookup::Failed(e) => {
-                timeout |= e == ResolveError::LifetimeTimeout;
-                debug(on_debug, || format!("{domain} {rdtype}: {e}"));
-                false
+        let fill = |outcome: &mut RowOutcome,
+                    field: &mut Option<Vec<String>>,
+                    rdtype: RType,
+                    looked: Looked| {
+            outcome.note(looked.status, looked.tags);
+            match looked.lookup {
+                Lookup::Answer(list) => {
+                    *field = Some(list);
+                    true
+                }
+                Lookup::ServFail => {
+                    *field = Some(vec!["!ServFail".to_string()]);
+                    false
+                }
+                Lookup::NxDomain => {
+                    debug(on_debug, || {
+                        format!("{domain} {rdtype}: {}", ResolveError::NxDomain)
+                    });
+                    false
+                }
+                Lookup::Failed(e) => {
+                    outcome.timeout |= e == ResolveError::LifetimeTimeout;
+                    debug(on_debug, || format!("{domain} {rdtype}: {e}"));
+                    false
+                }
             }
         };
 
@@ -432,9 +744,13 @@ impl Scanner {
         let mut dns_a = false;
         let mut dns_mx = false;
 
-        match lookup(&lanes.main, &domain, RType::NS, cancel)? {
-            Lookup::NxDomain => nxdomain = true,
-            other => dns_ns = fill(&mut row.dns_ns, RType::NS, other),
+        let ns = lookup(&lanes.main, &domain, RType::NS, cancel)?;
+        if matches!(ns.lookup, Lookup::NxDomain) {
+            // Not an error upstream reports: no debug message.
+            nxdomain = true;
+            outcome.note(ns.status, ns.tags);
+        } else {
+            dns_ns = fill(&mut outcome, &mut row.dns_ns, RType::NS, ns);
         }
 
         #[cfg(test)]
@@ -445,13 +761,13 @@ impl Scanner {
         if !nxdomain {
             let (a, aaaa) = self.lookup_a_aaaa(lanes, &domain, cancel);
             let (a, aaaa) = (a?, aaaa?);
-            dns_a = fill(&mut row.dns_a, RType::A, a);
-            fill(&mut row.dns_aaaa, RType::AAAA, aaaa);
+            dns_a = fill(&mut outcome, &mut row.dns_a, RType::A, a);
+            fill(&mut outcome, &mut row.dns_aaaa, RType::AAAA, aaaa);
         }
 
         if !nxdomain && dns_ns {
             let mx = lookup(&lanes.main, &domain, RType::MX, cancel)?;
-            dns_mx = fill(&mut row.dns_mx, RType::MX, mx);
+            dns_mx = fill(&mut outcome, &mut row.dns_mx, RType::MX, mx);
         }
 
         if self.options.mxcheck
@@ -492,17 +808,17 @@ impl Scanner {
             }
         }
 
-        Ok(timeout)
+        Ok(outcome)
     }
 
     /// The A and AAAA lookups, run at the same time on the worker's two
     /// lanes. Without a spare thread they run one after the other.
     fn lookup_a_aaaa(
         &self,
-        lanes: &Lanes<'_>,
+        lanes: &Lanes,
         domain: &str,
         cancel: &CancelToken,
-    ) -> (Result<Lookup, Cancelled>, Result<Lookup, Cancelled>) {
+    ) -> (Result<Looked, Cancelled>, Result<Looked, Cancelled>) {
         thread::scope(|s| {
             let helper = thread::Builder::new()
                 .name("dnstwist-aaaa".into())
@@ -544,8 +860,9 @@ mod tests {
     use std::sync::Mutex;
 
     /// A scanner whose resolver answers NS and A for every name from a
-    /// stub transport, and panics on `boom.test`.
-    fn stub_scanner(threads: usize) -> Scanner {
+    /// stub transport (recording each query name in `queries`), and
+    /// panics on `boom.test`.
+    fn stub_scanner(threads: usize, queries: Option<Arc<Mutex<Vec<String>>>>) -> Scanner {
         let options = ScanOptions {
             threads,
             test_hooks: TestHooks {
@@ -559,8 +876,11 @@ mod tests {
         scanner
             .pool
             .template
-            .set_exchange(Arc::new(|_, query: &Message, _, _, _| {
+            .set_exchange(Arc::new(move |_, query: &Message, _, _, _| {
                 let q = query.queries[0].clone();
+                if let Some(log) = &queries {
+                    log.lock().unwrap().push(format!("query {}", q.name()));
+                }
                 let mut reply = Message::response(query.metadata.id, OpCode::Query);
                 reply.add_query(q.clone());
                 let rdata = match q.query_type() {
@@ -579,22 +899,27 @@ mod tests {
         scanner
     }
 
+    const NAMES: [&str; 6] = [
+        "a.test",
+        "b.test",
+        "boom.test",
+        "c.test",
+        "d.test",
+        "e.test",
+    ];
+
+    fn plain_rows() -> Vec<Permutation> {
+        NAMES
+            .iter()
+            .map(|n| Permutation::new("addition", n))
+            .collect()
+    }
+
     #[test]
     fn one_domain_failure_does_not_abort() {
         for threads in [1, 3] {
-            let scanner = stub_scanner(threads);
-            let names = [
-                "a.test",
-                "b.test",
-                "boom.test",
-                "c.test",
-                "d.test",
-                "e.test",
-            ];
-            let mut rows: Vec<Permutation> = names
-                .iter()
-                .map(|n| Permutation::new("addition", n))
-                .collect();
+            let scanner = stub_scanner(threads, None);
+            let mut rows = plain_rows();
             let mut streamed = Vec::new();
             let mut on_row = |p: &Permutation| streamed.push(p.domain.clone());
             let messages = Mutex::new(Vec::<String>::new());
@@ -618,10 +943,11 @@ mod tests {
                         Some(&["ns.stub.test".to_string()][..])
                     );
                     assert_eq!(row.dns_a.as_deref(), Some(&["192.0.2.1".to_string()][..]));
+                    assert_eq!(row.dns_status, Some(DnsStatus::Resolved));
                 }
             }
             streamed.sort();
-            assert_eq!(streamed, names, "threads {threads}");
+            assert_eq!(streamed, NAMES, "threads {threads}");
             let messages = messages.into_inner().unwrap();
             assert!(
                 messages
@@ -629,6 +955,117 @@ mod tests {
                     .any(|m| m.contains("boom.test") && m.contains("injected panic")),
                 "{messages:?}"
             );
+        }
+    }
+
+    #[test]
+    fn panicking_debug_callback_does_not_abort() {
+        // Every row's AAAA has no answer, so on_debug runs (and panics)
+        // inside the pipeline; boom.test's panic report panics again.
+        for threads in [1, 3] {
+            let scanner = stub_scanner(threads, None);
+            let mut rows = plain_rows();
+            let mut streamed = Vec::new();
+            let mut on_row = |p: &Permutation| streamed.push(p.domain.clone());
+            let on_debug = |m: &str| panic!("debug callback panicked on {m}");
+            scanner.scan(
+                &mut rows,
+                &CancelToken::new(),
+                ScanCallbacks {
+                    on_row: Some(&mut on_row),
+                    on_progress: None,
+                    on_debug: Some(&on_debug),
+                },
+            );
+            streamed.sort();
+            assert_eq!(streamed, NAMES, "threads {threads}");
+            // Each row's processing panicked: all left as they were.
+            assert_eq!(rows, plain_rows());
+        }
+    }
+
+    #[test]
+    fn inline_fallback_streams_and_cancels() {
+        // Without worker threads, each row is reported before the next
+        // one is scanned.
+        let log = Arc::new(Mutex::new(Vec::new()));
+        let mut scanner = stub_scanner(4, Some(log.clone()));
+        scanner.force_inline = true;
+        scanner.panic_on = None;
+        let mut rows = plain_rows();
+        let mut on_row = |p: &Permutation| log.lock().unwrap().push(format!("row {}", p.domain));
+        scanner.scan(
+            &mut rows,
+            &CancelToken::new(),
+            ScanCallbacks {
+                on_row: Some(&mut on_row),
+                on_progress: None,
+                on_debug: None,
+            },
+        );
+        let log = log.lock().unwrap().clone();
+        let at = |entry: &str| log.iter().position(|e| e == entry).expect(entry);
+        assert!(at("row a.test") < at("query b.test."), "{log:?}");
+        assert!(at("row d.test") < at("query e.test."), "{log:?}");
+
+        // Cancelling from on_row stops the scan after that row.
+        let mut scanner = stub_scanner(4, None);
+        scanner.force_inline = true;
+        let mut rows = plain_rows();
+        let cancel = CancelToken::new();
+        let mut seen = 0;
+        let mut on_row = |_: &Permutation| {
+            seen += 1;
+            cancel.cancel();
+        };
+        scanner.scan(
+            &mut rows,
+            &cancel,
+            ScanCallbacks {
+                on_row: Some(&mut on_row),
+                on_progress: None,
+                on_debug: None,
+            },
+        );
+        assert_eq!(seen, 1);
+        assert!(rows[1..].iter().all(|r| !r.is_registered()));
+    }
+
+    #[test]
+    fn strict_parity_sets_no_status() {
+        let mut scanner = stub_scanner(2, None);
+        scanner.options.strict_parity = true;
+        scanner.panic_on = None;
+        let mut rows = plain_rows();
+        scanner.scan(&mut rows, &CancelToken::new(), ScanCallbacks::default());
+        assert!(
+            rows.iter()
+                .all(|r| r.dns_ns.is_some() && r.dns_status.is_none())
+        );
+    }
+
+    #[test]
+    fn child_token_follows_its_parent() {
+        let parent = CancelToken::new();
+        let child = parent.child();
+        let grandchild = child.child();
+        child.cancel();
+        assert!(child.is_cancelled() && grandchild.is_cancelled());
+        assert!(!parent.is_cancelled());
+        let child = parent.child();
+        parent.cancel();
+        assert!(child.is_cancelled());
+    }
+
+    #[test]
+    fn status_precedence() {
+        use DnsStatus::*;
+        let order = [Resolved, NxDomain, NoData, Timeout, ServFail];
+        for (i, a) in order.iter().enumerate() {
+            for b in &order[i..] {
+                assert_eq!(a.max(*b), *a);
+                assert_eq!(b.max(*a), *a);
+            }
         }
     }
 
@@ -647,7 +1084,7 @@ mod tests {
 
     #[test]
     fn empty_rows_scan_nothing() {
-        let scanner = stub_scanner(4);
+        let scanner = stub_scanner(4, None);
         let report = scanner.scan(&mut [], &CancelToken::new(), ScanCallbacks::default());
         assert_eq!(report, ScanReport::default());
     }

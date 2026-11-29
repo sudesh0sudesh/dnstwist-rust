@@ -38,6 +38,8 @@ impl CliStyle {
 /// byte (apart from the documented deviations).
 pub struct Format<'a> {
     rows: &'a [Permutation],
+    /// Print `dns_status` in `json` and `csv` (deviation 20).
+    dns_status: bool,
 }
 
 /// A present field value, in the shapes the upstream dict can hold.
@@ -48,8 +50,9 @@ enum Val<'a> {
     Int(i64),
 }
 
-/// Present fields of a row, sorted by key (matches `sort_keys=True`).
-fn fields(p: &Permutation) -> Vec<(&'static str, Val<'_>)> {
+/// Present fields of a row, sorted by key (matches `sort_keys=True`), with
+/// `dns_status` only when `status` is set.
+fn fields(p: &Permutation, status: bool) -> Vec<(&'static str, Val<'_>)> {
     let mut v: Vec<(&'static str, Val<'_>)> = vec![
         ("domain", Val::Str(&p.domain)),
         ("fuzzer", Val::Str(&p.fuzzer)),
@@ -75,6 +78,9 @@ fn fields(p: &Permutation) -> Vec<(&'static str, Val<'_>)> {
     list("dns_aaaa", &p.dns_aaaa, &mut v);
     list("dns_mx", &p.dns_mx, &mut v);
     list("dns_ns", &p.dns_ns, &mut v);
+    if status && let Some(s) = p.dns_status {
+        v.push(("dns_status", Val::Str(s.as_str())));
+    }
     string("geoip", &p.geoip, &mut v);
     if let Some(b) = p.mx_spy {
         v.push(("mx_spy", Val::Bool(b)));
@@ -138,7 +144,23 @@ impl<'a> Format<'a> {
     /// A formatter over `rows`, rendered in the given order (except
     /// [`Format::list`], which sorts).
     pub fn new(rows: &'a [Permutation]) -> Self {
-        Self { rows }
+        Self {
+            rows,
+            dns_status: false,
+        }
+    }
+
+    /// With `on`, [`json`](Self::json) and [`csv`](Self::csv) include each
+    /// row's [`DnsStatus`](crate::DnsStatus) (deviation 20): the JSON key
+    /// `dns_status` with its snake_case name, omitted when the row has
+    /// none, and a CSV column of the same name in sorted key order, empty
+    /// when the row has none. Off by default, which keeps the output
+    /// upstream's. The other formats never show it.
+    pub fn with_dns_status(self, on: bool) -> Self {
+        Self {
+            dns_status: on,
+            ..self
+        }
     }
 
     /// `json.dumps(rows, indent=4, sort_keys=True)`; absent fields are
@@ -153,7 +175,7 @@ impl<'a> Format<'a> {
                 out.push_str(",\n");
             }
             out.push_str("    {\n");
-            for (fi, (k, v)) in fields(row).iter().enumerate() {
+            for (fi, (k, v)) in fields(row, self.dns_status).iter().enumerate() {
                 if fi > 0 {
                     out.push_str(",\n");
                 }
@@ -192,7 +214,7 @@ impl<'a> Format<'a> {
     pub fn csv(&self) -> String {
         let mut extra: BTreeSet<&'static str> = BTreeSet::new();
         for r in self.rows {
-            for (k, _) in fields(r) {
+            for (k, _) in fields(r, self.dns_status) {
                 if k != "fuzzer" && k != "domain" {
                     extra.insert(k);
                 }
@@ -202,7 +224,7 @@ impl<'a> Format<'a> {
         cols.extend(extra);
         let mut lines = vec![cols.join(",")];
         for r in self.rows {
-            let f = fields(r);
+            let f = fields(r, self.dns_status);
             let row: Vec<String> = cols
                 .iter()
                 .map(|c| match f.iter().find(|(k, _)| k == c) {

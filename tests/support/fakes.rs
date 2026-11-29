@@ -29,7 +29,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::io::{self, Read, Write};
 use std::net::{Ipv4Addr, Ipv6Addr, Shutdown, SocketAddr, TcpListener, TcpStream, UdpSocket};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
@@ -307,6 +307,24 @@ pub struct DnsReply {
 /// `FakeDns._reply` without the delay: parse the query, look it up and
 /// encode the response like dnspython.
 pub fn dns_reply(table: &DnsTable, data: &[u8], tcp: bool) -> DnsReply {
+    dns_reply_mode(table, data, tcp, Mode::Normal)
+}
+
+/// What a controlled fake does with the next query (see [`DnsControls`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Mode {
+    /// Answer from the table.
+    Normal,
+    /// Like `Normal`, but names missing from the table get no reply.
+    DropUnknown,
+    /// SERVFAIL (no records) for every question.
+    ServFail,
+    /// No reply at all.
+    Down,
+}
+
+/// [`dns_reply`] under a [`Mode`].
+pub fn dns_reply_mode(table: &DnsTable, data: &[u8], tcp: bool, mode: Mode) -> DnsReply {
     let Ok(query) = Message::from_vec(data) else {
         return DnsReply::default();
     };
@@ -323,14 +341,22 @@ pub fn dns_reply(table: &DnsTable, data: &[u8], tcp: bool) -> DnsReply {
         ..DnsReply::default()
     };
     let entry = table.0.get(&key);
-    if entry.is_some_and(|e| e.drop) {
+    if mode == Mode::Down
+        || entry.is_some_and(|e| e.drop)
+        || (mode == Mode::DropUnknown && entry.is_none())
+    {
         return reply;
     }
     let empty = DnsEntry {
         rcode: 3,
         ..DnsEntry::default()
     };
+    let servfail = DnsEntry {
+        rcode: 2,
+        ..DnsEntry::default()
+    };
     let (entry, known) = match entry {
+        _ if mode == Mode::ServFail => (&servfail, false),
         Some(e) => (e, true),
         None => (&empty, false),
     };
@@ -557,23 +583,94 @@ pub fn finish(mut conn: TcpStream, stopper: &Stopper) {
 
 // ------------------------------------------------------------- DNS server
 
+/// Switches that make a [`FakeDns`] misbehave on schedule, for the DNS
+/// health tests. Queries are counted per server, UDP and TCP together,
+/// from 1; a dropped query counts too. Not part of the scenario JSON.
+#[derive(Clone, Debug, Default)]
+pub struct DnsControls {
+    /// After this many queries the server goes down: no reply to anything.
+    pub down_after: Option<usize>,
+    /// Once down (by `down_after` or [`FakeDns::set_down`]), the server
+    /// comes back this long afterwards. `down_after` trips only once.
+    pub up_after: Option<Duration>,
+    /// After this many queries every question gets SERVFAIL.
+    pub servfail_after: Option<usize>,
+    /// Names missing from the table get no reply (a cache-only resolver)
+    /// instead of NXDOMAIN.
+    pub drop_unknown: bool,
+}
+
+#[derive(Default)]
+struct Control {
+    controls: DnsControls,
+    count: AtomicUsize,
+    /// When the server went down, while it is down.
+    down_since: Mutex<Option<Instant>>,
+    /// `down_after` has fired.
+    tripped: AtomicBool,
+}
+
+impl Control {
+    /// The mode for the next query, counting it.
+    fn next(&self) -> Mode {
+        let n = self.count.fetch_add(1, Ordering::SeqCst) + 1;
+        let c = &self.controls;
+        let mut down = self.down_since.lock().unwrap();
+        if let Some(k) = c.down_after
+            && n > k
+            && !self.tripped.swap(true, Ordering::SeqCst)
+        {
+            *down = Some(Instant::now());
+        }
+        if let Some(since) = *down {
+            if c.up_after.is_some_and(|d| since.elapsed() >= d) {
+                *down = None;
+            } else {
+                return Mode::Down;
+            }
+        }
+        if c.servfail_after.is_some_and(|k| n > k) {
+            return Mode::ServFail;
+        }
+        if c.drop_unknown {
+            return Mode::DropUnknown;
+        }
+        Mode::Normal
+    }
+}
+
 /// One scenario DNS server (UDP and TCP on `addr`).
 pub struct FakeDns {
     pub addr: SocketAddr,
     queries: Arc<Mutex<Vec<(String, String)>>>,
+    control: Arc<Control>,
     stopper: Stopper,
 }
 
 impl FakeDns {
     pub fn start(table: DnsTable) -> FakeDns {
+        FakeDns::start_with(table, DnsControls::default())
+    }
+
+    /// [`start`](Self::start) under `controls`.
+    pub fn start_with(table: DnsTable, controls: DnsControls) -> FakeDns {
         let (tcp, udp) = bind_pair();
         let addr = udp.local_addr().unwrap();
         udp.set_read_timeout(Some(TICK)).unwrap();
         let stopper = Stopper::default();
         let table = Arc::new(table);
         let queries = Arc::new(Mutex::new(Vec::new()));
+        let control = Arc::new(Control {
+            controls,
+            ..Control::default()
+        });
 
-        let (s, t, q) = (stopper.clone(), table.clone(), queries.clone());
+        let (s, t, q, c) = (
+            stopper.clone(),
+            table.clone(),
+            queries.clone(),
+            control.clone(),
+        );
         stopper.spawn(move || {
             let mut buf = vec![0u8; 65535];
             while !s.stopped() {
@@ -582,9 +679,10 @@ impl FakeDns {
                 };
                 let data = buf[..n].to_vec();
                 let (s2, t2, q2) = (s.clone(), t.clone(), q.clone());
+                let mode = c.next();
                 let sock = udp.try_clone().unwrap();
                 s.spawn(move || {
-                    let reply = dns_reply(&t2, &data, false);
+                    let reply = dns_reply_mode(&t2, &data, false, mode);
                     if let Some(key) = &reply.key {
                         q2.lock().unwrap().push(("udp".to_string(), key.clone()));
                     }
@@ -599,7 +697,7 @@ impl FakeDns {
             }
         });
 
-        let (t, q) = (table, queries.clone());
+        let (t, q, c) = (table, queries.clone(), control.clone());
         serve_tcp(
             &stopper,
             tcp,
@@ -613,7 +711,7 @@ impl FakeDns {
                     if !read_full(&mut conn, &mut msg, s) {
                         return;
                     }
-                    let reply = dns_reply(&t, &msg, true);
+                    let reply = dns_reply_mode(&t, &msg, true, c.next());
                     if let Some(key) = &reply.key {
                         q.lock().unwrap().push(("tcp".to_string(), key.clone()));
                     }
@@ -633,6 +731,7 @@ impl FakeDns {
         FakeDns {
             addr,
             queries,
+            control,
             stopper,
         }
     }
@@ -641,6 +740,32 @@ impl FakeDns {
     pub fn queries(&self) -> Vec<(String, String)> {
         self.queries.lock().unwrap().clone()
     }
+
+    /// Queries that look like the scanner's health probes: the root
+    /// `. NS` liveness check and `<16 hex>.<tld> A` recursion checks.
+    pub fn probe_queries(&self) -> usize {
+        self.queries()
+            .iter()
+            .filter(|(_, key)| is_probe_key(key))
+            .count()
+    }
+
+    /// Takes the server down (no replies) or brings it back up.
+    pub fn set_down(&self, down: bool) {
+        *self.control.down_since.lock().unwrap() = down.then(Instant::now);
+    }
+}
+
+/// See [`FakeDns::probe_queries`].
+pub fn is_probe_key(key: &str) -> bool {
+    if key == ". NS" {
+        return true;
+    }
+    let Some(name) = key.strip_suffix(" A") else {
+        return false;
+    };
+    let label = name.split('.').next().unwrap_or("");
+    label.len() == 16 && label.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
 impl Drop for FakeDns {

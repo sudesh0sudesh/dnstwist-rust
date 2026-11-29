@@ -4,6 +4,7 @@
 use crate::py::{py_float, py_int};
 use std::net::SocketAddr;
 use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 /// `REQUEST_TIMEOUT_DNS` (L144).
@@ -14,6 +15,8 @@ const DEFAULT_DNS_RETRIES: i64 = 2;
 const DEFAULT_HTTP_TIMEOUT: f64 = 5.0;
 /// `REQUEST_TIMEOUT_SMTP` (L147).
 const DEFAULT_SMTP_TIMEOUT: f64 = 5.0;
+/// `ScanOptions::dns_outage_budget` (deviation 20).
+const DEFAULT_DNS_OUTAGE_BUDGET: Duration = Duration::from_secs(60);
 
 /// The network timeouts, in seconds as upstream keeps them (L143-153).
 #[non_exhaustive]
@@ -114,6 +117,15 @@ pub struct ScanOptions {
     pub useragent: String,
     /// The network timeouts.
     pub tunables: Tunables,
+    /// Turn the DNS health handling off (deviation 20): no probes, no
+    /// skipping of down resolvers, no pause or re-queue, and no
+    /// `dns_status` on the rows; the [`ScanReport`](crate::ScanReport)
+    /// still counts. Off by default.
+    pub strict_parity: bool,
+    /// How long, in all, every resolver may be down before the scan stops
+    /// and leaves the unfinished rows `NotScanned` (deviation 20). Default
+    /// 60 s.
+    pub dns_outage_budget: Duration,
     #[doc(hidden)]
     pub test_hooks: TestHooks,
 }
@@ -121,7 +133,8 @@ pub struct ScanOptions {
 impl Default for ScanOptions {
     /// Upstream's defaults: `min(32, CPUs + 4)` threads, the system's
     /// resolvers, no GeoIP, banners or mxcheck, upstream's User-Agent and
-    /// the default tunables (not read from the environment).
+    /// the default tunables (not read from the environment); DNS health
+    /// handling on, with a 60 s outage budget.
     fn default() -> ScanOptions {
         ScanOptions {
             threads: default_threads(),
@@ -131,6 +144,8 @@ impl Default for ScanOptions {
             mxcheck: false,
             useragent: default_useragent(),
             tunables: Tunables::default(),
+            strict_parity: false,
+            dns_outage_budget: DEFAULT_DNS_OUTAGE_BUDGET,
             test_hooks: TestHooks::default(),
         }
     }
@@ -185,6 +200,12 @@ pub struct TestHooks {
     /// `Some`: the resolvers shuffle their nameservers from this seed
     /// instead of OS randomness.
     pub shuffle_seed: Option<u64>,
+    /// The DNS health layer's backoff unit: a down resolver is re-probed
+    /// after 1, 2, 4 ... 30 of these. `None`: one second.
+    pub health_backoff_unit: Option<Duration>,
+    /// `Some`: the DNS health layer appends each event here (`suspect N`,
+    /// `probe N pass`, `down N`, `requeue DOMAIN`, `pause` ...).
+    pub health_log: Option<Arc<Mutex<Vec<String>>>>,
 }
 
 #[cfg(test)]

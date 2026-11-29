@@ -38,6 +38,7 @@ fn rows() -> Vec<Permutation> {
                 phash: i("phash"),
                 whois_registrar: s("whois_registrar"),
                 whois_created: s("whois_created"),
+                dns_status: None,
             }
         })
         .collect()

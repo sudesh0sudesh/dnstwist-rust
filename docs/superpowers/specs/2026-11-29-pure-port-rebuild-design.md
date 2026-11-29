@@ -618,6 +618,50 @@ Kept short and listed in the README:
       DoH URL's host is resolved by the system resolver (getaddrinfo)
       rather than a fresh dnspython `Resolver`; and the response body is
       capped at 65535 bytes (a larger body is a `FormError`).
+20. **DNS health handling**, on by default; `--strict-parity` and
+    `ScanOptions::strict_parity` turn it off. Upstream reads a timeout as
+    "unregistered", so a dying resolver silently empties the results.
+    - **Suspect, then probe.** 3 consecutive attempt timeouts make a
+      resolver *suspect*; it stays in use and one probe starts for it
+      (never more than one per resolver). The probe goes only to that
+      resolver, with `dns_timeout`: a liveness check, `. NS` (any
+      parseable reply passes), then a recursion check,
+      `<16 random hex>.<origin tld> A` (NOERROR or NXDOMAIN passes; a
+      timeout, SERVFAIL, REFUSED or any other rcode, and for DoH a status
+      outside 2xx, fail). The name cannot be cached and only reaches
+      registry servers the scan already queries. Only a failed probe marks
+      a resolver down; a pass makes it healthy again.
+    - **SERVFAIL outages.** 5 consecutive rows whose lookups all ended in
+      `!ServFail` trigger the recursion check on every resolver not down;
+      a failure counts like a failed probe.
+    - **Down resolvers and outages.** Down resolvers are left out when a
+      resolution starts, never from one in flight, so this layer never
+      creates `NoNameservers` (`!ServFail`); with none down the list and
+      the shuffle draws are upstream's. They are re-probed after 1, 2, 4,
+      8, 16, then every 30 s. If all are down, workers pause (cancellable)
+      and progress reports it. A row whose timeout or `!ServFail` came from
+      a resolver whose probe then failed is scanned again from scratch,
+      once; a second failure makes it `NotScanned`. Every other row keeps
+      upstream's result.
+    - **Budget.** The time during which every resolver was down is summed
+      over the scan (so flapping cannot reset it); past the outage budget
+      (default 60 s; hidden flag `--dns-outage-budget SECONDS`) the scan
+      stops and unfinished rows become `NotScanned`, with DNS fields
+      cleared.
+    - **Per-row status.** Each scanned row gets a `DnsStatus`: `Resolved`
+      (some `dns_*` field holds an answer), `NxDomain`, `NoData` (only
+      NoAnswer or YXDOMAIN), `Timeout`, `ServFail`, or `NotScanned`; when
+      record types disagree the first in that order wins. JSON (key
+      `dns_status`, snake_case values, omitted when unset) and CSV (a
+      column in sorted key order, empty when unset) include it only with
+      `--dns-status` (`Format::with_dns_status`); otherwise output is
+      upstream's.
+    - **CLI.** stderr warnings, and exit 1 when the outage budget was
+      exceeded or a SERVFAIL outage persisted (`ScanReport`).
+    - **Parity.** With healthy DNS, rows and output are byte-identical to
+      upstream, including bursts of dead candidate domains, which stay
+      `Timeout` exactly as upstream leaves them. `strict_parity` sends no
+      probes and changes nothing; the report still counts.
 
 ### Improvements beyond upstream (agreed 2026-11-29)
 

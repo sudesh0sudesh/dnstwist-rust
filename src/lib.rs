@@ -15,7 +15,7 @@ pub mod url;
 
 pub use format::{CliStyle, Format};
 pub use fuzzer::{
-    ALL_FUZZERS, DEFAULT_FUZZERS, Fuzzer, FuzzerError, InputError, NotUtf8, Permutation,
+    ALL_FUZZERS, DEFAULT_FUZZERS, DnsStatus, Fuzzer, FuzzerError, InputError, NotUtf8, Permutation,
     parse_dictionary, parse_tld_dictionary, permutations, read_dictionary, read_tld_dictionary,
     sort_permutations,
 };

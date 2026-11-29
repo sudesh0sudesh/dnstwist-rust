@@ -248,7 +248,34 @@ impl Resolver {
         rdtype: RType,
         cancel: &CancelToken,
     ) -> Result<Answer, ResolveError> {
+        let observer = self.observer.clone();
+        self.resolve_with(qname, rdtype, cancel, None, &mut |index, outcome| {
+            if let Some(observer) = &observer {
+                observer(&self.nameservers[index], outcome);
+            }
+        })
+    }
+
+    /// [`resolve`](Self::resolve) for the DNS health layer (deviation 20).
+    ///
+    /// - `allowed`: `Some` restricts this resolution to those indices into
+    ///   `nameservers`, in that order, before the rotate shuffle. The list
+    ///   is fixed when the resolution starts: nothing is ever taken out
+    ///   of a resolution in flight except by dnspython's own rules. With
+    ///   every index in order it is exactly `None`, shuffle draws included.
+    /// - `on_attempt` hears every attempt that ended (cancelled ones are
+    ///   not reported) as the nameserver's index and the outcome. The
+    ///   resolver's own observer is not called.
+    pub(crate) fn resolve_with(
+        &self,
+        qname: &str,
+        rdtype: RType,
+        cancel: &CancelToken,
+        allowed: Option<Vec<usize>>,
+        on_attempt: &mut dyn FnMut(usize, AttemptOutcome),
+    ) -> Result<Answer, ResolveError> {
         let mut resolution = Resolution::new(self, qname, rdtype)?;
+        resolution.allowed = allowed;
         let start = Instant::now();
         loop {
             // No cache, so next_request never returns a cached answer.
@@ -264,16 +291,14 @@ impl Resolver {
                     return Err(ResolveError::Cancelled);
                 }
                 let result = (self.exchange)(&nameserver, &request, tcp, timeout, cancel);
-                if let Some(observer) = &self.observer {
-                    let outcome = match &result {
-                        Ok(_) => Some(AttemptOutcome::Answered),
-                        Err(TransportError::Timeout) => Some(AttemptOutcome::Timeout),
-                        Err(TransportError::Cancelled) => None,
-                        Err(_) => Some(AttemptOutcome::Error),
-                    };
-                    if let Some(outcome) = outcome {
-                        observer(&nameserver, outcome);
-                    }
+                let outcome = match &result {
+                    Ok(_) => Some(AttemptOutcome::Answered),
+                    Err(TransportError::Timeout) => Some(AttemptOutcome::Timeout),
+                    Err(TransportError::Cancelled) => None,
+                    Err(_) => Some(AttemptOutcome::Error),
+                };
+                if let (Some(outcome), Some(index)) = (outcome, resolution.nameserver) {
+                    on_attempt(index, outcome);
                 }
                 let (answer, done) = resolution.query_result(result)?;
                 if let Some(answer) = answer {
@@ -284,6 +309,34 @@ impl Resolver {
                 }
             }
         }
+    }
+
+    /// The query a resolution sends for `name`: `make_query(name, rdtype,
+    /// IN)` with RD, then `use_edns(0, ednsflags=0, payload)` as upstream
+    /// configured it. The transport gives it a random ID.
+    pub(crate) fn make_query(&self, name: Name, rdtype: RType) -> Message {
+        let mut request = Message::new(0, MessageType::Query, OpCode::Query);
+        request.metadata.recursion_desired = true;
+        request.add_query(Query::query(name, rdtype));
+        let mut edns = Edns::new();
+        edns.set_max_payload(self.edns_payload);
+        request.set_edns(edns);
+        request
+    }
+
+    /// One exchange with `nameservers[index]` through this resolver's
+    /// transport, outside any resolution (the health layer's probes).
+    pub(crate) fn exchange_with(
+        &self,
+        index: usize,
+        query: &Message,
+        tcp: bool,
+        timeout: Duration,
+        cancel: &CancelToken,
+    ) -> Result<Message, TransportError> {
+        let ns = &self.nameservers[index];
+        let tcp = tcp || matches!(ns, NsAddr::Doh(_));
+        (self.exchange)(ns, query, tcp, timeout, cancel)
     }
 
     /// `_compute_timeout` (L1065-1087): `LifetimeTimeout` once the lifetime
@@ -425,7 +478,7 @@ pub(crate) fn labels_from_text(text: &str) -> Option<Vec<Vec<u8>>> {
 
 /// [`labels_from_text`] as a hickory name. The labels go in as raw bytes,
 /// which skips hickory's own character rules (it refuses `x.-ab`).
-fn name_from_text(text: &str) -> Option<Name> {
+pub(crate) fn name_from_text(text: &str) -> Option<Name> {
     Name::from_labels(labels_from_text(text)?).ok()
 }
 
@@ -448,6 +501,9 @@ pub struct Resolution<'r> {
     retry_with_tcp: bool,
     request: Option<Message>,
     backoff: Duration,
+    /// `Some`: the nameserver indices this resolution may use (the health
+    /// layer's filter); `None`: all of them.
+    allowed: Option<Vec<usize>>,
 }
 
 impl<'r> Resolution<'r> {
@@ -474,6 +530,7 @@ impl<'r> Resolution<'r> {
             retry_with_tcp: false,
             request: None,
             backoff: Duration::ZERO,
+            allowed: None,
         })
     }
 
@@ -487,16 +544,12 @@ impl<'r> Resolution<'r> {
         }
         self.qname = self.qnames.remove(0);
 
-        // make_query(qname, rdtype, IN): flags RD, then
-        // use_edns(0, ednsflags=0, payload) as upstream configured.
-        let mut request = Message::new(0, MessageType::Query, OpCode::Query);
-        request.metadata.recursion_desired = true;
-        request.add_query(Query::query(self.qname.clone(), self.rdtype));
-        let mut edns = Edns::new();
-        edns.set_max_payload(self.resolver.edns_payload);
-        request.set_edns(edns);
+        let request = self.resolver.make_query(self.qname.clone(), self.rdtype);
 
-        self.nameservers = (0..self.resolver.nameservers.len()).collect();
+        self.nameservers = match &self.allowed {
+            Some(allowed) => allowed.clone(),
+            None => (0..self.resolver.nameservers.len()).collect(),
+        };
         if self.resolver.rotate {
             self.resolver.shuffle(&mut self.nameservers);
         }
@@ -984,4 +1037,71 @@ fn netloc_ok(netloc: &str) -> bool {
         .collect();
     let normalized: String = n.nfkc().collect();
     n == normalized || !normalized.contains(['/', '?', '#', '@', ':'])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use hickory_proto::op::ResponseCode;
+    use std::sync::Mutex;
+
+    /// Three nameservers, all answering REFUSED (so each leaves the
+    /// resolution), recording the order they were asked in.
+    fn refusing(seed: u64, asked: Arc<Mutex<Vec<NsAddr>>>) -> Resolver {
+        let ns = (1..=3)
+            .map(|i| NsAddr::Udp(SocketAddr::from(([127, 0, 0, i], 53))))
+            .collect();
+        let mut r = Resolver::with_nameservers(ns);
+        r.shuffle_seed = Some(seed);
+        r.set_exchange(Arc::new(move |ns, query: &Message, _, _, _| {
+            asked.lock().unwrap().push(ns.clone());
+            let mut reply = Message::response(query.metadata.id, OpCode::Query);
+            reply.add_query(query.queries[0].clone());
+            reply.metadata.response_code = ResponseCode::Refused;
+            Ok(reply)
+        }));
+        r
+    }
+
+    #[test]
+    fn allowed_list_keeps_the_shuffle_and_filters() {
+        let cancel = CancelToken::new();
+        let plain_log = Arc::new(Mutex::new(Vec::new()));
+        let plain = refusing(42, plain_log.clone());
+        let full_log = Arc::new(Mutex::new(Vec::new()));
+        let full = refusing(42, full_log.clone());
+        let mut indices = Vec::new();
+        for _ in 0..6 {
+            assert_eq!(
+                plain.resolve("x.test", RecordType::A, &cancel).err(),
+                Some(ResolveError::NoNameservers)
+            );
+            let all = Some(vec![0, 1, 2]);
+            let r = full.resolve_with("x.test", RecordType::A, &cancel, all, &mut |i, o| {
+                assert_eq!(o, AttemptOutcome::Answered);
+                indices.push(i);
+            });
+            assert_eq!(r.err(), Some(ResolveError::NoNameservers));
+        }
+        // Every index, in order, draws exactly as no list at all.
+        let plain_log = plain_log.lock().unwrap().clone();
+        assert_eq!(plain_log, *full_log.lock().unwrap());
+        let by_index: Vec<NsAddr> = indices
+            .iter()
+            .map(|&i| full.nameservers[i].clone())
+            .collect();
+        assert_eq!(by_index, plain_log);
+        // The rotation really shuffles.
+        assert!(plain_log.chunks(3).any(|c| c != &plain_log[..3]));
+
+        let some_log = Arc::new(Mutex::new(Vec::new()));
+        let some = refusing(42, some_log.clone());
+        for _ in 0..6 {
+            let two = Some(vec![2, 0]);
+            let _ = some.resolve_with("x.test", RecordType::A, &cancel, two, &mut |_, _| {});
+        }
+        let some_log = some_log.lock().unwrap();
+        assert_eq!(some_log.len(), 12);
+        assert!(some_log.iter().all(|ns| *ns != some.nameservers[1]));
+    }
 }

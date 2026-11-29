@@ -2,6 +2,67 @@
 
 use crate::idna;
 
+/// How a scanned row's DNS lookups ended (deviation 20). Upstream has no
+/// such field: it is set only by the DNS health handling, never with
+/// `strict_parity`, and output formats print it only when asked
+/// ([`Format::with_dns_status`](crate::Format::with_dns_status)).
+///
+/// When the record types disagree, the row gets the first of `Resolved`,
+/// `NxDomain`, `NoData`, `Timeout`, `ServFail` that any of its lookups
+/// ended with. Lookups the pipeline skips (A/AAAA after an NXDOMAIN on
+/// NS, MX when NS gave nothing) do not count.
+#[non_exhaustive]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum DnsStatus {
+    /// Some `dns_*` field holds a real answer.
+    Resolved,
+    /// NXDOMAIN.
+    NxDomain,
+    /// Only NoAnswer or YXDOMAIN: the name exists but has none of the
+    /// records asked for.
+    NoData,
+    /// The resolution lifetime ran out (the field is absent).
+    Timeout,
+    /// Every resolver failed (`!ServFail`).
+    ServFail,
+    /// The row never finished because of a DNS outage or the outage
+    /// budget; its `dns_*` fields are cleared.
+    NotScanned,
+}
+
+impl DnsStatus {
+    /// The snake_case name: `resolved`, `nx_domain`, `no_data`, `timeout`,
+    /// `serv_fail` or `not_scanned`.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            DnsStatus::Resolved => "resolved",
+            DnsStatus::NxDomain => "nx_domain",
+            DnsStatus::NoData => "no_data",
+            DnsStatus::Timeout => "timeout",
+            DnsStatus::ServFail => "serv_fail",
+            DnsStatus::NotScanned => "not_scanned",
+        }
+    }
+
+    /// The more telling of two lookup outcomes, by the precedence above.
+    /// `NotScanned` is never a lookup outcome and loses to everything.
+    pub(crate) fn max(self, other: DnsStatus) -> DnsStatus {
+        let rank = |s: DnsStatus| match s {
+            DnsStatus::Resolved => 5,
+            DnsStatus::NxDomain => 4,
+            DnsStatus::NoData => 3,
+            DnsStatus::Timeout => 2,
+            DnsStatus::ServFail => 1,
+            DnsStatus::NotScanned => 0,
+        };
+        if rank(other) > rank(self) {
+            other
+        } else {
+            self
+        }
+    }
+}
+
 /// One candidate domain, and the scanner results for it once scanned.
 ///
 /// The optional fields mirror upstream's per-domain dict: `None` means the
@@ -40,6 +101,12 @@ pub struct Permutation {
     pub whois_registrar: Option<String>,
     /// Creation date from RDAP/WHOIS.
     pub whois_created: Option<String>,
+    /// How the row's DNS lookups ended (deviation 20); `None` before a
+    /// scan, with `strict_parity`, or when processing the row failed. Not
+    /// an upstream field: it does not count for
+    /// [`is_registered`](Self::is_registered).
+    // Task 8's `serde` feature: #[cfg_attr(feature = "serde", serde(skip))]
+    pub dns_status: Option<DnsStatus>,
 }
 
 impl Permutation {
