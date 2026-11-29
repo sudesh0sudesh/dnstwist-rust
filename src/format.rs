@@ -103,13 +103,26 @@ fn json_str(s: &str, out: &mut String) {
 }
 
 fn csv_str(s: &str) -> String {
-    if s.contains('"') {
+    if s.contains(['"', '\r', '\n']) {
         format!("\"{}\"", s.replace('"', "\"\""))
     } else if s.contains(',') {
         format!("\"{s}\"")
     } else {
         s.to_string()
     }
+}
+
+/// Deviation 15: C0/C1 controls and DEL in server-supplied text become `\xNN`.
+fn escape_ctrl(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for c in s.chars() {
+        if c.is_ascii_control() || ('\u{80}'..='\u{9f}').contains(&c) {
+            let _ = write!(out, "\\x{:02x}", c as u32);
+        } else {
+            out.push(c);
+        }
+    }
+    out
 }
 
 impl<'a> Format<'a> {
@@ -179,7 +192,7 @@ impl<'a> Format<'a> {
                 .map(|c| match f.iter().find(|(k, _)| k == c) {
                     None => String::new(),
                     Some((_, Val::Str(s))) => csv_str(s),
-                    Some((_, Val::List(l))) => l.join(";"),
+                    Some((_, Val::List(l))) => csv_str(&l.join(";")),
                     Some((_, Val::Bool(b))) => (if *b { "True" } else { "False" }).to_string(),
                     Some((_, Val::Int(i))) => i.to_string(),
                 })
@@ -206,6 +219,7 @@ impl<'a> Format<'a> {
         let domains: Vec<String> = self
             .rows
             .iter()
+            // Keeps the ASCII form where upstream would raise (unreachable for generated candidates).
             .map(|r| idna::decode(&r.domain).unwrap_or_else(|_| r.domain.clone()))
             .collect();
         let wfuz = self
@@ -229,7 +243,7 @@ impl<'a> Format<'a> {
             if let Some(a) = &r.dns_a {
                 let mut s = a.join(";");
                 if let Some(g) = &r.geoip {
-                    s.push_str(&kv("/", &g.replace(' ', "")));
+                    s.push_str(&kv("/", &escape_ctrl(&g.replace(' ', ""))));
                 }
                 inf.push(s);
             }
@@ -254,7 +268,7 @@ impl<'a> Format<'a> {
                 ("CREATED:", &r.whois_created),
             ] {
                 if let Some(v) = v {
-                    inf.push(kv(k, v));
+                    inf.push(kv(k, &escape_ctrl(v)));
                 }
             }
             for (k, v) in [
@@ -277,5 +291,51 @@ impl<'a> Format<'a> {
             ));
         }
         out.join("\n")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn row_with(f: impl FnOnce(&mut Permutation)) -> Permutation {
+        let mut p = Permutation::new("addition", "example.com");
+        f(&mut p);
+        p
+    }
+
+    #[test]
+    fn csv_quotes_per_rfc4180() {
+        let rows = [row_with(|p| {
+            p.banner_http = Some("a\rb".into());
+            p.banner_smtp = Some("a\nb".into());
+            p.geoip = Some("a,b".into());
+            p.whois_registrar = Some("q\"x".into());
+            p.dns_ns = Some(vec!["x,y".into(), "z".into()]);
+            p.whois_created = Some("=1+1".into());
+        })];
+        assert_eq!(
+            Format::new(&rows).csv(),
+            "fuzzer,domain,banner_http,banner_smtp,dns_ns,geoip,whois_created,whois_registrar\n\
+             addition,example.com,\"a\rb\",\"a\nb\",\"x,y;z\",\"a,b\",=1+1,\"q\"\"x\""
+        );
+    }
+
+    #[test]
+    fn cli_escapes_control_chars_in_info() {
+        let rows = [row_with(|p| {
+            p.banner_http = Some("\x1b[31mX\x07\u{85}".into())
+        })];
+        assert_eq!(
+            Format::new(&rows).cli(&CliStyle::PLAIN),
+            "addition  example.com  HTTP:\\x1b[31mX\\x07\\x85"
+        );
+    }
+
+    #[test]
+    fn json_str_escapes() {
+        let mut out = String::new();
+        json_str("\x7f\x00\u{1F600}", &mut out);
+        assert_eq!(out, "\"\\u007f\\u0000\\ud83d\\ude00\"");
     }
 }

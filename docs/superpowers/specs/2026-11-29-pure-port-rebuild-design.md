@@ -569,8 +569,19 @@ Kept short and listed in the README:
 11. `mx_spy` requires a 2xx reply to RCPT TO. Upstream does not read
     that reply, so servers that reject the recipient are reported as
     spying.
-12. CSV values containing `"` are quoted with the inner quotes doubled.
-    Upstream leaves them unescaped, which corrupts those rows.
+12. CSV values containing `"`, CR or LF are quoted, with inner quotes
+    doubled (RFC 4180). Upstream leaves them unquoted or unescaped,
+    which corrupts those rows. Values starting with `=`, `+`, `-` or
+    `@` are **not** altered: that would change legitimate data.
+    Spreadsheet formula-injection protection is left to consumers that
+    open CSV in spreadsheet software, and the README says so.
+15. In the `cli` table format, C0 and C1 control characters (U+0000 to
+    U+001F, U+007F, U+0080 to U+009F) in server-supplied fields are
+    shown as `\xNN` escapes. Those fields are `banner_http`,
+    `banner_smtp`, `whois_registrar`, `whois_created` and `geoip`.
+    Upstream prints them raw, so a hostile banner could inject terminal
+    escape sequences. JSON already escapes them, and CSV keeps the raw
+    value (quoted per deviation 12).
 13. `--nameservers` also accepts IPv6 addresses. Upstream rejects them
     with "invalid nameserver".
 14. `--psl-file FILE` (opt-in) replaces the embedded suffix list for the

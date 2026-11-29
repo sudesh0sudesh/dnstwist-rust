@@ -434,7 +434,29 @@ def gen_format(M, out):
         for c, v in saved.items():
             setattr(M, c, v)
 
+    def fresh_escaped():
+        rs = fresh()
+        for r in rs:
+            for k in ("banner_http", "banner_smtp", "whois_registrar",
+                      "whois_created", "geoip"):
+                if k in r:
+                    r[k] = escape_ctrl(r[k])
+        return rs
+
+    for c in consts:
+        setattr(M, c, "")
+    try:
+        plain_esc = M.Format(fresh_escaped()).cli()
+        for c in consts:
+            setattr(M, c, tty[c])
+        tty_esc = M.Format(fresh_escaped()).cli()
+    finally:
+        for c, v in saved.items():
+            setattr(M, c, v)
+
     fmt = out / "format"
+    write_text(fmt / "out.cli.plain.expected_rust", plain_esc)
+    write_text(fmt / "out.cli.tty.expected_rust", tty_esc)
     write_text(fmt / "out.json", M.Format(fresh()).json())
     upstream_csv = M.Format(fresh()).csv()
     write_text(fmt / "out.csv", upstream_csv)
@@ -445,9 +467,25 @@ def gen_format(M, out):
     return len(rows)
 
 
+def csv_quote(val):
+    if '"' in val or "\r" in val or "\n" in val:
+        return '"%s"' % val.replace('"', '""')
+    if "," in val:
+        return '"%s"' % val
+    return val
+
+
+def escape_ctrl(val):
+    """Deviation 15: C0/C1 controls and DEL rendered as \\xNN in cli info."""
+    return "".join(
+        "\\x%02x" % ord(ch) if ord(ch) < 0x20 or 0x7F <= ord(ch) <= 0x9F else ch
+        for ch in val
+    )
+
+
 def rfc4180_csv(domains):
-    """Upstream's CSV, except that a string containing '"' (or ',') is quoted
-    with inner '"' doubled (deviation 12)."""
+    """Upstream's CSV, except strings (and joined lists) containing '"', CR or
+    LF are RFC 4180 quoted with inner '"' doubled (deviation 12, R11)."""
     cols = ["fuzzer", "domain"]
     for d in domains:
         for k in d.keys() - cols:
@@ -458,12 +496,9 @@ def rfc4180_csv(domains):
         row = []
         for val in [d.get(c, "") for c in cols]:
             if isinstance(val, str):
-                if "," in val or '"' in val:
-                    row.append('"%s"' % val.replace('"', '""'))
-                else:
-                    row.append(val)
+                row.append(csv_quote(val))
             elif isinstance(val, list):
-                row.append(";".join(val))
+                row.append(csv_quote(";".join(val)))
             elif isinstance(val, int):
                 row.append(str(val))
         lines.append(",".join(row))

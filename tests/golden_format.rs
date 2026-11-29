@@ -72,8 +72,8 @@ fn list_matches_python() {
 fn cli_matches_python_plain_and_tty() {
     let r = rows();
     let f = Format::new(&r);
-    assert_eq!(f.cli(&CliStyle::PLAIN), read("out.cli.plain"));
-    assert_eq!(f.cli(&CliStyle::TTY), read("out.cli.tty"));
+    assert_eq!(f.cli(&CliStyle::PLAIN), read("out.cli.plain.expected_rust"));
+    assert_eq!(f.cli(&CliStyle::TTY), read("out.cli.tty.expected_rust"));
 }
 
 #[test]

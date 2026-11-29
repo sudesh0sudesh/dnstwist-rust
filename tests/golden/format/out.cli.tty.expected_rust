@@ -1,0 +1,6 @@
+[34maddition   [39m example.com   93.184.216.34;93.184.216.35[33m/[36mUnitedStates[39m 2606:2800:220:1:248:1893:25c8:1946 [33mNS:[36ma.iana-servers.net;b.iana-servers.net[39m [33mSPYING-MX:[36mmail.example.com;mail2.example.com[39m [33mHTTP:[36mnginx/1.18.0, "Ubuntu"[39m [33mSMTP:[36m220 mail.example.com ESMTP[39m [33mREGISTRAR:[36mRegistrar\x7f Étienne, Inc.[39m [33mCREATED:[36m2001-02-03[39m [33mTLSH:[36m45%[39m [33mPHASH:[36m100%[39m
+[34mhomoglyph  [39m café.com      192.0.2.1[33m/[36mUnitedKingdom[39m [33mNS:[36mns1.example.net[39m [33mSSDEEP:[36m87%[39m
+[34momission   [39m exmple.com    -
+[34mplural     [39m examples.com  !ServFail !ServFail [33mNS:[36m!ServFail[39m [33mMX:[36m!ServFail[39m
+[34mrepetition [39m eexample.com  198.51.100.7;198.51.100.8;198.51.100.9 [33mNS:[36mns1.example.org;ns2.example.org[39m [33mMX:[36mmx.example.org[39m
+[34m*original  [39m example.com   -
