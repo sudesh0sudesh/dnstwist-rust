@@ -11,7 +11,6 @@
 use super::super::CancelToken;
 use super::super::net::{ConnectError, connect_host, deadline_after};
 use super::super::options::TestHooks;
-use super::super::proxy::redact_userinfo;
 use super::response::{self, BODY_CAP, Framing, ReadFail};
 use super::wire::{IoFail, Wire};
 use crate::py::{encode_error, os_error_text, py_bytes_repr, py_int, py_lower, py_repr, strip};
@@ -531,8 +530,9 @@ pub(crate) fn proxy_endpoint(proxy: &str) -> Result<ProxyEndpoint, FetchError> {
     })
 }
 
-/// What `urllib.request._parse_proxy` returns.
-#[derive(Debug, PartialEq, Eq)]
+/// What `urllib.request._parse_proxy` returns. `Debug` hides the user
+/// and password.
+#[derive(PartialEq, Eq)]
 struct ProxyParts {
     scheme: Option<String>,
     user: Option<String>,
@@ -540,24 +540,81 @@ struct ProxyParts {
     hostport: String,
 }
 
-/// `urllib.request._parse_proxy`.
+impl fmt::Debug for ProxyParts {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let hidden = |v: &Option<String>| v.as_ref().map(|_| "***");
+        f.debug_struct("ProxyParts")
+            .field("scheme", &self.scheme)
+            .field("user", &hidden(&self.user))
+            .field("password", &hidden(&self.password))
+            .field("hostport", &self.hostport)
+            .finish()
+    }
+}
+
+/// Where `_parse_proxy` finds the authority (`[user[:password]@]host[:port]`)
+/// in `proxy`, as a byte range; `None` where it raises `proxy URL with no
+/// authority` (a scheme followed by a single `/`). Without `scheme://`, the
+/// whole value is the authority. With it, the authority ends at the first
+/// `/` after the first `@`, or after the `//` when there is no `@`; `?` and
+/// `#` do not end it.
+fn proxy_authority(proxy: &str) -> Option<std::ops::Range<usize>> {
+    let (_, r_scheme) = split_type(proxy);
+    if !r_scheme.starts_with('/') {
+        return Some(0..proxy.len());
+    }
+    if !r_scheme.starts_with("//") {
+        return None;
+    }
+    let base = proxy.len() - r_scheme.len();
+    let end = match r_scheme.find('@') {
+        Some(at) => r_scheme[at..].find('/').map(|i| i + at),
+        None => r_scheme[2..].find('/').map(|i| i + 2),
+    };
+    Some(base + 2..base + end.unwrap_or(r_scheme.len()))
+}
+
+/// A proxy URL for `Debug` output and error texts, with its credentials
+/// hidden; fails closed:
+/// - without any `@`, nothing can be userinfo, and the value is kept;
+/// - a value `_parse_proxy` rejects becomes `***`;
+/// - otherwise everything from the start of the authority to the last `@`
+///   after it becomes `***`. That covers the userinfo urllib sends, and
+///   also anything after the authority that a mistyped password may have
+///   left there.
+pub(crate) fn redact_userinfo(proxy: &str) -> String {
+    if !proxy.contains('@') {
+        return proxy.to_string();
+    }
+    let Some(authority) = proxy_authority(proxy) else {
+        return "***".to_string();
+    };
+    match proxy[authority.start..].rfind('@') {
+        Some(at) => format!(
+            "{}***{}",
+            &proxy[..authority.start],
+            &proxy[authority.start + at..]
+        ),
+        None => proxy.to_string(),
+    }
+}
+
+/// `urllib.request._parse_proxy`. Its `ValueError` shows the proxy URL
+/// with the credentials hidden (deviation 22).
 fn parse_proxy(proxy: &str) -> Result<ProxyParts, FetchError> {
     let (scheme, r_scheme) = split_type(proxy);
-    let (scheme, authority) = if !r_scheme.starts_with('/') {
-        (None, proxy)
-    } else {
-        if !r_scheme.starts_with("//") {
-            return Err(raw_text(format!(
-                "proxy URL with no authority: {}",
-                py_repr(proxy)
-            )));
-        }
-        let end = match r_scheme.find('@') {
-            Some(at) => r_scheme[at..].find('/').map(|i| i + at),
-            None => r_scheme[2..].find('/').map(|i| i + 2),
-        };
-        (scheme, &r_scheme[2..end.unwrap_or(r_scheme.len())])
+    let Some(span) = proxy_authority(proxy) else {
+        return Err(raw_text(format!(
+            "proxy URL with no authority: {}",
+            py_repr(&redact_userinfo(proxy))
+        )));
     };
+    let scheme = if r_scheme.starts_with('/') {
+        scheme
+    } else {
+        None
+    };
+    let authority = &proxy[span];
     // `_splituser` and `_splitpasswd`
     let (userinfo, hostport) = match authority.rsplit_once('@') {
         Some((u, h)) => (Some(u), h),
@@ -982,6 +1039,16 @@ mod tests {
         assert_eq!(
             p("http:/h"),
             Err("proxy URL with no authority: 'http:/h'".to_string())
+        );
+        // the credentials never reach the error text (deviation 22)
+        assert_eq!(
+            p("http:/u:s3cret@h"),
+            Err("proxy URL with no authority: '***'".to_string())
+        );
+        assert_eq!(
+            format!("{:?}", parse_proxy("http://u:s3cret@h:1").unwrap()),
+            "ProxyParts { scheme: Some(\"http\"), user: Some(\"***\"), \
+             password: Some(\"***\"), hostport: \"h:1\" }"
         );
         assert_eq!(base64(b"u:p"), "dTpw");
         assert_eq!(base64(b"uA:p@ss"), "dUE6cEBzcw==");

@@ -866,6 +866,13 @@ Kept short and listed in the README:
       user's proxy credentials. The port does not copy it; each hop that
       goes through a proxy gets it from its own proxy step. Only that
       header differs, never page content.
+    - **Proxy credentials never reach a text** (ruling R13). The
+      `ValueError` for a proxy URL with no authority shows the URL with
+      its credentials hidden (`proxy URL with no authority:
+      'http:/proxy'` as upstream, but `'***'` for a value with an `@` in
+      it), and the library's `Debug` output hides them the same way:
+      from the start of the authority as `_parse_proxy` finds it to the
+      last `@` after it.
     - **`ftp:`** redirects fail with `<urlopen error ftp not supported>`.
       Upstream's `FTPHandler` (or an `ftp` proxy) would fetch them. Meta
       refreshes are `http(s)` only, by upstream's pattern.

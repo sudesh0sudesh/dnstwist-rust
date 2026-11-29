@@ -1241,6 +1241,22 @@ fn malformed_proxy_fails_bypassed_hosts() {
     assert_eq!(err.to_string(), "proxy URL with no authority: 'http:/x'");
     let err = fetch_page("http:///path", &opts, &CancelToken::new()).unwrap_err();
     assert_eq!(err.to_string(), "<urlopen error no host given>");
+    // with credentials in it, the URL is not shown (deviation 22)
+    let secret = Proxies::system(&TestHooks {
+        proxies: Some(vec![("http".to_string(), "http:/u:s3cret@x".to_string())]),
+        ..TestHooks::default()
+    });
+    let opts = fetch_options(
+        Duration::from_secs(1),
+        "UA",
+        false,
+        true,
+        secret,
+        route(&[("www.example.test", 80, port)]),
+    );
+    let err = fetch_page("http://www.example.test/", &opts, &CancelToken::new()).unwrap_err();
+    assert_eq!(err.to_string(), "proxy URL with no authority: '***'");
+    assert!(!format!("{err:?}").contains("s3cret"));
     assert_eq!(
         listener.accept().map(|_| ()).unwrap_err().kind(),
         ErrorKind::WouldBlock

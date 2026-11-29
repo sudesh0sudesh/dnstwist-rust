@@ -12,6 +12,7 @@
 //! The settings are read once per run ([`Proxies::system`]), not on every
 //! request as urllib does.
 
+use super::http::redact_userinfo;
 use super::options::TestHooks;
 use super::registration::digit_value;
 use crate::py::{py_lower, strip};
@@ -40,20 +41,6 @@ impl std::fmt::Debug for Proxies {
             .field("entries", &entries)
             .field("bypass", &self.bypass)
             .finish()
-    }
-}
-
-/// `url` with the userinfo of its authority (everything before the last
-/// `@`) replaced by `***`, for `Debug` output: proxy URLs can carry
-/// credentials.
-pub(crate) fn redact_userinfo(url: &str) -> String {
-    let start = url.find("://").map_or(0, |i| i + 3);
-    let end = url[start..]
-        .find(['/', '?', '#'])
-        .map_or(url.len(), |i| start + i);
-    match url[start..end].rfind('@') {
-        Some(at) => format!("{}***{}", &url[..start], &url[start + at..]),
-        None => url.to_string(),
     }
 }
 
@@ -810,24 +797,52 @@ mod tests {
 
     #[test]
     fn debug_hides_proxy_credentials() {
-        assert_eq!(
-            redact_userinfo("http://us%65r:s3cret@proxy.test:3128/p@th"),
-            "http://***@proxy.test:3128/p@th"
-        );
-        assert_eq!(redact_userinfo("user:pw@proxy.test:1"), "***@proxy.test:1");
-        assert_eq!(
-            redact_userinfo("http://proxy.test:1"),
-            "http://proxy.test:1"
-        );
+        // bounds as `_parse_proxy`'s: `/`, `?`, `#` and `@` in a password,
+        // no scheme, a single slash (unparsable), and nothing to hide
+        let cases = [
+            (
+                "http://u:pa/ss@proxy.test:3128",
+                "http://***@proxy.test:3128",
+            ),
+            (
+                "http://u:pa?ss@proxy.test:3128/",
+                "http://***@proxy.test:3128/",
+            ),
+            (
+                "http://u:pa#ss@proxy.test:3128",
+                "http://***@proxy.test:3128",
+            ),
+            (
+                "http://u:p@ss@proxy.test:3128",
+                "http://***@proxy.test:3128",
+            ),
+            (
+                "http://u:p@s/s@proxy.test:3128",
+                "http://***@proxy.test:3128",
+            ),
+            (
+                "http://us%65r:s3cret@proxy.test:3128/p",
+                "http://***@proxy.test:3128/p",
+            ),
+            ("user:pw@proxy.test:1", "***@proxy.test:1"),
+            ("//user:pw@proxy.test:1", "//***@proxy.test:1"),
+            ("http:/u:p@proxy.test", "***"),
+            ("http:/proxy.test", "http:/proxy.test"),
+            ("http://proxy.test:1", "http://proxy.test:1"),
+            ("", ""),
+        ];
+        for (proxy, want) in cases {
+            assert_eq!(redact_userinfo(proxy), want, "{proxy}");
+        }
         let proxies = Proxies::from_parts(
             &[(
                 "http_proxy".to_string(),
-                "http://user:s3cret@proxy.test:3128".to_string(),
+                "http://user:s3#cr?et@proxy.test:3128".to_string(),
             )],
             None,
         );
         let text = format!("{proxies:?}");
-        assert!(!text.contains("s3cret") && !text.contains("user"), "{text}");
+        assert!(!text.contains("s3") && !text.contains("user"), "{text}");
         assert!(text.contains("http://***@proxy.test:3128"), "{text}");
     }
 }

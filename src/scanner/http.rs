@@ -28,7 +28,7 @@ use super::py_word::{caseless_eq, is_word};
 use crate::py::py_lower;
 use crate::url::{quote_latin1, urljoin, urlparse, urlunparse};
 pub use client::{FetchError, Hop, OpenResponse, Response, http_get, http_open};
-pub(crate) use client::{ProxyEndpoint, get_hostport, proxy_endpoint};
+pub(crate) use client::{ProxyEndpoint, get_hostport, proxy_endpoint, redact_userinfo};
 use response::BODY_CAP;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
