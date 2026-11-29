@@ -1,15 +1,252 @@
-//! Scanner options. For now only the test hooks; `ScanOptions` and the
-//! tunables arrive with Task 4.
+//! Scanner options: [`ScanOptions`], the timeout [`Tunables`] and the
+//! test hooks.
 
+use crate::py::{py_float, py_int};
 use std::net::SocketAddr;
+use std::path::PathBuf;
+use std::time::Duration;
+
+/// `REQUEST_TIMEOUT_DNS` (L144).
+const DEFAULT_DNS_TIMEOUT: f64 = 2.5;
+/// `REQUEST_RETRIES_DNS` (L145).
+const DEFAULT_DNS_RETRIES: i64 = 2;
+/// `REQUEST_TIMEOUT_HTTP` (L146).
+const DEFAULT_HTTP_TIMEOUT: f64 = 5.0;
+/// `REQUEST_TIMEOUT_SMTP` (L147).
+const DEFAULT_SMTP_TIMEOUT: f64 = 5.0;
+
+/// The network timeouts, in seconds as upstream keeps them (L143-153).
+#[non_exhaustive]
+#[derive(Clone, Debug, PartialEq)]
+pub struct Tunables {
+    /// `REQUEST_TIMEOUT_DNS`: the per-attempt DNS timeout.
+    pub dns_timeout: f64,
+    /// `REQUEST_RETRIES_DNS`: one resolution may take `dns_timeout` times
+    /// this in all.
+    pub dns_retries: i64,
+    /// `REQUEST_TIMEOUT_HTTP`.
+    pub http_timeout: f64,
+    /// `REQUEST_TIMEOUT_SMTP`.
+    pub smtp_timeout: f64,
+}
+
+impl Default for Tunables {
+    fn default() -> Tunables {
+        Tunables {
+            dns_timeout: DEFAULT_DNS_TIMEOUT,
+            dns_retries: DEFAULT_DNS_RETRIES,
+            http_timeout: DEFAULT_HTTP_TIMEOUT,
+            smtp_timeout: DEFAULT_SMTP_TIMEOUT,
+        }
+    }
+}
+
+impl Tunables {
+    /// The tunables from the environment, as L143-153 reads them: each
+    /// variable through Python's `float()` or `int()`, falling back to the
+    /// default when it is unset or does not parse (a value that is not
+    /// UTF-8 cannot parse either).
+    pub fn from_env() -> Tunables {
+        Tunables::from_lookup(|name| std::env::var_os(name).and_then(|v| v.into_string().ok()))
+    }
+
+    /// [`from_env`](Self::from_env) over any variable lookup.
+    pub(crate) fn from_lookup(get: impl Fn(&str) -> Option<String>) -> Tunables {
+        let float =
+            |name: &str, default: f64| get(name).and_then(|v| py_float(&v)).unwrap_or(default);
+        Tunables {
+            dns_timeout: float("REQUEST_TIMEOUT_DNS", DEFAULT_DNS_TIMEOUT),
+            dns_retries: get("REQUEST_RETRIES_DNS")
+                .and_then(|v| py_int(&v))
+                .unwrap_or(DEFAULT_DNS_RETRIES),
+            http_timeout: float("REQUEST_TIMEOUT_HTTP", DEFAULT_HTTP_TIMEOUT),
+            smtp_timeout: float("REQUEST_TIMEOUT_SMTP", DEFAULT_SMTP_TIMEOUT),
+        }
+    }
+
+    /// `dns_timeout` as a `Duration`.
+    pub(crate) fn dns_timeout(&self) -> Duration {
+        seconds(self.dns_timeout, DEFAULT_DNS_TIMEOUT)
+    }
+
+    /// `http_timeout` as a `Duration`.
+    #[allow(dead_code)] // banners (Task 6)
+    pub(crate) fn http_timeout(&self) -> Duration {
+        seconds(self.http_timeout, DEFAULT_HTTP_TIMEOUT)
+    }
+
+    /// `smtp_timeout` as a `Duration`.
+    #[allow(dead_code)] // banners and mxcheck (Task 6)
+    pub(crate) fn smtp_timeout(&self) -> Duration {
+        seconds(self.smtp_timeout, DEFAULT_SMTP_TIMEOUT)
+    }
+}
+
+/// Seconds as a `Duration`. NaN, infinite and negative values fall back to
+/// `default` (deviation 19: upstream would crash later); a finite value too
+/// large for a `Duration` saturates.
+fn seconds(value: f64, default: f64) -> Duration {
+    let value = if value.is_finite() && value >= 0.0 {
+        value
+    } else {
+        default
+    };
+    Duration::try_from_secs_f64(value).unwrap_or(Duration::MAX)
+}
+
+/// How a [`Scanner`](crate::Scanner) runs.
+#[non_exhaustive]
+#[derive(Clone, Debug)]
+pub struct ScanOptions {
+    /// Worker threads (upstream `--threads`); 0 counts as 1.
+    pub threads: usize,
+    /// DNS servers to query instead of the system's: IP addresses or DoH
+    /// `https` URLs (upstream `--nameservers`, already split at commas).
+    pub nameservers: Vec<String>,
+    /// The GeoIP database (upstream `--geoip`). Accepted but not used yet.
+    pub geoip: Option<PathBuf>,
+    /// Fetch HTTP and SMTP banners (upstream `--banners`). Not used yet.
+    pub banners: bool,
+    /// Check whether mail servers accept any recipient (upstream
+    /// `--mxcheck`). Not used yet.
+    pub mxcheck: bool,
+    /// The HTTP `User-Agent` (upstream `--useragent`).
+    pub useragent: String,
+    /// The network timeouts.
+    pub tunables: Tunables,
+    #[doc(hidden)]
+    pub test_hooks: TestHooks,
+}
+
+impl Default for ScanOptions {
+    /// Upstream's defaults: `min(32, CPUs + 4)` threads, the system's
+    /// resolvers, no GeoIP, banners or mxcheck, upstream's User-Agent and
+    /// the default tunables (not read from the environment).
+    fn default() -> ScanOptions {
+        ScanOptions {
+            threads: default_threads(),
+            nameservers: Vec::new(),
+            geoip: None,
+            banners: false,
+            mxcheck: false,
+            useragent: default_useragent(),
+            tunables: Tunables::default(),
+            test_hooks: TestHooks::default(),
+        }
+    }
+}
+
+impl ScanOptions {
+    /// [`default`](Self::default) with the tunables read from the
+    /// environment ([`Tunables::from_env`]).
+    pub fn from_env() -> ScanOptions {
+        ScanOptions {
+            tunables: Tunables::from_env(),
+            ..ScanOptions::default()
+        }
+    }
+}
+
+/// `THREAD_COUNT_DEFAULT = min(32, os.cpu_count() + 4)` (L140).
+fn default_threads() -> usize {
+    let cpus = std::thread::available_parallelism().map_or(1, |n| n.get());
+    32.min(cpus + 4)
+}
+
+/// `USER_AGENT_STRING` (L139) for this build.
+fn default_useragent() -> String {
+    let platform = match std::env::consts::OS {
+        "macos" => "darwin",
+        "windows" => "win32",
+        os => os,
+    };
+    let bits = usize::BITS;
+    format!(
+        "Mozilla/5.0 ({platform} {bits}-bit) dnstwist/{}",
+        crate::VERSION
+    )
+}
 
 /// Hooks for tests. Not part of the public API.
 #[doc(hidden)]
 #[derive(Clone, Debug, Default)]
 pub struct TestHooks {
+    /// Non-empty: the scanner queries exactly these Do53 servers (UDP, with
+    /// TCP fallback, on the given ports) and never reads the system's
+    /// configuration nor `ScanOptions::nameservers`.
+    pub dns_servers: Vec<SocketAddr>,
     /// `None`: connect for real. `Some(map)`: every TCP connect made
     /// through `net::connect` is looked up by the literal `(host, port)`
     /// it was given and goes to the mapped address instead; anything
     /// unmapped fails with `ConnectionRefused` (default deny).
     pub connect_map: Option<Vec<((String, u16), SocketAddr)>>,
+    /// Where RDAP fetches its bootstrap file (Task 7).
+    pub rdap_bootstrap_url: Option<String>,
+    /// `Some`: the resolvers shuffle their nameservers from this seed
+    /// instead of OS randomness.
+    pub shuffle_seed: Option<u64>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::HashMap;
+
+    fn tunables(vars: &[(&str, &str)]) -> Tunables {
+        let vars: HashMap<String, String> = vars
+            .iter()
+            .map(|(k, v)| ((*k).to_string(), (*v).to_string()))
+            .collect();
+        Tunables::from_lookup(|name| vars.get(name).cloned())
+    }
+
+    #[test]
+    fn tunables_parse_like_python() {
+        assert_eq!(tunables(&[]), Tunables::default());
+        let t = tunables(&[
+            ("REQUEST_TIMEOUT_DNS", " 0.3 "),
+            ("REQUEST_RETRIES_DNS", "1_0"),
+            ("REQUEST_TIMEOUT_HTTP", "1e1"),
+            ("REQUEST_TIMEOUT_SMTP", "-2"),
+        ]);
+        assert_eq!(t.dns_timeout, 0.3);
+        assert_eq!(t.dns_retries, 10);
+        assert_eq!(t.http_timeout, 10.0);
+        assert_eq!(t.smtp_timeout, -2.0);
+        // A parse error keeps the default.
+        let t = tunables(&[
+            ("REQUEST_TIMEOUT_DNS", "fast"),
+            ("REQUEST_RETRIES_DNS", "2.0"),
+            ("REQUEST_TIMEOUT_HTTP", ""),
+        ]);
+        assert_eq!(t, Tunables::default());
+    }
+
+    #[test]
+    fn durations_clamp_unusable_values() {
+        let mut t = Tunables {
+            dns_timeout: 0.25,
+            ..Tunables::default()
+        };
+        assert_eq!(t.dns_timeout(), Duration::from_millis(250));
+        for bad in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY, -1.0] {
+            t.dns_timeout = bad;
+            t.http_timeout = bad;
+            t.smtp_timeout = bad;
+            assert_eq!(t.dns_timeout(), Duration::from_millis(2500));
+            assert_eq!(t.http_timeout(), Duration::from_secs(5));
+            assert_eq!(t.smtp_timeout(), Duration::from_secs(5));
+        }
+        t.dns_timeout = 1e300;
+        assert_eq!(t.dns_timeout(), Duration::MAX);
+        t.dns_timeout = 0.0;
+        assert_eq!(t.dns_timeout(), Duration::ZERO);
+    }
+
+    #[test]
+    fn default_useragent_matches_upstream_shape() {
+        let ua = default_useragent();
+        assert!(ua.starts_with("Mozilla/5.0 ("), "{ua}");
+        assert!(ua.ends_with(") dnstwist/20250130"), "{ua}");
+    }
 }

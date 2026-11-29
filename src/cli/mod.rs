@@ -72,7 +72,7 @@ fn terminal_columns() -> Option<usize> {
 /// `shutil.get_terminal_size().columns`: `COLUMNS`, then the terminal, then
 /// 80.
 fn columns(env: &HashMap<String, String>, stdout_is_tty: bool) -> usize {
-    if let Some(c) = env.get("COLUMNS").and_then(|c| args::py_int(c))
+    if let Some(c) = env.get("COLUMNS").and_then(|c| crate::py::py_int(c))
         && c > 0
     {
         return usize::try_from(c).unwrap_or(usize::MAX);

@@ -719,6 +719,7 @@ fn connect_map_is_default_deny() {
     let target = listener.local_addr().unwrap();
     let hooks = TestHooks {
         connect_map: Some(vec![(("mx.example.test".to_string(), 25), target)]),
+        ..TestHooks::default()
     };
     let stream: TcpStream = net_connect("mx.example.test", 25, T, &hooks).unwrap();
     assert_eq!(stream.peer_addr().unwrap(), target);

@@ -20,6 +20,9 @@ pub use fuzzer::{
     sort_permutations,
 };
 pub use idna::{IdnaError, decode, encode};
+pub use scanner::{
+    CancelToken, Progress, ScanCallbacks, ScanError, ScanOptions, ScanReport, Scanner, Tunables,
+};
 pub use tld::{DomainParts, SuffixList, domain_tld, domain_tld_with};
 pub use url::{Url, UrlError, valid_fqdn};
 

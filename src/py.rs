@@ -78,6 +78,85 @@ pub(crate) fn os_reason(err: &std::io::Error) -> String {
     py_lower(&msg.to_string_lossy())
 }
 
+/// Python `int(s)` for base 10, saturated to `i64`. ASCII digits only;
+/// Python also accepts other Unicode decimal digits.
+pub(crate) fn py_int(s: &str) -> Option<i64> {
+    let s = strip(s);
+    let (neg, digits) = match s.as_bytes().first() {
+        Some(b'-') => (true, &s[1..]),
+        Some(b'+') => (false, &s[1..]),
+        _ => (false, s),
+    };
+    if digits.is_empty() || digits.starts_with('_') || digits.ends_with('_') {
+        return None;
+    }
+    let mut value: i128 = 0;
+    let mut prev_underscore = false;
+    for c in digits.chars() {
+        if c == '_' {
+            if prev_underscore {
+                return None;
+            }
+            prev_underscore = true;
+            continue;
+        }
+        prev_underscore = false;
+        let d = c.to_digit(10).filter(|_| c.is_ascii())?;
+        value = (value * 10 + i128::from(d)).min(i128::from(i64::MAX) + 1);
+    }
+    let value = if neg { -value } else { value };
+    Some(value.clamp(i128::from(i64::MIN), i128::from(i64::MAX)) as i64)
+}
+
+/// Python `float(s)` for ASCII text: surrounding whitespace stripped, an
+/// optional sign, then `inf`, `infinity` or `nan` in any case, or a
+/// decimal with optional fraction and exponent, where single underscores
+/// may sit between digits. Out-of-range values become infinite, as in
+/// Python. Python also accepts other Unicode decimal digits.
+pub(crate) fn py_float(s: &str) -> Option<f64> {
+    let s = strip(s);
+    let (neg, body) = match s.as_bytes().first() {
+        Some(b'-') => (true, &s[1..]),
+        Some(b'+') => (false, &s[1..]),
+        _ => (false, s),
+    };
+    let lower = body.to_ascii_lowercase();
+    let value = match lower.as_str() {
+        "inf" | "infinity" => f64::INFINITY,
+        "nan" => f64::NAN,
+        _ => {
+            let (mantissa, exponent) = match lower.split_once('e') {
+                Some((m, e)) => (m, Some(e)),
+                None => (lower.as_str(), None),
+            };
+            let (int, frac) = match mantissa.split_once('.') {
+                Some((i, f)) => (i, Some(f)),
+                None => (mantissa, None),
+            };
+            let digits_ok = |d: &str, may_be_empty: bool| {
+                if d.is_empty() {
+                    return may_be_empty;
+                }
+                !d.starts_with('_')
+                    && !d.ends_with('_')
+                    && !d.contains("__")
+                    && d.bytes().all(|c| c.is_ascii_digit() || c == b'_')
+            };
+            let frac_ok = frac.is_none_or(|f| digits_ok(f, true));
+            let has_digits = !int.is_empty() || frac.is_some_and(|f| !f.is_empty());
+            let exp_ok = exponent.is_none_or(|e| {
+                let e = e.strip_prefix(['+', '-']).unwrap_or(e);
+                digits_ok(e, false)
+            });
+            if !(digits_ok(int, true) && frac_ok && has_digits && exp_ok) {
+                return None;
+            }
+            lower.replace('_', "").parse::<f64>().ok()?
+        }
+    };
+    Some(if neg { -value } else { value })
+}
+
 /// Why [`read_text_file`] failed.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum ReadError {
@@ -115,5 +194,24 @@ mod tests {
         assert_eq!(all.chars().count(), 29);
         assert_eq!(strip(&format!("{all}x{all}")), "x");
         assert_eq!(strip("\u{180e}x\u{200b}"), "\u{180e}x\u{200b}");
+    }
+
+    #[test]
+    fn python_float() {
+        assert_eq!(py_float(" 2.5 "), Some(2.5));
+        assert_eq!(py_float("1_0.2_5"), Some(10.25));
+        assert_eq!(py_float("+.5"), Some(0.5));
+        assert_eq!(py_float("5."), Some(5.0));
+        assert_eq!(py_float("-1e-3"), Some(-0.001));
+        assert_eq!(py_float("1E1_0"), Some(1e10));
+        assert_eq!(py_float("-Infinity"), Some(f64::NEG_INFINITY));
+        assert_eq!(py_float("1e400"), Some(f64::INFINITY));
+        assert!(py_float("nAn").unwrap().is_nan());
+        for bad in [
+            "", ".", "e5", "1e", "1_", "_1", "1__0", "1_.5", "1._5", "1e_5", "0x10", "1.2.3",
+            "- 1", "infinit", "1,5", "+-1",
+        ] {
+            assert_eq!(py_float(bad), None, "{bad}");
+        }
     }
 }

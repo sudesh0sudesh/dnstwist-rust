@@ -7,7 +7,7 @@
 //! alternately, left to right, so errors surface in argparse's order.
 
 use crate::VERSION;
-use crate::py::{py_lower, strip as py_strip};
+use crate::py::{py_int, py_lower, strip as py_strip};
 
 /// Parsed command line. Plan 2 consumes these fields.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -324,36 +324,6 @@ fn option_tuples(arg: &str) -> Vec<OptTuple> {
         }
     }
     out
-}
-
-/// Python `int(s)` for base 10, saturated to `i64`. ASCII digits only;
-/// Python also accepts other Unicode decimal digits.
-pub(crate) fn py_int(s: &str) -> Option<i64> {
-    let s = py_strip(s);
-    let (neg, digits) = match s.as_bytes().first() {
-        Some(b'-') => (true, &s[1..]),
-        Some(b'+') => (false, &s[1..]),
-        _ => (false, s),
-    };
-    if digits.is_empty() || digits.starts_with('_') || digits.ends_with('_') {
-        return None;
-    }
-    let mut value: i128 = 0;
-    let mut prev_underscore = false;
-    for c in digits.chars() {
-        if c == '_' {
-            if prev_underscore {
-                return None;
-            }
-            prev_underscore = true;
-            continue;
-        }
-        prev_underscore = false;
-        let d = c.to_digit(10).filter(|_| c.is_ascii())?;
-        value = (value * 10 + i128::from(d)).min(i128::from(i64::MAX) + 1);
-    }
-    let value = if neg { -value } else { value };
-    Some(value.clamp(i128::from(i64::MIN), i128::from(i64::MAX)) as i64)
 }
 
 /// Python `str.isprintable` for one character, as far as it can be told
