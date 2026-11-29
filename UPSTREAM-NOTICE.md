@@ -16,16 +16,18 @@ substitution tables.
 This project rewrites the supported behavior in Rust. The upstream Python
 implementation is used only as an external test reference.
 
-`dictionaries/phishing.dict` and `dictionaries/abused_tlds_2026.dict` are
-original to this project. The second lists TLD names taken from Interisle
-Consulting Group's "Phishing Landscape 2025" report (ranking by phishing
-domain score); the source line in the file gives the URL and retrieval date.
+`dictionaries/phishing.dict` is a keyword list curated by this project.
+`dictionaries/abused_tlds_2026.dict` is compiled by this project from
+Interisle Consulting Group's "Phishing Landscape 2025" report (ranking by
+phishing domain score); the source line in the file gives the URL and
+retrieval date.
 
 ## Python `tld` 0.13.2
 
 `src/tld.rs` ports the `tld` package by Artur Barseghyan, which is
 licensed `MPL-1.1 OR GPL-2.0-only OR LGPL-2.1-or-later`. This project
 uses it under the MPL-1.1 option. Source: https://github.com/barseghyanartur/tld
+The MPL-1.1 text is at https://www.mozilla.org/en-US/MPL/1.1/.
 
 ## Public Suffix List
 

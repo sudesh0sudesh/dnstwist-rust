@@ -39,6 +39,9 @@ target/release/dnstwist-rust -f list -d dictionaries/english.dict --tld dictiona
 
 `DOMAIN` may be a hostname or a URL.
 
+`--psl-file FILE` works today with `-f list`: it replaces the embedded public
+suffix list for the run (deviation 14). It is hidden from `--help`.
+
 ### Bundled dictionaries
 
 The first five files are unmodified copies of upstream's. They are checked
@@ -120,7 +123,7 @@ print!("{list}");
     already escapes them, and CSV keeps the raw value (quoted per
     deviation 12).
 
-Several of these (1, 3, 4, 6, 7, 10, 11, 13, 14) only take effect once the
+Several of these (1, 3, 4, 6, 7, 10, 11, 13) only take effect once the
 scanner and the remaining options land in Plan 2.
 
 ## Reference harness

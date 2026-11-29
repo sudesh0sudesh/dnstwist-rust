@@ -96,14 +96,9 @@ fn readers_report_open_and_utf8_errors() {
 }
 
 fn sha256_hex(path: &Path) -> String {
-    // The system shasum keeps the crate free of a hashing dependency.
-    let out = std::process::Command::new("shasum")
-        .args(["-a", "256"])
-        .arg(path)
-        .output()
-        .expect("shasum available");
-    let text = String::from_utf8(out.stdout).unwrap();
-    text.split_whitespace().next().unwrap().to_string()
+    use sha2::{Digest, Sha256};
+    let digest = Sha256::digest(fs::read(path).unwrap());
+    digest.iter().map(|b| format!("{b:02x}")).collect()
 }
 
 #[test]
@@ -124,6 +119,16 @@ fn bundled_extra_dicts_are_valid() {
     assert_eq!(words.len(), data_lines, "a phishing line was filtered out");
     let tld_list = parse_tld_dictionary(&tlds).unwrap();
     assert!(tld_list.len() >= 20, "{}", tld_list.len());
+    let tld_data_lines = String::from_utf8(tlds)
+        .unwrap()
+        .lines()
+        .filter(|l| !l.starts_with('#') && !l.is_empty())
+        .count();
+    assert_eq!(
+        tld_list.len(),
+        tld_data_lines,
+        "a TLD line was filtered out"
+    );
 
     let pinned = [
         (
