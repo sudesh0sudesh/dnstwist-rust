@@ -7,7 +7,7 @@
 //! alternately, left to right, so errors surface in argparse's order.
 
 use crate::VERSION;
-use crate::idna::py_lower;
+use crate::py::{py_lower, strip as py_strip};
 
 /// Parsed command line. Plan 2 consumes these fields.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -324,16 +324,6 @@ fn option_tuples(arg: &str) -> Vec<OptTuple> {
         }
     }
     out
-}
-
-/// Python `str.isspace` for `str.strip`.
-fn py_space(c: char) -> bool {
-    c.is_whitespace() || ('\x1c'..='\x1f').contains(&c)
-}
-
-/// Python `str.strip()`.
-pub(crate) fn py_strip(s: &str) -> &str {
-    s.trim_matches(py_space)
 }
 
 /// Python `int(s)` for base 10, saturated to `i64`. ASCII digits only;

@@ -1,4 +1,4 @@
-use dnstwist::fuzzer::{Permutation, permutations};
+use dnstwist::fuzzer::{Permutation, permutations, sort_permutations};
 
 fn reg(f: &str, d: &str, a: &[&str]) -> Permutation {
     let mut p = Permutation::new(f, d);
@@ -43,7 +43,7 @@ fn sorting_is_total_and_stable_across_input_orders() {
     let mut outs = vec![];
     for o in idx {
         let mut v: Vec<_> = o.iter().map(|&i| rows[i].clone()).collect();
-        v.sort();
+        sort_permutations(&mut v);
         outs.push(v);
     }
     for o in &outs[1..] {
@@ -94,6 +94,6 @@ fn star_original_sorts_first() {
         Permutation::new("addition", "a.com"),
         Permutation::new("*original", "z.com"),
     ];
-    v.sort();
+    sort_permutations(&mut v);
     assert_eq!(v[0].fuzzer, "*original");
 }

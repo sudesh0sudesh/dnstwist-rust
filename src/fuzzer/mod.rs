@@ -3,8 +3,8 @@
 mod edits;
 mod fxhash;
 mod homoglyph;
-pub mod input;
-pub mod permutation;
+mod input;
+mod permutation;
 mod tables;
 
 use crate::idna;
@@ -16,7 +16,7 @@ pub use input::{
     InputError, NotUtf8, parse_dictionary, parse_tld_dictionary, read_dictionary,
     read_tld_dictionary,
 };
-pub use permutation::{Permutation, permutations};
+pub use permutation::{Permutation, permutations, sort_permutations};
 
 /// Fuzzers run on a default (or empty) selection, in upstream order.
 pub const DEFAULT_FUZZERS: [&str; 14] = [
@@ -57,8 +57,11 @@ pub const ALL_FUZZERS: [&str; 17] = [
     "vowel-swap",
 ];
 
+/// Why a [`Fuzzer`] could not be built.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum FuzzerError {
+    /// The registrable label of the domain is not valid IDNA.
     InvalidDomain,
 }
 
@@ -72,6 +75,11 @@ impl std::fmt::Display for FuzzerError {
 
 impl std::error::Error for FuzzerError {}
 
+/// Upstream `Fuzzer`: generates permutations of one domain.
+///
+/// Build it with [`Fuzzer::new`], call [`Fuzzer::generate`], then read the
+/// candidates with [`Fuzzer::domains`], [`Fuzzer::permutations`] or
+/// [`Fuzzer::into_domains`].
 pub struct Fuzzer {
     subdomain: String,
     /// The registrable label, decoded to Unicode.
@@ -209,6 +217,17 @@ fn dictionary(domain: &str, words: &[String]) -> Vec<String> {
 }
 
 impl Fuzzer {
+    /// A fuzzer for `domain`, split with the embedded public suffix list.
+    ///
+    /// `domain` must be a bare host such as [`Url::domain`](crate::Url)
+    /// produces (no scheme, credentials, port or path); parse user input
+    /// with [`Url::parse`](crate::Url::parse) first. A URL or a path is not
+    /// detected as such: it usually fails with
+    /// [`FuzzerError::InvalidDomain`], and otherwise yields no candidates or
+    /// meaningless ones. `dictionary` feeds the `dictionary` fuzzer and
+    /// `tld_dictionary` the `tld-swap` fuzzer.
+    ///
+    /// Fails if the registrable label does not decode as IDNA.
     pub fn new(
         domain: &str,
         dictionary: &[String],
@@ -217,6 +236,8 @@ impl Fuzzer {
         Self::with_suffix_list(SuffixList::embedded(), domain, dictionary, tld_dictionary)
     }
 
+    /// [`Fuzzer::new`] with a caller-supplied public suffix list. The same
+    /// bare-host requirement applies to `domain`.
     pub fn with_suffix_list(
         list: &SuffixList,
         domain: &str,
@@ -257,6 +278,13 @@ impl Fuzzer {
         }
     }
 
+    /// Run the named fuzzers (all of them when `fuzzers` is empty) and
+    /// replace the stored candidates with the result, in generation order.
+    /// A name produced by more than one fuzzer is kept for the first.
+    ///
+    /// Unknown names are ignored, as upstream's `getattr` lookup ignores
+    /// missing methods. Callers taking names from users should validate
+    /// them against [`ALL_FUZZERS`] first, as the CLI does.
     pub fn generate(&mut self, fuzzers: &[String]) {
         let all = fuzzers.is_empty();
         let wants = |n: &str| all || fuzzers.iter().any(|f| f == n);
@@ -316,10 +344,18 @@ impl Fuzzer {
         self.domains = out;
     }
 
+    /// The candidates from the last [`Fuzzer::generate`], unsorted.
     pub fn domains(&self) -> &[Permutation] {
         &self.domains
     }
 
+    /// Take the candidates from the last [`Fuzzer::generate`], unsorted,
+    /// for filling their scanner fields in place.
+    pub fn into_domains(self) -> Vec<Permutation> {
+        self.domains
+    }
+
+    /// Filtered, sorted copy of the candidates; see [`permutations`].
     pub fn permutations(
         &self,
         registered: bool,

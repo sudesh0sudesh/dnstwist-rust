@@ -1,3 +1,6 @@
+//! Implementation of the dnstwist-rust binary. Not part of the library's
+//! public API; not covered by semver.
+//!
 //! Command-line entry point: upstream `run()` (L1250-1470).
 
 pub mod args;
@@ -5,14 +8,14 @@ pub mod args;
 pub use args::{Args, Parsed, default_threads, default_useragent, help_text, python_platform};
 
 use crate::format::Format;
-use crate::fuzzer::{
-    ALL_FUZZERS, Fuzzer, input::os_reason, parse_dictionary, parse_tld_dictionary,
-};
+use crate::fuzzer::{ALL_FUZZERS, Fuzzer, InputError, read_dictionary, read_tld_dictionary};
+use crate::py::{os_reason, read_text_file};
 use crate::tld::SuffixList;
 use crate::url::Url;
 use std::collections::HashMap;
 use std::fs::{File, OpenOptions};
 use std::io::{self, IsTerminal, Write};
+use std::path::Path;
 
 /// `os.devnull`, which upstream opens in `'w'` mode rather than `'x'`.
 const DEVNULL: &str = "/dev/null";
@@ -114,15 +117,12 @@ fn valid_nameserver(addr: &str) -> bool {
     addr.parse::<std::net::Ipv6Addr>().is_ok()
 }
 
-/// Read a list file as upstream does, with its error messages built from
-/// the argument as typed.
-fn read_list(
-    path: &str,
-    parse: fn(&[u8]) -> Result<Vec<String>, crate::fuzzer::NotUtf8>,
-) -> Result<Vec<String>, Exit> {
-    let bytes = std::fs::read(path)
-        .map_err(|e| Exit::Usage(format!("unable to open {path} ({})", os_reason(&e))))?;
-    parse(&bytes).map_err(|_| Exit::Usage(format!("UTF-8 decode error when reading: {path}")))
+impl From<InputError> for Exit {
+    /// A list or PSL file that could not be read is a `parser.error`. A
+    /// `&str` path displays as typed, so the message names the argument.
+    fn from(e: InputError) -> Exit {
+        Exit::Usage(e.to_string())
+    }
 }
 
 /// Run the CLI. Returns the exit status.
@@ -262,20 +262,18 @@ fn run_inner(
     }
 
     let dictionary = match given(&args.dictionary) {
-        Some(path) => read_list(path, parse_dictionary)?,
+        Some(path) => read_dictionary(Path::new(path))?,
         None => Vec::new(),
     };
     let tld = match given(&args.tld) {
-        Some(path) => read_list(path, parse_tld_dictionary)?,
+        Some(path) => read_tld_dictionary(Path::new(path))?,
         None => Vec::new(),
     };
     // Deviation 14: read right after `--tld`.
     let suffix_list = match given(&args.psl_file) {
         Some(path) => {
-            let bytes = std::fs::read(path)
-                .map_err(|e| Exit::Usage(format!("unable to open {path} ({})", os_reason(&e))))?;
-            let text = String::from_utf8(bytes)
-                .map_err(|_| Exit::Usage(format!("UTF-8 decode error when reading: {path}")))?;
+            let text = read_text_file(Path::new(path))
+                .map_err(|e| InputError::from_read(e, path.to_string()))?;
             Some(SuffixList::parse(&text))
         }
         None => None,

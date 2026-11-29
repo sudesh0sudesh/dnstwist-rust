@@ -5,20 +5,27 @@ use crate::idna;
 use std::collections::BTreeSet;
 use std::fmt::Write as _;
 
+/// Colour escapes for [`Format::cli`].
 pub struct CliStyle {
+    /// Start of the fuzzer column.
     pub blue: &'static str,
+    /// Start of an info key such as `NS:`.
     pub yellow: &'static str,
+    /// Start of an info value.
     pub cyan: &'static str,
+    /// Reset the foreground colour.
     pub reset_fg: &'static str,
 }
 
 impl CliStyle {
+    /// No escapes, for output that is not a terminal.
     pub const PLAIN: CliStyle = CliStyle {
         blue: "",
         yellow: "",
         cyan: "",
         reset_fg: "",
     };
+    /// Upstream's ANSI colours, for a terminal.
     pub const TTY: CliStyle = CliStyle {
         blue: "\x1b[34m",
         yellow: "\x1b[33m",
@@ -27,6 +34,8 @@ impl CliStyle {
     };
 }
 
+/// Upstream `Format`: renders rows as upstream's output formats, byte for
+/// byte (apart from the documented deviations).
 pub struct Format<'a> {
     rows: &'a [Permutation],
 }
@@ -126,10 +135,14 @@ fn escape_ctrl(s: &str) -> String {
 }
 
 impl<'a> Format<'a> {
+    /// A formatter over `rows`, rendered in the given order (except
+    /// [`Format::list`], which sorts).
     pub fn new(rows: &'a [Permutation]) -> Self {
         Self { rows }
     }
 
+    /// `json.dumps(rows, indent=4, sort_keys=True)`; absent fields are
+    /// omitted. No trailing newline.
     pub fn json(&self) -> String {
         if self.rows.is_empty() {
             return "[]".to_string();
@@ -173,6 +186,9 @@ impl<'a> Format<'a> {
         out
     }
 
+    /// CSV with a `fuzzer,domain,...` header and one column per field
+    /// present in any row; lists are `;`-joined. Quoting follows deviation
+    /// 12. No trailing newline.
     pub fn csv(&self) -> String {
         let mut extra: BTreeSet<&'static str> = BTreeSet::new();
         for r in self.rows {
@@ -202,9 +218,13 @@ impl<'a> Format<'a> {
         lines.join("\n")
     }
 
+    /// Domain names only, one per line, in [`sort_permutations`] order.
+    /// No trailing newline.
+    ///
+    /// [`sort_permutations`]: crate::sort_permutations
     pub fn list(&self) -> String {
         let mut sorted: Vec<&Permutation> = self.rows.iter().collect();
-        sorted.sort();
+        sorted.sort_by_cached_key(|p| p.owned_sort_key());
         sorted
             .iter()
             .map(|p| p.domain.as_str())
@@ -212,6 +232,10 @@ impl<'a> Format<'a> {
             .join("\n")
     }
 
+    /// Upstream's aligned table: fuzzer, Unicode domain, then the present
+    /// scanner fields (`-` if none), coloured with `style`. Control
+    /// characters in server-supplied text are escaped (deviation 15). No
+    /// trailing newline.
     pub fn cli(&self, style: &CliStyle) -> String {
         if self.rows.is_empty() {
             return String::new();

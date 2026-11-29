@@ -6,19 +6,38 @@
 //! match a per-kind regex. Entries are returned in first-seen order; upstream
 //! order is set order, which no caller relies on.
 
-use crate::idna::py_lower;
-use crate::tld::py_lines;
+use crate::py::{self, ReadError, py_lower};
 use std::collections::HashSet;
 use std::fmt;
 use std::path::Path;
 
 /// A list file that could not be read.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum InputError {
-    /// The file could not be opened or read; `reason` is [`os_reason`].
-    Open { path: String, reason: String },
+    /// The file could not be opened or read. `reason` is the C library's
+    /// error message, lowercased, as Python's `strerror.lower()` gives it.
+    Open {
+        /// The path as given.
+        path: String,
+        /// Lowercased OS error message, e.g. `no such file or directory`.
+        reason: String,
+    },
     /// The file is not valid UTF-8.
-    Utf8 { path: String },
+    Utf8 {
+        /// The path as given.
+        path: String,
+    },
+}
+
+impl InputError {
+    /// Attach the path as shown to the user to a low-level read error.
+    pub(crate) fn from_read(err: ReadError, path: String) -> InputError {
+        match err {
+            ReadError::Open(reason) => InputError::Open { path, reason },
+            ReadError::Utf8 => InputError::Utf8 { path },
+        }
+    }
 }
 
 impl fmt::Display for InputError {
@@ -36,28 +55,18 @@ impl std::error::Error for InputError {}
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct NotUtf8;
 
-/// Python `err.strerror.lower()`: the C library's message for the error
-/// number, lowercased, without Rust's " (os error N)" suffix.
-pub(crate) fn os_reason(err: &std::io::Error) -> String {
-    let Some(code) = err.raw_os_error() else {
-        return py_lower(&err.to_string());
-    };
-    let mut buf = [0 as libc::c_char; 512];
-    // SAFETY: `buf` is writable for `buf.len()` bytes; XSI `strerror_r`
-    // NUL-terminates within that length when it returns 0.
-    let rc = unsafe { libc::strerror_r(code, buf.as_mut_ptr(), buf.len()) };
-    if rc != 0 {
-        return py_lower(&err.to_string());
+impl fmt::Display for NotUtf8 {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("invalid utf-8")
     }
-    // SAFETY: on success the buffer holds a NUL-terminated C string.
-    let msg = unsafe { std::ffi::CStr::from_ptr(buf.as_ptr()) };
-    py_lower(&msg.to_string_lossy())
 }
 
+impl std::error::Error for NotUtf8 {}
+
 /// `str.splitlines()` without line ends: strip the terminator that
-/// [`py_lines`] keeps.
+/// `py::lines` keeps.
 fn split_lines(text: &str) -> impl Iterator<Item = &str> {
-    py_lines(text).into_iter().map(|line| {
+    py::lines(text).into_iter().map(|line| {
         if let Some(l) = line.strip_suffix("\r\n") {
             return l;
         }
@@ -72,14 +81,18 @@ fn split_lines(text: &str) -> impl Iterator<Item = &str> {
     })
 }
 
-fn parse_with(bytes: &[u8], keep: fn(&str) -> bool) -> Result<Vec<String>, NotUtf8> {
-    let text = std::str::from_utf8(bytes).map_err(|_| NotUtf8)?;
+fn parse_text(text: &str, keep: fn(&str) -> bool) -> Vec<String> {
     let lower = py_lower(text);
     let mut seen = HashSet::new();
-    Ok(split_lines(&lower)
+    split_lines(&lower)
         .filter(|l| keep(l) && seen.insert(*l))
         .map(str::to_string)
-        .collect())
+        .collect()
+}
+
+fn parse_with(bytes: &[u8], keep: fn(&str) -> bool) -> Result<Vec<String>, NotUtf8> {
+    let text = std::str::from_utf8(bytes).map_err(|_| NotUtf8)?;
+    Ok(parse_text(text, keep))
 }
 
 fn is_label_char(b: u8) -> bool {
@@ -104,49 +117,36 @@ fn tld_entry(s: &str) -> bool {
     }
 }
 
-/// Parse `--dictionary` file contents.
+/// Parse `--dictionary` file contents: lowercased, de-duplicated labels.
 pub fn parse_dictionary(bytes: &[u8]) -> Result<Vec<String>, NotUtf8> {
     parse_with(bytes, dictionary_entry)
 }
 
-/// Parse `--tld` file contents.
+/// Parse `--tld` file contents: lowercased, de-duplicated suffixes of one or
+/// two labels.
 pub fn parse_tld_dictionary(bytes: &[u8]) -> Result<Vec<String>, NotUtf8> {
     parse_with(bytes, tld_entry)
 }
 
-fn read_with(
-    path: &Path,
-    parse: fn(&[u8]) -> Result<Vec<String>, NotUtf8>,
-) -> Result<Vec<String>, InputError> {
-    let shown = path.display().to_string();
-    let bytes = std::fs::read(path).map_err(|e| InputError::Open {
-        path: shown.clone(),
-        reason: os_reason(&e),
-    })?;
-    parse(&bytes).map_err(|NotUtf8| InputError::Utf8 { path: shown })
+fn read_with(path: &Path, keep: fn(&str) -> bool) -> Result<Vec<String>, InputError> {
+    let text = py::read_text_file(path)
+        .map_err(|e| InputError::from_read(e, path.display().to_string()))?;
+    Ok(parse_text(&text, keep))
 }
 
-/// Read a `--dictionary` file.
+/// Read a `--dictionary` file (see [`parse_dictionary`]).
 pub fn read_dictionary(path: &Path) -> Result<Vec<String>, InputError> {
-    read_with(path, parse_dictionary)
+    read_with(path, dictionary_entry)
 }
 
-/// Read a `--tld` file.
+/// Read a `--tld` file (see [`parse_tld_dictionary`]).
 pub fn read_tld_dictionary(path: &Path) -> Result<Vec<String>, InputError> {
-    read_with(path, parse_tld_dictionary)
+    read_with(path, tld_entry)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn os_reason_has_no_rust_suffix() {
-        let e = std::io::Error::from_raw_os_error(libc::ENOENT);
-        assert_eq!(os_reason(&e), "no such file or directory");
-        let e = std::io::Error::from_raw_os_error(libc::EACCES);
-        assert_eq!(os_reason(&e), "permission denied");
-    }
 
     #[test]
     fn splitlines_boundaries() {

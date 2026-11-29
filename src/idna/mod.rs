@@ -18,6 +18,7 @@ use tables::{
 /// Why `encode`/`decode` failed. Each variant stands for one family of
 /// Python `IDNAError` codes; Python's message text is not reproduced.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum IdnaError {
     /// `empty_domain`, `empty_label`.
     Empty,
@@ -42,6 +43,25 @@ pub enum IdnaError {
     /// `invalid_alabel`, `non_canonical_alabel`.
     Punycode,
 }
+
+impl std::fmt::Display for IdnaError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            IdnaError::Empty => f.write_str("empty domain or label"),
+            IdnaError::TooLong => f.write_str("domain or label too long"),
+            IdnaError::Hyphen => f.write_str("label has a misplaced hyphen"),
+            IdnaError::InitialCombiner => f.write_str("label begins with a combining mark"),
+            IdnaError::InvalidCodepoint(c) => write!(f, "disallowed codepoint U+{:04X}", *c as u32),
+            IdnaError::ContextJ(c) => write!(f, "contextj rule failed for U+{:04X}", *c as u32),
+            IdnaError::ContextO(c) => write!(f, "contexto rule failed for U+{:04X}", *c as u32),
+            IdnaError::Bidi => f.write_str("bidi rule failed"),
+            IdnaError::NotNfc => f.write_str("label is not in nfc"),
+            IdnaError::Punycode => f.write_str("invalid a-label"),
+        }
+    }
+}
+
+impl std::error::Error for IdnaError {}
 
 const MAX_INPUT_LENGTH: usize = 1024;
 const MAX_DOMAIN_LENGTH: usize = 253;
@@ -448,8 +468,11 @@ fn check_bidi(label: &[char]) -> Result<(), IdnaError> {
     }
 }
 
+/// Python 3.12 str.lower(); exposed for tests only.
+///
 /// Python 3.12.16 `str.lower()` (Unicode 15.0.0), including multi-character
 /// mappings and the Final_Sigma rule for U+03A3.
+#[doc(hidden)]
 pub fn py_lower(s: &str) -> String {
     if s.is_ascii() {
         return s.to_ascii_lowercase();

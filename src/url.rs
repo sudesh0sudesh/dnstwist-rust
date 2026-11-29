@@ -6,24 +6,52 @@
 use crate::idna::{decode, encode, py_lower};
 use unicode_normalization::UnicodeNormalization;
 
+/// A parsed domain or URL (upstream `UrlParser`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Url {
+    /// `http` or `https`, lowercased; `http` when the input has none.
     pub scheme: String,
+    /// The host, IDNA-encoded (ASCII) and lowercased: a bare host suitable
+    /// for [`Fuzzer::new`](crate::Fuzzer::new).
     pub domain: String,
+    /// User name from the authority, if any.
     pub username: Option<String>,
+    /// Password from the authority, if any.
     pub password: Option<String>,
+    /// Explicit port, if any.
     pub port: Option<u16>,
+    /// Path, without `;params`.
     pub path: String,
+    /// Query string, without the `?`.
     pub query: String,
+    /// Fragment, without the `#`.
     pub fragment: String,
 }
 
+/// Why [`Url::parse`] rejected its input.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum UrlError {
+    /// The input is empty.
     Empty,
+    /// The scheme is neither `http` nor `https`.
     InvalidScheme,
+    /// The host is missing or not a valid domain name, or the port is
+    /// invalid.
     InvalidDomain,
 }
+
+impl std::fmt::Display for UrlError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            UrlError::Empty => "empty url",
+            UrlError::InvalidScheme => "invalid scheme",
+            UrlError::InvalidDomain => "invalid domain name",
+        })
+    }
+}
+
+impl std::error::Error for UrlError {}
 
 /// `urllib.parse._WHATWG_C0_CONTROL_OR_SPACE`.
 fn is_c0_or_space(c: char) -> bool {
@@ -116,6 +144,9 @@ fn validate_domain(domain: &str) -> bool {
 }
 
 impl Url {
+    /// Parse a domain name or an `http`/`https` URL as upstream's
+    /// `UrlParser` does, on Python 3.12 `urllib.parse` semantics. Input
+    /// without `://` is treated as `//input`.
     pub fn parse(input: &str) -> Result<Url, UrlError> {
         if input.is_empty() {
             return Err(UrlError::Empty);
@@ -251,6 +282,7 @@ fn is_label_char(c: char) -> bool {
     c.is_ascii_alphanumeric() || matches!(c, '-' | '\u{17f}' | '\u{212a}' | '\u{130}' | '\u{131}')
 }
 
+/// Whether `s` is a syntactically valid FQDN, as upstream's
 /// `VALID_FQDN_REGEX.match(s)` truthiness:
 /// `(?=^.{4,253}$)(^((?!-)[a-z0-9-]{1,63}(?<!-)\.)+[a-z0-9-]{2,63}$)` with
 /// `re.IGNORECASE`.
