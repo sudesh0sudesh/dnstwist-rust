@@ -119,8 +119,8 @@ pub struct ScanOptions {
     pub tunables: Tunables,
     /// Turn the DNS health handling off (deviation 20): no probes, no
     /// skipping of down resolvers, no pause or re-queue, and no
-    /// `dns_status` on the rows; the [`ScanReport`](crate::ScanReport)
-    /// still counts. Off by default.
+    /// `dns_status` on the rows. The [`ScanReport`](crate::ScanReport)
+    /// counts only `timeouts`. Off by default.
     pub strict_parity: bool,
     /// How long, in all, every resolver may be down before the scan stops
     /// and leaves the unfinished rows `NotScanned` (deviation 20). Default

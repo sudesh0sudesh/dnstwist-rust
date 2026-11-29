@@ -624,7 +624,8 @@ Kept short and listed in the README:
     - **Suspect, then probe.** 3 consecutive attempt timeouts make a
       resolver *suspect*; it stays in use and one probe starts for it
       (never more than one per resolver). The probe goes only to that
-      resolver, with `dns_timeout`: a liveness check, `. NS` (any
+      resolver, with `dns_timeout`, and each question is asked twice
+      before it counts as failed: a liveness check, `. NS` (any
       parseable reply passes), then a recursion check,
       `<16 random hex>.<origin tld> A` (NOERROR or NXDOMAIN passes; a
       timeout, SERVFAIL, REFUSED or any other rcode, and for DoH a status
@@ -633,7 +634,9 @@ Kept short and listed in the README:
       a resolver down; a pass makes it healthy again.
     - **SERVFAIL outages.** 5 consecutive rows whose lookups all ended in
       `!ServFail` trigger the recursion check on every resolver not down;
-      a failure counts like a failed probe.
+      a failure counts like a failed probe. Only that check, or a recursion
+      check answered with refusals, reports a SERVFAIL outage; a probe
+      failing on timeouts is a plain outage.
     - **Down resolvers and outages.** Down resolvers are left out when a
       resolution starts, never from one in flight, so this layer never
       creates `NoNameservers` (`!ServFail`); with none down the list and
@@ -653,7 +656,8 @@ Kept short and listed in the README:
       NoAnswer or YXDOMAIN), `Timeout`, `ServFail`, or `NotScanned`; when
       record types disagree the first in that order wins. JSON (key
       `dns_status`, snake_case values, omitted when unset) and CSV (a
-      column in sorted key order, empty when unset) include it only with
+      column in sorted key order, always present, empty when unset)
+      include it only with
       `--dns-status` (`Format::with_dns_status`); otherwise output is
       upstream's.
     - **CLI.** stderr warnings, and exit 1 when the outage budget was
@@ -661,7 +665,9 @@ Kept short and listed in the README:
     - **Parity.** With healthy DNS, rows and output are byte-identical to
       upstream, including bursts of dead candidate domains, which stay
       `Timeout` exactly as upstream leaves them. `strict_parity` sends no
-      probes and changes nothing; the report still counts.
+      probes and changes nothing; its report counts only timeouts.
+    - **Cancel.** Rows that had finished but still awaited a verdict are
+      kept and reported with what they found.
 
 ### Improvements beyond upstream (agreed 2026-11-29)
 

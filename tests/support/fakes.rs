@@ -598,6 +598,9 @@ pub struct DnsControls {
     /// Names missing from the table get no reply (a cache-only resolver)
     /// instead of NXDOMAIN.
     pub drop_unknown: bool,
+    /// The first health probe query (see [`is_probe_key`]) gets no reply:
+    /// one lost datagram.
+    pub drop_first_probe: bool,
 }
 
 #[derive(Default)]
@@ -608,9 +611,18 @@ struct Control {
     down_since: Mutex<Option<Instant>>,
     /// `down_after` has fired.
     tripped: AtomicBool,
+    /// `drop_first_probe` has dropped its query.
+    probe_dropped: AtomicBool,
 }
 
 impl Control {
+    /// Whether to swallow the reply to the query with this key.
+    fn swallow(&self, key: Option<&String>) -> bool {
+        self.controls.drop_first_probe
+            && key.is_some_and(|k| is_probe_key(k))
+            && !self.probe_dropped.swap(true, Ordering::SeqCst)
+    }
+
     /// The mode for the next query, counting it.
     fn next(&self) -> Mode {
         let n = self.count.fetch_add(1, Ordering::SeqCst) + 1;
@@ -678,11 +690,14 @@ impl FakeDns {
                     continue;
                 };
                 let data = buf[..n].to_vec();
-                let (s2, t2, q2) = (s.clone(), t.clone(), q.clone());
+                let (s2, t2, q2, c2) = (s.clone(), t.clone(), q.clone(), c.clone());
                 let mode = c.next();
                 let sock = udp.try_clone().unwrap();
                 s.spawn(move || {
-                    let reply = dns_reply_mode(&t2, &data, false, mode);
+                    let mut reply = dns_reply_mode(&t2, &data, false, mode);
+                    if c2.swallow(reply.key.as_ref()) {
+                        reply.wire = None;
+                    }
                     if let Some(key) = &reply.key {
                         q2.lock().unwrap().push(("udp".to_string(), key.clone()));
                     }
@@ -711,7 +726,10 @@ impl FakeDns {
                     if !read_full(&mut conn, &mut msg, s) {
                         return;
                     }
-                    let reply = dns_reply_mode(&t, &msg, true, c.next());
+                    let mut reply = dns_reply_mode(&t, &msg, true, c.next());
+                    if c.swallow(reply.key.as_ref()) {
+                        reply.wire = None;
+                    }
                     if let Some(key) = &reply.key {
                         q.lock().unwrap().push(("tcp".to_string(), key.clone()));
                     }

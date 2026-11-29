@@ -42,7 +42,8 @@
 //! rows carry on (deviation 1). Once the cancel token fires, workers take
 //! no new rows and the resolution in progress returns within about
 //! 100 ms; a row interrupted this way is left as it was and gets no
-//! `on_row`.
+//! `on_row`. A row that had finished but still awaited a DNS health
+//! verdict is written back and reported with what it found.
 
 pub(crate) mod dns;
 pub(crate) mod health;
@@ -145,8 +146,11 @@ pub struct ScanReport {
     /// The DNS outage budget ran out and the scan stopped early.
     pub outage_exceeded: bool,
     /// A resolver failed the recursion check after a run of `!ServFail`
-    /// rows and had not recovered at the end. With `strict_parity`: the
-    /// scan ended with five or more `!ServFail`-only rows in a row.
+    /// rows, or its recursion check got only refusals, and it had not
+    /// recovered at the end.
+    ///
+    /// With `strict_parity`, only `timeouts` is counted: the other
+    /// fields stay 0 and false.
     pub servfail_outage: bool,
 }
 
@@ -296,8 +300,6 @@ pub(crate) struct Done {
     pub(crate) timeout: bool,
     /// The row is `NotScanned`.
     pub(crate) not_scanned: bool,
-    /// Every lookup ended in `!ServFail` (for `strict_parity`'s report).
-    pub(crate) servfail_only: bool,
 }
 
 /// What the workers and probes tell the calling thread.
@@ -348,7 +350,6 @@ impl Ctx<'_> {
                 row: Some(row),
                 timeout: outcome.timeout,
                 not_scanned: false,
-                servfail_only: outcome.status == Some(DnsStatus::ServFail),
             }),
         }
     }
@@ -361,7 +362,6 @@ impl Ctx<'_> {
                 row: None,
                 timeout: false,
                 not_scanned: false,
-                servfail_only: false,
             }),
         }
     }
@@ -409,8 +409,6 @@ struct Sink<'r, 'c> {
     completed: usize,
     found: usize,
     paused: bool,
-    /// `!ServFail`-only rows at the end so far (`strict_parity`).
-    servfail_run: usize,
     report: ScanReport,
 }
 
@@ -452,11 +450,6 @@ impl Sink<'_, '_> {
             self.report.timeouts += usize::from(done.timeout);
             self.report.not_scanned += usize::from(done.not_scanned);
         }
-        self.servfail_run = if done.servfail_only {
-            self.servfail_run + 1
-        } else {
-            0
-        };
         self.completed += 1;
         if let Some(f) = self.on_row.as_mut() {
             f(&self.rows[done.index]);
@@ -593,7 +586,6 @@ impl Scanner {
             finals: vec![false; total],
             completed: 0,
             paused: false,
-            servfail_run: 0,
             report: ScanReport::default(),
         };
         #[cfg(test)]
@@ -629,14 +621,22 @@ impl Scanner {
                 }
             }
         });
+        // With `strict_parity` only `timeouts` is counted.
         let (outage_exceeded, servfail_outage) = match &ctx.health {
             Some(h) => {
                 h.join();
                 h.outcome()
             }
-            None => (false, sink.servfail_run >= health::SERVFAIL_ROWS),
+            None => (false, false),
         };
         sink.drain(&rx);
+        if !outage_exceeded && let Some(h) = &ctx.health {
+            // Cancelled: rows that finished but still awaited a verdict
+            // keep what they found (the verdict is abandoned).
+            for done in h.take_pending() {
+                sink.done(done);
+            }
+        }
         if outage_exceeded {
             for (index, original) in snapshot.iter().enumerate() {
                 if !sink.finals[index] {
@@ -645,7 +645,6 @@ impl Scanner {
                         row: Some(health::not_scanned(original)),
                         timeout: false,
                         not_scanned: true,
-                        servfail_only: false,
                     });
                 }
             }

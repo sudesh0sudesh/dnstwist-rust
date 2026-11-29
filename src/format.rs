@@ -153,8 +153,8 @@ impl<'a> Format<'a> {
     /// With `on`, [`json`](Self::json) and [`csv`](Self::csv) include each
     /// row's [`DnsStatus`](crate::DnsStatus) (deviation 20): the JSON key
     /// `dns_status` with its snake_case name, omitted when the row has
-    /// none, and a CSV column of the same name in sorted key order, empty
-    /// when the row has none. Off by default, which keeps the output
+    /// none, and a CSV column of the same name in sorted key order, always
+    /// present, empty when the row has none. Off by default, which keeps the output
     /// upstream's. The other formats never show it.
     pub fn with_dns_status(self, on: bool) -> Self {
         Self {
@@ -213,6 +213,10 @@ impl<'a> Format<'a> {
     /// 12. No trailing newline.
     pub fn csv(&self) -> String {
         let mut extra: BTreeSet<&'static str> = BTreeSet::new();
+        if self.dns_status {
+            // Asked for: the column is there even if no row has a status.
+            extra.insert("dns_status");
+        }
         for r in self.rows {
             for (k, _) in fields(r, self.dns_status) {
                 if k != "fuzzer" && k != "domain" {

@@ -420,6 +420,90 @@ fn last_timeout_is_verified_not_left_waiting() {
     assert_eq!(run.streamed.len(), 1);
 }
 
+#[test]
+fn lost_probe_datagram_is_retried() {
+    // Dead domains make the resolver Suspect; the first probe query is
+    // lost. The retry answers, so the resolver stays up.
+    let live_names = sites(0..2);
+    let dead_names: Vec<String> = (0..4).map(|i| format!("dead{i}.test")).collect();
+    let mut t = BTreeMap::new();
+    live(&mut t, &live_names, 0);
+    dead(&mut t, &dead_names);
+    let fake = FakeDns::start_with(
+        DnsTable(t),
+        DnsControls {
+            drop_first_probe: true,
+            ..DnsControls::default()
+        },
+    );
+    let (o, log) = health_options(&[&fake], 6);
+    let mut names = dead_names.clone();
+    names.extend(live_names.iter().cloned());
+    let run = scan(o, &log, rows_for(&names));
+    assert!(run.logged("suspect 0") >= 1, "{:?}", run.log);
+    assert!(run.logged("probe 0 pass") >= 1, "{:?}", run.log);
+    assert_eq!(run.logged("down"), 0, "{:?}", run.log);
+    assert_eq!(run.logged("requeue"), 0, "{:?}", run.log);
+    // The lost query, its retry and the recursion check, at least.
+    assert!(fake.probe_queries() >= 3, "{:?}", fake.queries());
+    for row in &run.rows {
+        let want = if row.domain.starts_with("dead") {
+            DnsStatus::Timeout
+        } else {
+            DnsStatus::Resolved
+        };
+        assert_eq!(row.dns_status, Some(want), "{}", row.domain);
+    }
+}
+
+#[test]
+fn cancel_reports_rows_awaiting_a_verdict() {
+    // sf.test ends in `!ServFail` at once and waits for its SERVFAIL run;
+    // long.test (answers after 250 ms each) is still being scanned when
+    // the scan is cancelled.
+    let mut t = BTreeMap::new();
+    live(&mut t, &["long.test".to_string()], 250);
+    for ty in ["NS", "A", "AAAA"] {
+        t.insert(
+            format!("sf.test {ty}"),
+            DnsEntry {
+                rcode: 2,
+                ..DnsEntry::default()
+            },
+        );
+    }
+    let fake = FakeDns::start(DnsTable(t));
+    let (o, log) = health_options(&[&fake], 2);
+    let scanner = Scanner::new(o, &Url::parse(ORIGIN).unwrap()).unwrap();
+    let cancel = CancelToken::new();
+    let mut rows = rows_for(&["sf.test".to_string(), "long.test".to_string()]);
+    let mut streamed = Vec::new();
+    let mut on_row = |p: &Permutation| streamed.push(p.clone());
+    thread::scope(|s| {
+        s.spawn(|| {
+            thread::sleep(Duration::from_millis(400));
+            cancel.cancel();
+        });
+        scanner.scan(
+            &mut rows,
+            &cancel,
+            ScanCallbacks {
+                on_row: Some(&mut on_row),
+                on_progress: None,
+                on_debug: None,
+            },
+        );
+    });
+    let servfail = Some(vec!["!ServFail".to_string()]);
+    // The finished row is kept and reported, its verdict abandoned.
+    assert_eq!(rows[0].dns_ns, servfail, "{:?}", log.lock().unwrap());
+    assert_eq!(rows[0].dns_a, servfail);
+    assert_eq!(rows[0].dns_status, Some(DnsStatus::ServFail));
+    assert_eq!(streamed, [rows[0].clone()]);
+    // The interrupted one is left as it was.
+    assert_eq!(rows[1], Permutation::new("addition", "long.test"));
+}
+
 // ------------------------------------------------------------- outages
 
 #[test]
@@ -636,7 +720,7 @@ fn flapping_resolver_budget_is_cumulative() {
             nap(Duration::from_millis(200));
             while !stop.load(Ordering::SeqCst) {
                 fake.set_down(true);
-                nap(Duration::from_millis(900));
+                nap(Duration::from_millis(1500));
                 fake.set_down(false);
                 nap(Duration::from_millis(300));
             }
@@ -790,6 +874,25 @@ fn strict_parity_disables_everything() {
         expected(&fixture).0
     );
     assert!(run.rows.iter().all(|r| r.dns_status.is_none()));
+
+    // A SERVFAIL outage: upstream's `!ServFail` rows, and a report that
+    // counts only timeouts (none here), at any thread count.
+    let names = sites(0..8);
+    for threads in [1, 4] {
+        let fake = FakeDns::start_with(
+            site_table(&names, 0),
+            DnsControls {
+                servfail_after: Some(0),
+                ..DnsControls::default()
+            },
+        );
+        let (mut o, log) = health_options(&[&fake], threads);
+        o.strict_parity = true;
+        let run = scan(o, &log, rows_for(&names));
+        assert!(run.rows.iter().all(has_servfail));
+        assert_eq!(fake.probe_queries(), 0);
+        assert_eq!(run.report, ScanReport::default(), "threads {threads}");
+    }
 }
 
 #[test]

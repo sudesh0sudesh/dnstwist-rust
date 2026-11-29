@@ -85,3 +85,34 @@ fn empty_rows() {
     assert_eq!(f.list(), "");
     assert_eq!(f.cli(&CliStyle::PLAIN), "");
 }
+
+#[test]
+fn dns_status_column_always_there_when_on() {
+    use dnstwist::DnsStatus;
+    let r = rows();
+    let on = Format::new(&r).with_dns_status(true);
+    // No row has a status: JSON is upstream's, CSV still gets the column.
+    assert_eq!(on.json(), read("out.json"));
+    let csv = on.csv();
+    let header = csv.lines().next().unwrap();
+    let cols: Vec<&str> = header.split(',').collect();
+    assert!(cols.contains(&"dns_status"), "{header}");
+    let mut sorted = cols[2..].to_vec();
+    sorted.sort_unstable();
+    assert_eq!(cols[2..], sorted[..], "sorted key order");
+    // Its cells are empty: exactly where a status would go.
+    let marked: Vec<Permutation> = r
+        .iter()
+        .map(|p| Permutation {
+            dns_status: Some(DnsStatus::NotScanned),
+            ..p.clone()
+        })
+        .collect();
+    let filled = Format::new(&marked).with_dns_status(true).csv();
+    assert_eq!(filled.matches(",not_scanned").count(), r.len());
+    assert_eq!(filled.replace(",not_scanned", ","), csv);
+    assert_eq!(
+        Format::new(&[]).with_dns_status(true).csv(),
+        "fuzzer,domain,dns_status"
+    );
+}

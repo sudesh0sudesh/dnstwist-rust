@@ -17,8 +17,8 @@
 //!   recursion check `<16 random hex>.<origin tld> A` (NOERROR or
 //!   NXDOMAIN passes; a timeout, SERVFAIL, REFUSED, any other rcode or a
 //!   DoH status outside 2xx fails). Both go only to that resolver, with
-//!   `dns_timeout`. Pass: Healthy, streak cleared. Fail: Down, streak
-//!   failed.
+//!   `dns_timeout`, and each is asked twice before it counts as failed.
+//!   Pass: Healthy, streak cleared. Fail: Down, streak failed.
 //! - **Down.** Left out of every resolution that starts from now on, and
 //!   re-probed after 1, 2, 4, 8, 16, then every 30 backoff units (1 s
 //!   each), back to Healthy on a pass. A resolution already in flight
@@ -76,6 +76,18 @@ pub(crate) const SERVFAIL_ROWS: usize = 5;
 const MAX_BACKOFF_UNITS: u32 = 30;
 /// The longest single wait on the condition variable.
 const WAIT_SLICE: Duration = Duration::from_millis(50);
+/// Tries per probe question before it counts as failed.
+const PROBE_TRIES: usize = 2;
+
+/// How one probe ended.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ProbeVerdict {
+    Pass,
+    /// No usable reply (timeouts, transport errors).
+    Fail,
+    /// The recursion check got answers, all with a failing rcode.
+    RecursionRefused,
+}
 
 /// What one failed lookup's attempts tie its row to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -466,7 +478,6 @@ impl Health {
             row: None,
             timeout: false,
             not_scanned: false,
-            servfail_only: false,
         });
         self.cv.notify_all();
     }
@@ -498,6 +509,23 @@ impl Health {
         }
     }
 
+    /// Rows that finished but still await a verdict, in row order, as
+    /// final rows with what they found (the scan was cancelled).
+    pub(crate) fn take_pending(&self) -> Vec<Done> {
+        let mut st = self.lock();
+        let mut pending = std::mem::take(&mut st.pending);
+        pending.sort_by_key(|p| p.index);
+        pending
+            .into_iter()
+            .map(|p| Done {
+                index: p.index,
+                row: Some(p.row),
+                timeout: p.timeout,
+                not_scanned: false,
+            })
+            .collect()
+    }
+
     /// `(outage_exceeded, servfail_outage)` for the report.
     pub(crate) fn outcome(&self) -> (bool, bool) {
         let st = self.lock();
@@ -524,7 +552,6 @@ impl Health {
                 row: Some(not_scanned(original)),
                 timeout: false,
                 not_scanned: true,
-                servfail_only: false,
             });
         }
     }
@@ -558,7 +585,6 @@ impl Health {
                     let p = st.pending.swap_remove(i);
                     self.send_done(Done {
                         index: p.index,
-                        servfail_only: p.row.dns_status == Some(DnsStatus::ServFail),
                         row: Some(p.row),
                         timeout: p.timeout,
                         not_scanned: false,
@@ -709,10 +735,10 @@ impl Health {
         job.running = true;
         let kind = job.kind;
         drop(st);
-        let pass = self.probe(r, kind);
+        let verdict = self.probe(r, kind);
         let mut st = self.lock();
-        match pass {
-            Some(pass) => self.apply(&mut st, r, kind, pass),
+        match verdict {
+            Some(verdict) => self.apply(&mut st, r, kind, verdict),
             None => {
                 if let Some(job) = st.res[r].job.as_mut() {
                     job.running = false;
@@ -722,34 +748,53 @@ impl Health {
         st
     }
 
-    /// One probe of resolver `r`: `Some(pass)`, or `None` if the scan
-    /// stopped meanwhile.
-    fn probe(&self, r: usize, kind: Kind) -> Option<bool> {
+    /// One probe of resolver `r`, or `None` if the scan stopped
+    /// meanwhile. Each question is asked up to [`PROBE_TRIES`] times, so
+    /// one lost datagram does not take a healthy resolver down.
+    fn probe(&self, r: usize, kind: Kind) -> Option<ProbeVerdict> {
         let resolver = &self.cfg.resolver;
         let timeout = resolver.timeout;
         if kind == Kind::Full {
             let query = resolver.make_query(Name::root(), RecordType::NS);
-            match resolver.exchange_with(r, &query, false, timeout, &self.stop) {
-                // A truncated reply parsed far enough: it is alive.
-                Ok(_) | Err(TransportError::Truncated) => {}
-                Err(TransportError::Cancelled) => return None,
-                Err(_) => return Some(false),
+            let mut alive = false;
+            for _ in 0..PROBE_TRIES {
+                match resolver.exchange_with(r, &query, false, timeout, &self.stop) {
+                    // A truncated reply parsed far enough: it is alive.
+                    Ok(_) | Err(TransportError::Truncated) => {
+                        alive = true;
+                        break;
+                    }
+                    Err(TransportError::Cancelled) => return None,
+                    Err(_) => {}
+                }
+            }
+            if !alive {
+                return Some(ProbeVerdict::Fail);
             }
         }
         let query = resolver.make_query(self.probe_name(), RecordType::A);
-        let reply = match resolver.exchange_with(r, &query, false, timeout, &self.stop) {
-            Err(TransportError::Truncated) => {
-                resolver.exchange_with(r, &query, true, timeout, &self.stop)
-            }
-            other => other,
-        };
-        match reply {
-            // NOERROR or NXDOMAIN: it recursed (or knows the name is not
-            // there); anything else is a failure.
-            Ok(m) => Some(matches!(u16::from(m.metadata.response_code), 0 | 3)),
-            Err(TransportError::Cancelled) => None,
-            Err(_) => Some(false),
+        let mut verdict = ProbeVerdict::Fail;
+        for _ in 0..PROBE_TRIES {
+            let reply = match resolver.exchange_with(r, &query, false, timeout, &self.stop) {
+                Err(TransportError::Truncated) => {
+                    resolver.exchange_with(r, &query, true, timeout, &self.stop)
+                }
+                other => other,
+            };
+            verdict = match reply {
+                // NOERROR or NXDOMAIN: it recursed (or knows the name is
+                // not there).
+                Ok(m) if matches!(u16::from(m.metadata.response_code), 0 | 3) => {
+                    return Some(ProbeVerdict::Pass);
+                }
+                // SERVFAIL, REFUSED or any other rcode: it answers but
+                // cannot resolve.
+                Ok(_) => ProbeVerdict::RecursionRefused,
+                Err(TransportError::Cancelled) => return None,
+                Err(_) => ProbeVerdict::Fail,
+            };
         }
+        Some(verdict)
     }
 
     /// `<16 random hex>.<origin tld>`: never cached, and it only reaches
@@ -778,7 +823,8 @@ impl Health {
     }
 
     /// Applies resolver `r`'s probe verdict and releases what it decides.
-    fn apply(self: &Arc<Self>, st: &mut State, r: usize, kind: Kind, pass: bool) {
+    fn apply(self: &Arc<Self>, st: &mut State, r: usize, kind: Kind, verdict: ProbeVerdict) {
+        let pass = verdict == ProbeVerdict::Pass;
         let was_down = all_down(st);
         let job = st.res[r].job.take();
         let runs = job.map(|j| j.servfail_runs).unwrap_or_default();
@@ -816,7 +862,10 @@ impl Health {
             res.timeouts = 0;
             if res.phase != Phase::Down {
                 self.log(|| format!("down {r}"));
-                res.servfail = kind == Kind::Recursion || !runs.is_empty();
+                // A SERVFAIL outage only when the recursion check failed:
+                // the one a `!ServFail` run asked for, or one that got an
+                // answer refusing to resolve. Timeouts are a plain outage.
+                res.servfail = kind == Kind::Recursion || verdict == ProbeVerdict::RecursionRefused;
             }
             res.phase = Phase::Down;
             let units = (1u32 << res.backoff.min(5)).min(MAX_BACKOFF_UNITS);
@@ -897,4 +946,134 @@ pub(crate) fn not_scanned(original: &Permutation) -> Permutation {
     row.dns_mx = None;
     row.dns_status = Some(DnsStatus::NotScanned);
     row
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::scanner::dns::transport::NsAddr;
+    use hickory_proto::op::{Message, OpCode, ResponseCode};
+    use std::sync::mpsc;
+
+    /// One step of a scripted probe: the reply to the next exchange.
+    #[derive(Clone, Copy)]
+    enum Step {
+        Lost,
+        Rcode(ResponseCode),
+    }
+
+    /// A health layer over one nameserver whose exchanges follow `script`
+    /// (then time out), and the number of exchanges made.
+    fn scripted(script: Vec<Step>) -> (Arc<Health>, Arc<Mutex<usize>>) {
+        let asked = Arc::new(Mutex::new(0usize));
+        let count = asked.clone();
+        let mut resolver =
+            Resolver::with_nameservers(vec![NsAddr::Udp("127.0.0.1:9".parse().unwrap())]);
+        resolver.set_exchange(Arc::new(move |_, query: &Message, _, _, _| {
+            let mut n = count.lock().unwrap();
+            let step = script.get(*n).copied().unwrap_or(Step::Lost);
+            *n += 1;
+            match step {
+                Step::Lost => Err(TransportError::Timeout),
+                Step::Rcode(rcode) => {
+                    let mut reply = Message::response(query.metadata.id, OpCode::Query);
+                    reply.add_query(query.queries[0].clone());
+                    reply.metadata.response_code = rcode;
+                    Ok(reply)
+                }
+            }
+        }));
+        let cfg = HealthConfig {
+            resolver,
+            tld: "test".into(),
+            unit: Duration::from_millis(50),
+            budget: Duration::from_secs(60),
+            log: None,
+        };
+        let snapshot: Arc<[Permutation]> = vec![Permutation::new("addition", "a.test")].into();
+        let (tx, _rx) = mpsc::channel();
+        let health = Health::new(cfg, snapshot, CancelToken::new(), tx);
+        (Arc::new(health), asked)
+    }
+
+    #[test]
+    fn each_probe_question_gets_a_second_try() {
+        use ResponseCode::{NXDomain, NoError, Refused, ServFail};
+        use Step::{Lost, Rcode};
+        let cases = [
+            // A lost `. NS`, then a reply: alive; the recursion check passes.
+            (
+                vec![Lost, Rcode(NoError), Rcode(NXDomain)],
+                ProbeVerdict::Pass,
+                3,
+            ),
+            // A lost recursion question, then NOERROR.
+            (
+                vec![Rcode(NoError), Lost, Rcode(NoError)],
+                ProbeVerdict::Pass,
+                3,
+            ),
+            // Nothing answers: two tries of `. NS`, no recursion check.
+            (vec![], ProbeVerdict::Fail, 2),
+            // Alive but refusing to recurse, twice.
+            (
+                vec![Rcode(NoError), Rcode(ServFail), Rcode(Refused)],
+                ProbeVerdict::RecursionRefused,
+                3,
+            ),
+            // A refusal, then a lost retry: no reply refused the second time.
+            (vec![Rcode(NoError), Rcode(ServFail)], ProbeVerdict::Fail, 3),
+        ];
+        for (script, want, exchanges) in cases {
+            let (health, asked) = scripted(script);
+            assert_eq!(health.probe(0, Kind::Full), Some(want));
+            assert_eq!(*asked.lock().unwrap(), exchanges);
+        }
+        // The SERVFAIL check asks only the recursion question.
+        let (health, asked) = scripted(vec![Rcode(ServFail), Rcode(ServFail)]);
+        assert_eq!(
+            health.probe(0, Kind::Recursion),
+            Some(ProbeVerdict::RecursionRefused)
+        );
+        assert_eq!(*asked.lock().unwrap(), 2);
+    }
+
+    #[test]
+    fn servfail_cause_only_from_the_recursion_check() {
+        let cases = [
+            // A Suspect resolver's full probe times out, though a SERVFAIL
+            // run joined it: a plain outage.
+            (Kind::Full, ProbeVerdict::Fail, false),
+            // Its recursion step got only refusals.
+            (Kind::Full, ProbeVerdict::RecursionRefused, true),
+            // The check a `!ServFail` run asked for failed.
+            (Kind::Recursion, ProbeVerdict::Fail, true),
+            (Kind::Recursion, ProbeVerdict::RecursionRefused, true),
+        ];
+        for (kind, verdict, servfail) in cases {
+            let (health, _) = scripted(vec![]);
+            // No re-probe thread: the test applies the verdict by hand.
+            health.stop.cancel();
+            let mut st = health.lock();
+            st.res[0].phase = Phase::Suspect;
+            st.checks.insert(
+                0,
+                ServfailCheck {
+                    outstanding: 1,
+                    failed: false,
+                },
+            );
+            st.res[0].job = Some(Job {
+                kind,
+                due: Instant::now(),
+                running: true,
+                servfail_runs: vec![0],
+            });
+            health.apply(&mut st, 0, kind, verdict);
+            assert_eq!(st.res[0].phase, Phase::Down);
+            assert!(st.checks[&0].failed, "the run's rows are re-queued");
+            drop(st);
+            assert_eq!(health.outcome(), (false, servfail), "{kind:?} {verdict:?}");
+        }
+    }
 }
