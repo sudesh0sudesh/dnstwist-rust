@@ -595,6 +595,21 @@ Kept short and listed in the README:
     with "invalid nameserver".
 14. `--psl-file FILE` (opt-in) replaces the embedded suffix list for the
     run. Without it, behaviour is unchanged.
+16. DoH nameservers work as in dnspython 2.9.2 *with* `httpx` installed
+    (POST `application/dns-message`, ID 0). Error mapping follows
+    `_Resolution.query_result`: `FormError`, `EOFError`, `OSError` and
+    `NotImplementedError` remove the server, while other errors (e.g. a
+    non-200 HTTP status, which raises `ValueError`) keep it. The pinned
+    full install lacks `httpx`, so upstream DoH never answers.
+    - Any status outside 200-299 is an HTTP error, as `https()` checks.
+    - Connect, TLS and protocol failures and timeouts keep the server too:
+      httpx raises them as its own exceptions, not as `OSError`.
+    - A reply that does not parse or does not answer the query is a
+      `FormError` (dnspython's `BadResponse`), which removes the server.
+    - `timeout` applies per connect, read and write, as httpx applies it;
+      the whole request is capped at 4× `timeout` (deviation 4).
+    - Redirects and proxy environment variables are ignored, as httpx
+      ignores them under dnspython's own transport.
 
 ### Improvements beyond upstream (agreed 2026-11-29)
 

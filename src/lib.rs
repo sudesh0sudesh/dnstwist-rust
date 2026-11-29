@@ -9,6 +9,7 @@ pub mod format;
 pub mod fuzzer;
 pub mod idna;
 mod py;
+mod scanner;
 pub mod tld;
 pub mod url;
 
@@ -21,6 +22,19 @@ pub use fuzzer::{
 pub use idna::{IdnaError, decode, encode};
 pub use tld::{DomainParts, SuffixList, domain_tld, domain_tld_with};
 pub use url::{Url, UrlError, valid_fqdn};
+
+/// Crate-internal items exposed for the integration tests. Not part of
+/// the public API: no stability guarantee, may change at any time.
+#[doc(hidden)]
+pub mod testing {
+    pub use crate::scanner::CancelToken;
+    pub use crate::scanner::dns::transport::{
+        NsAddr, TransportError, exchange, exchange_allow_http,
+    };
+    pub use crate::scanner::dns::wire::{RRset, merge_rrsets, name_to_text, rdata_to_text};
+    pub use crate::scanner::net::connect as net_connect;
+    pub use crate::scanner::options::TestHooks;
+}
 
 /// The upstream dnstwist version this crate reproduces.
 pub const VERSION: &str = "20250130";

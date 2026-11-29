@@ -1,0 +1,877 @@
+//! Rust fake servers for the scanner tests, loopback only.
+//!
+//! The DNS fake reads the same scenario files as `tools/reference/fakes.py`
+//! (`tools/reference/scenarios/*.json`); that module's docstring is the
+//! contract. In short:
+//!
+//! - every `dns_servers` entry is one server, UDP and TCP on the same
+//!   ephemeral 127.0.0.1 port;
+//! - keys are `"<qname> <TYPE>"`, qname lower-case without the final dot;
+//! - an entry has `rcode`, `answer`, `authority` (RR text, one RR per
+//!   line, repeated lines repeated on the wire), `delay_ms`, `truncate`
+//!   (UDP gets header + question + TC only) and `drop`;
+//! - unknown questions get NXDOMAIN.
+//!
+//! Replies are encoded the way dnspython's `make_response(query).to_wire()`
+//! encodes them: ID, opcode, RD and question echoed, EDNS answered with
+//! payload 8192 when the query had EDNS, and names compressed through a
+//! case-insensitive table (so `X.test.` after `x.test.` is a pointer and
+//! case variation never reaches the wire).
+//!
+//! The scripted servers (`ScriptedUdp`, `ScriptedTcp`, `FakeHttp`) let a
+//! test misbehave on purpose. Later tasks add the scenario's `connect`
+//! endpoints (HTTP, SMTP, WHOIS) and RDAP here; all scenario payload
+//! strings are latin-1 byte strings (see [`latin1`]).
+
+use hickory_proto::op::Message;
+use serde_json::Value;
+use std::collections::{BTreeMap, HashMap};
+use std::io::{self, Read, Write};
+use std::net::{Ipv4Addr, Ipv6Addr, Shutdown, SocketAddr, TcpListener, TcpStream, UdpSocket};
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::thread::{self, JoinHandle};
+use std::time::{Duration, Instant};
+
+pub const LOOPBACK: Ipv4Addr = Ipv4Addr::LOCALHOST;
+/// Every blocking wait in the fakes is sliced to this, to notice shutdown.
+pub const TICK: Duration = Duration::from_millis(20);
+
+// ------------------------------------------------------------- scenarios
+
+pub fn scenario_dir() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tools/reference/scenarios")
+}
+
+/// A scenario file, with the parts the Rust fakes understand so far.
+pub struct Scenario {
+    pub name: String,
+    pub json: Value,
+    pub dns_servers: Vec<DnsTable>,
+}
+
+impl Scenario {
+    pub fn load(name: &str) -> Scenario {
+        let path = scenario_dir().join(format!("{name}.json"));
+        let text =
+            std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+        let json: Value = serde_json::from_str(&text).expect("scenario JSON");
+        let dns_servers = json["dns_servers"]
+            .as_array()
+            .expect("dns_servers list")
+            .iter()
+            .map(DnsTable::from_json)
+            .collect();
+        Scenario {
+            name: json["name"].as_str().expect("name").to_string(),
+            json,
+            dns_servers,
+        }
+    }
+
+    /// Starts one fake DNS server per `dns_servers` entry, in order.
+    pub fn start_dns(&self) -> Vec<FakeDns> {
+        self.dns_servers
+            .iter()
+            .cloned()
+            .map(FakeDns::start)
+            .collect()
+    }
+}
+
+/// Scenario payload strings are latin-1 code points standing for raw bytes.
+pub fn latin1(text: &str) -> Vec<u8> {
+    text.chars()
+        .map(|c| u8::try_from(u32::from(c)).expect("payload is not latin-1"))
+        .collect()
+}
+
+// ------------------------------------------------------------- DNS table
+
+#[derive(Clone, Debug, Default)]
+pub struct DnsEntry {
+    pub rcode: u8,
+    pub answer: Vec<Rr>,
+    pub authority: Vec<Rr>,
+    pub delay_ms: u64,
+    pub truncate: bool,
+    pub drop: bool,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct DnsTable(pub BTreeMap<String, DnsEntry>);
+
+impl DnsTable {
+    pub fn from_json(table: &Value) -> DnsTable {
+        let mut out = BTreeMap::new();
+        for (key, entry) in table.as_object().expect("dns table object") {
+            let obj = entry.as_object().expect("dns entry object");
+            for field in obj.keys() {
+                assert!(
+                    matches!(
+                        field.as_str(),
+                        "rcode" | "answer" | "authority" | "delay_ms" | "truncate" | "drop"
+                    ),
+                    "{key}: unknown field {field}"
+                );
+            }
+            let rrs = |field: &str| -> Vec<Rr> {
+                obj.get(field)
+                    .map(|v| {
+                        v.as_array()
+                            .expect("rr list")
+                            .iter()
+                            .map(|line| Rr::parse(line.as_str().expect("rr text")))
+                            .collect()
+                    })
+                    .unwrap_or_default()
+            };
+            let parsed = DnsEntry {
+                rcode: rcode_value(
+                    obj.get("rcode")
+                        .and_then(Value::as_str)
+                        .unwrap_or("NOERROR"),
+                ),
+                answer: rrs("answer"),
+                authority: rrs("authority"),
+                delay_ms: obj.get("delay_ms").and_then(Value::as_u64).unwrap_or(0),
+                truncate: obj
+                    .get("truncate")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false),
+                drop: obj.get("drop").and_then(Value::as_bool).unwrap_or(false),
+            };
+            out.insert(key.clone(), parsed);
+        }
+        DnsTable(out)
+    }
+
+    /// Builds a table from `(key, entry)` pairs, for hand-written tests.
+    pub fn from_entries(entries: impl IntoIterator<Item = (&'static str, DnsEntry)>) -> DnsTable {
+        DnsTable(
+            entries
+                .into_iter()
+                .map(|(k, v)| (k.to_string(), v))
+                .collect(),
+        )
+    }
+}
+
+pub fn rcode_value(name: &str) -> u8 {
+    match name {
+        "NOERROR" => 0,
+        "SERVFAIL" => 2,
+        "NXDOMAIN" => 3,
+        "REFUSED" => 5,
+        "YXDOMAIN" => 6,
+        other => panic!("unsupported rcode {other}"),
+    }
+}
+
+/// One resource record from scenario text `"<owner> <ttl> <class> <type> <rdata>"`.
+#[derive(Clone, Debug)]
+pub struct Rr {
+    pub owner: Vec<Vec<u8>>,
+    pub ttl: u32,
+    pub data: RrData,
+}
+
+#[derive(Clone, Debug)]
+pub enum RrData {
+    A(Ipv4Addr),
+    Aaaa(Ipv6Addr),
+    Ns(Vec<Vec<u8>>),
+    Cname(Vec<Vec<u8>>),
+    Mx(u16, Vec<Vec<u8>>),
+}
+
+impl Rr {
+    pub fn parse(line: &str) -> Rr {
+        let parts: Vec<&str> = line.splitn(5, char::is_whitespace).collect();
+        let [owner, ttl, class, rtype, rdata] = parts[..] else {
+            panic!("bad RR text {line:?}");
+        };
+        assert_eq!(class, "IN", "{line}");
+        let rdata = rdata.trim();
+        let data = match rtype {
+            "A" => RrData::A(rdata.parse().expect("A")),
+            "AAAA" => RrData::Aaaa(rdata.parse().expect("AAAA")),
+            "NS" => RrData::Ns(parse_name(rdata)),
+            "CNAME" => RrData::Cname(parse_name(rdata)),
+            "MX" => {
+                let (pref, exchange) = rdata.split_once(' ').expect("MX");
+                RrData::Mx(
+                    pref.parse().expect("MX preference"),
+                    parse_name(exchange.trim()),
+                )
+            }
+            other => panic!("RR type {other} not supported by the Rust fake yet"),
+        };
+        Rr {
+            owner: parse_name(owner),
+            ttl: ttl.parse().expect("ttl"),
+            data,
+        }
+    }
+
+    fn type_code(&self) -> u16 {
+        match self.data {
+            RrData::A(_) => 1,
+            RrData::Ns(_) => 2,
+            RrData::Cname(_) => 5,
+            RrData::Mx(..) => 15,
+            RrData::Aaaa(_) => 28,
+        }
+    }
+}
+
+/// Absolute master-file name text to labels (`\.` and `\DDD` escapes).
+pub fn parse_name(text: &str) -> Vec<Vec<u8>> {
+    if text == "." {
+        return Vec::new();
+    }
+    assert!(text.ends_with('.'), "scenario names are absolute: {text:?}");
+    let bytes = text.as_bytes();
+    let mut labels = Vec::new();
+    let mut label = Vec::new();
+    let mut i = 0;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'\\' => {
+                let digits = bytes.get(i + 1..i + 4);
+                if let Some(d) = digits.filter(|d| d.iter().all(u8::is_ascii_digit)) {
+                    let value: u16 = std::str::from_utf8(d).unwrap().parse().unwrap();
+                    label.push(u8::try_from(value).expect("\\DDD escape > 255"));
+                    i += 4;
+                    continue;
+                }
+                label.push(bytes[i + 1]);
+                i += 2;
+                continue;
+            }
+            b'.' => {
+                assert!(!label.is_empty(), "empty label in {text:?}");
+                labels.push(std::mem::take(&mut label));
+            }
+            c => label.push(c),
+        }
+        i += 1;
+    }
+    labels
+}
+
+/// dnspython label escaping, as `Name.to_text` does it.
+fn label_text(label: &[u8]) -> String {
+    let mut out = String::new();
+    for &b in label {
+        if b"\"().;\\@$".contains(&b) {
+            out.push('\\');
+            out.push(char::from(b));
+        } else if (0x21..0x7f).contains(&b) {
+            out.push(char::from(b));
+        } else {
+            out.push_str(&format!("\\{b:03}"));
+        }
+    }
+    out
+}
+
+/// The table key for a question: `fakes.py` `dns_key(q.name.to_text(), TYPE)`.
+pub fn dns_key<L: AsRef<[u8]>>(labels: &[L], rtype: &str) -> String {
+    let name = if labels.is_empty() {
+        ".".to_string()
+    } else {
+        labels
+            .iter()
+            .map(|l| label_text(l.as_ref()))
+            .collect::<Vec<_>>()
+            .join(".")
+            .to_lowercase()
+    };
+    format!("{name} {}", rtype.to_uppercase())
+}
+
+// ------------------------------------------------------------- DNS encoding
+
+/// What the fake does with one query.
+#[derive(Debug, Default)]
+pub struct DnsReply {
+    /// The table key, when the query parsed and had one question.
+    pub key: Option<String>,
+    pub delay: Duration,
+    /// `None`: send nothing (unparseable, dropped or too big).
+    pub wire: Option<Vec<u8>>,
+}
+
+/// `FakeDns._reply` without the delay: parse the query, look it up and
+/// encode the response like dnspython.
+pub fn dns_reply(table: &DnsTable, data: &[u8], tcp: bool) -> DnsReply {
+    let Ok(query) = Message::from_vec(data) else {
+        return DnsReply::default();
+    };
+    if query.queries.len() != 1
+        || query.metadata.message_type == hickory_proto::op::MessageType::Response
+    {
+        return DnsReply::default();
+    }
+    let q = &query.queries[0];
+    let qlabels: Vec<Vec<u8>> = q.name().iter().map(<[u8]>::to_vec).collect();
+    let key = dns_key(&qlabels, &q.query_type().to_string());
+    let mut reply = DnsReply {
+        key: Some(key.clone()),
+        ..DnsReply::default()
+    };
+    let entry = table.0.get(&key);
+    if entry.is_some_and(|e| e.drop) {
+        return reply;
+    }
+    let empty = DnsEntry {
+        rcode: 3,
+        ..DnsEntry::default()
+    };
+    let (entry, known) = match entry {
+        Some(e) => (e, true),
+        None => (&empty, false),
+    };
+    if known {
+        reply.delay = Duration::from_millis(entry.delay_ms);
+    }
+    let truncated = known && entry.truncate && !tcp;
+    let (answer, authority): (&[Rr], &[Rr]) = if truncated {
+        (&[], &[])
+    } else {
+        (&entry.answer, &entry.authority)
+    };
+
+    let mut flags: u16 = 0x8000 | (u16::from(u8::from(query.metadata.op_code)) << 11);
+    if query.metadata.recursion_desired {
+        flags |= 0x0100;
+    }
+    if truncated {
+        flags |= 0x0200;
+    }
+    flags |= u16::from(entry.rcode & 0x0f);
+
+    let mut enc = Encoder::default();
+    enc.u16(query.metadata.id);
+    enc.u16(flags);
+    enc.u16(1);
+    enc.u16(u16::try_from(answer.len()).unwrap());
+    enc.u16(u16::try_from(authority.len()).unwrap());
+    enc.u16(u16::from(query.edns.is_some()));
+    enc.name(&qlabels);
+    enc.u16(u16::from(q.query_type()));
+    enc.u16(u16::from(q.query_class()));
+    for rr in answer.iter().chain(authority) {
+        enc.rr(rr);
+    }
+    let mut max_size = 65535;
+    if let Some(edns) = &query.edns {
+        // make_response: use_edns(0, 0, our_payload=8192, query.payload);
+        // to_wire() then renders up to the request payload (TooBig = no reply).
+        enc.buf
+            .extend_from_slice(&[0, 0, 41, 0x20, 0, 0, 0, 0, 0, 0, 0]);
+        max_size = usize::from(edns.max_payload());
+    }
+    if enc.buf.len() <= max_size {
+        reply.wire = Some(enc.buf);
+    }
+    reply
+}
+
+#[derive(Default)]
+struct Encoder {
+    buf: Vec<u8>,
+    /// Lower-cased suffix (wire form) -> offset: dnspython's `compress`
+    /// dict is keyed by `Name`, whose equality ignores ASCII case.
+    compress: HashMap<Vec<u8>, u16>,
+}
+
+impl Encoder {
+    fn u16(&mut self, v: u16) {
+        self.buf.extend_from_slice(&v.to_be_bytes());
+    }
+
+    fn name(&mut self, labels: &[Vec<u8>]) {
+        for i in 0..labels.len() {
+            let mut key = Vec::new();
+            for l in &labels[i..] {
+                key.push(u8::try_from(l.len()).unwrap());
+                key.extend(l.iter().map(u8::to_ascii_lowercase));
+            }
+            if let Some(&pos) = self.compress.get(&key) {
+                self.u16(0xc000 | pos);
+                return;
+            }
+            let pos = self.buf.len();
+            if pos <= 0x3fff {
+                self.compress.insert(key, u16::try_from(pos).unwrap());
+            }
+            self.buf.push(u8::try_from(labels[i].len()).unwrap());
+            self.buf.extend_from_slice(&labels[i]);
+        }
+        self.buf.push(0);
+    }
+
+    fn rr(&mut self, rr: &Rr) {
+        self.name(&rr.owner);
+        self.u16(rr.type_code());
+        self.u16(1);
+        self.buf.extend_from_slice(&rr.ttl.to_be_bytes());
+        let len_at = self.buf.len();
+        self.u16(0);
+        match &rr.data {
+            RrData::A(ip) => self.buf.extend_from_slice(&ip.octets()),
+            RrData::Aaaa(ip) => self.buf.extend_from_slice(&ip.octets()),
+            RrData::Ns(n) | RrData::Cname(n) => self.name(n),
+            RrData::Mx(pref, n) => {
+                self.u16(*pref);
+                self.name(n);
+            }
+        }
+        let len = u16::try_from(self.buf.len() - len_at - 2).unwrap();
+        self.buf[len_at..len_at + 2].copy_from_slice(&len.to_be_bytes());
+    }
+}
+
+// ------------------------------------------------------------- plumbing
+
+/// Threads plus a stop flag; `shutdown` joins everything.
+#[derive(Clone, Default)]
+pub struct Stopper {
+    stop: Arc<AtomicBool>,
+    threads: Arc<Mutex<Vec<JoinHandle<()>>>>,
+}
+
+impl Stopper {
+    pub fn stopped(&self) -> bool {
+        self.stop.load(Ordering::SeqCst)
+    }
+
+    pub fn spawn(&self, f: impl FnOnce() + Send + 'static) {
+        let handle = thread::spawn(f);
+        self.threads.lock().unwrap().push(handle);
+    }
+
+    /// Sleeps for `d` in ticks; true if the server stopped meanwhile.
+    pub fn sleep(&self, d: Duration) -> bool {
+        let end = Instant::now() + d;
+        while Instant::now() < end {
+            if self.stopped() {
+                return true;
+            }
+            thread::sleep(TICK.min(end.saturating_duration_since(Instant::now())));
+        }
+        self.stopped()
+    }
+
+    pub fn shutdown(&self) {
+        self.stop.store(true, Ordering::SeqCst);
+        loop {
+            let next = self.threads.lock().unwrap().pop();
+            match next {
+                Some(handle) => {
+                    let _ = handle.join();
+                }
+                None => break,
+            }
+        }
+    }
+}
+
+fn is_tick(e: &io::Error) -> bool {
+    matches!(
+        e.kind(),
+        io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut | io::ErrorKind::Interrupted
+    )
+}
+
+/// A TCP listener and a UDP socket on the same free 127.0.0.1 port.
+fn bind_pair() -> (TcpListener, UdpSocket) {
+    for _ in 0..50 {
+        let tcp = TcpListener::bind((LOOPBACK, 0)).expect("bind tcp");
+        let port = tcp.local_addr().unwrap().port();
+        if let Ok(udp) = UdpSocket::bind((LOOPBACK, port)) {
+            return (tcp, udp);
+        }
+    }
+    panic!("no free port pair");
+}
+
+/// Owns one accepted connection.
+type ConnHandler = Arc<dyn Fn(TcpStream, &Stopper) + Send + Sync>;
+
+/// Accept loop on a non-blocking listener; one thread per connection.
+fn serve_tcp(stopper: &Stopper, listener: TcpListener, handler: ConnHandler) {
+    listener.set_nonblocking(true).unwrap();
+    let s = stopper.clone();
+    stopper.spawn(move || {
+        while !s.stopped() {
+            match listener.accept() {
+                Ok((conn, _)) => {
+                    conn.set_nonblocking(false).unwrap();
+                    conn.set_read_timeout(Some(TICK)).unwrap();
+                    let (h, s2) = (handler.clone(), s.clone());
+                    s.spawn(move || h(conn, &s2));
+                }
+                Err(_) => thread::sleep(TICK),
+            }
+        }
+    });
+}
+
+/// Reads exactly `buf.len()` bytes unless EOF, error or shutdown.
+pub fn read_full(conn: &mut TcpStream, buf: &mut [u8], stopper: &Stopper) -> bool {
+    let mut got = 0;
+    while got < buf.len() {
+        if stopper.stopped() {
+            return false;
+        }
+        match conn.read(&mut buf[got..]) {
+            Ok(0) => return false,
+            Ok(n) => got += n,
+            Err(e) if is_tick(&e) => {}
+            Err(_) => return false,
+        }
+    }
+    true
+}
+
+/// Half-close, then wait (bounded) for the peer to close, so unread
+/// request bytes never turn our close into an RST that eats the reply.
+pub fn finish(mut conn: TcpStream, stopper: &Stopper) {
+    let _ = conn.shutdown(Shutdown::Write);
+    let end = Instant::now() + Duration::from_secs(3);
+    let mut sink = [0u8; 4096];
+    while Instant::now() < end && !stopper.stopped() {
+        match conn.read(&mut sink) {
+            Ok(0) => break,
+            Ok(_) => {}
+            Err(e) if is_tick(&e) => {}
+            Err(_) => break,
+        }
+    }
+}
+
+// ------------------------------------------------------------- DNS server
+
+/// One scenario DNS server (UDP and TCP on `addr`).
+pub struct FakeDns {
+    pub addr: SocketAddr,
+    queries: Arc<Mutex<Vec<(String, String)>>>,
+    stopper: Stopper,
+}
+
+impl FakeDns {
+    pub fn start(table: DnsTable) -> FakeDns {
+        let (tcp, udp) = bind_pair();
+        let addr = udp.local_addr().unwrap();
+        udp.set_read_timeout(Some(TICK)).unwrap();
+        let stopper = Stopper::default();
+        let table = Arc::new(table);
+        let queries = Arc::new(Mutex::new(Vec::new()));
+
+        let (s, t, q) = (stopper.clone(), table.clone(), queries.clone());
+        stopper.spawn(move || {
+            let mut buf = vec![0u8; 65535];
+            while !s.stopped() {
+                let Ok((n, peer)) = udp.recv_from(&mut buf) else {
+                    continue;
+                };
+                let data = buf[..n].to_vec();
+                let (s2, t2, q2) = (s.clone(), t.clone(), q.clone());
+                let sock = udp.try_clone().unwrap();
+                s.spawn(move || {
+                    let reply = dns_reply(&t2, &data, false);
+                    if let Some(key) = &reply.key {
+                        q2.lock().unwrap().push(("udp".to_string(), key.clone()));
+                    }
+                    if let Some(wire) = reply.wire {
+                        if s2.sleep(reply.delay) {
+                            return;
+                        }
+                        assert_eq!(peer.ip(), LOOPBACK);
+                        let _ = sock.send_to(&wire, peer);
+                    }
+                });
+            }
+        });
+
+        let (t, q) = (table, queries.clone());
+        serve_tcp(
+            &stopper,
+            tcp,
+            Arc::new(move |mut conn: TcpStream, s: &Stopper| {
+                loop {
+                    let mut len = [0u8; 2];
+                    if !read_full(&mut conn, &mut len, s) {
+                        return;
+                    }
+                    let mut msg = vec![0u8; usize::from(u16::from_be_bytes(len))];
+                    if !read_full(&mut conn, &mut msg, s) {
+                        return;
+                    }
+                    let reply = dns_reply(&t, &msg, true);
+                    if let Some(key) = &reply.key {
+                        q.lock().unwrap().push(("tcp".to_string(), key.clone()));
+                    }
+                    if let Some(wire) = reply.wire {
+                        if s.sleep(reply.delay) {
+                            return;
+                        }
+                        let mut framed = u16::try_from(wire.len()).unwrap().to_be_bytes().to_vec();
+                        framed.extend_from_slice(&wire);
+                        if conn.write_all(&framed).is_err() {
+                            return;
+                        }
+                    }
+                }
+            }),
+        );
+        FakeDns {
+            addr,
+            queries,
+            stopper,
+        }
+    }
+
+    /// `(proto, key)` for every query seen so far, in arrival order.
+    pub fn queries(&self) -> Vec<(String, String)> {
+        self.queries.lock().unwrap().clone()
+    }
+}
+
+impl Drop for FakeDns {
+    fn drop(&mut self) {
+        self.stopper.shutdown();
+    }
+}
+
+// ------------------------------------------------------------- scripted servers
+
+/// A UDP server whose handler decides, per datagram, what to send back.
+/// The handler runs on the server thread, one datagram at a time.
+pub struct ScriptedUdp {
+    pub addr: SocketAddr,
+    stopper: Stopper,
+}
+
+impl ScriptedUdp {
+    pub fn start(handler: impl Fn(&UdpSocket, &[u8], SocketAddr) + Send + 'static) -> ScriptedUdp {
+        let sock = UdpSocket::bind((LOOPBACK, 0)).unwrap();
+        sock.set_read_timeout(Some(TICK)).unwrap();
+        let addr = sock.local_addr().unwrap();
+        let stopper = Stopper::default();
+        let s = stopper.clone();
+        stopper.spawn(move || {
+            let mut buf = vec![0u8; 65535];
+            while !s.stopped() {
+                if let Ok((n, peer)) = sock.recv_from(&mut buf) {
+                    handler(&sock, &buf[..n], peer);
+                }
+            }
+        });
+        ScriptedUdp { addr, stopper }
+    }
+}
+
+impl Drop for ScriptedUdp {
+    fn drop(&mut self) {
+        self.stopper.shutdown();
+    }
+}
+
+/// A TCP server; the handler owns each connection (on its own thread) and
+/// should return promptly once `stopper.stopped()`.
+pub struct ScriptedTcp {
+    pub addr: SocketAddr,
+    stopper: Stopper,
+}
+
+impl ScriptedTcp {
+    pub fn start(handler: impl Fn(TcpStream, &Stopper) + Send + Sync + 'static) -> ScriptedTcp {
+        let listener = TcpListener::bind((LOOPBACK, 0)).unwrap();
+        let addr = listener.local_addr().unwrap();
+        let stopper = Stopper::default();
+        serve_tcp(&stopper, listener, Arc::new(handler));
+        ScriptedTcp { addr, stopper }
+    }
+}
+
+impl Drop for ScriptedTcp {
+    fn drop(&mut self) {
+        self.stopper.shutdown();
+    }
+}
+
+/// Reads one DNS-over-TCP frame (length prefix + message).
+pub fn read_dns_frame(conn: &mut TcpStream, stopper: &Stopper) -> Option<Vec<u8>> {
+    let mut len = [0u8; 2];
+    if !read_full(conn, &mut len, stopper) {
+        return None;
+    }
+    let mut msg = vec![0u8; usize::from(u16::from_be_bytes(len))];
+    read_full(conn, &mut msg, stopper).then_some(msg)
+}
+
+// ------------------------------------------------------------- HTTP
+
+#[derive(Clone, Debug)]
+pub struct HttpRequest {
+    pub method: String,
+    pub target: String,
+    /// Header names lower-cased, in arrival order.
+    pub headers: Vec<(String, String)>,
+    pub body: Vec<u8>,
+}
+
+impl HttpRequest {
+    pub fn header(&self, name: &str) -> Option<&str> {
+        self.headers
+            .iter()
+            .find(|(k, _)| k == name)
+            .map(|(_, v)| v.as_str())
+    }
+}
+
+/// How the HTTP fake answers a request.
+pub enum HttpReply {
+    /// Send these bytes, then close.
+    Bytes(Vec<u8>),
+    /// Send `head`, then one byte (`x`) every `every`, forever.
+    Drip { head: Vec<u8>, every: Duration },
+    /// Send nothing and keep the connection open.
+    Silent,
+}
+
+/// A complete HTTP/1.1 response with `Content-Length` and `Connection: close`.
+pub fn http_response(status: u16, reason: &str, content_type: &str, body: &[u8]) -> Vec<u8> {
+    let mut out = format!(
+        "HTTP/1.1 {status} {reason}\r\ncontent-type: {content_type}\r\ncontent-length: {}\r\nconnection: close\r\n\r\n",
+        body.len()
+    )
+    .into_bytes();
+    out.extend_from_slice(body);
+    out
+}
+
+/// Reads a request head and a `content-length` body (bounded by 3 s).
+pub fn read_http_request(conn: &mut TcpStream, stopper: &Stopper) -> Option<HttpRequest> {
+    let end = Instant::now() + Duration::from_secs(3);
+    let mut buf = Vec::new();
+    let mut chunk = [0u8; 4096];
+    let head_end = loop {
+        if let Some(i) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+            break i;
+        }
+        if Instant::now() > end || stopper.stopped() {
+            return None;
+        }
+        match conn.read(&mut chunk) {
+            Ok(0) => return None,
+            Ok(n) => buf.extend_from_slice(&chunk[..n]),
+            Err(e) if is_tick(&e) => {}
+            Err(_) => return None,
+        }
+    };
+    let head = String::from_utf8_lossy(&buf[..head_end]).into_owned();
+    let mut lines = head.split("\r\n");
+    let mut first = lines.next()?.split(' ');
+    let method = first.next()?.to_string();
+    let target = first.next()?.to_string();
+    let headers: Vec<(String, String)> = lines
+        .filter_map(|l| l.split_once(':'))
+        .map(|(k, v)| (k.trim().to_ascii_lowercase(), v.trim().to_string()))
+        .collect();
+    let length: usize = headers
+        .iter()
+        .find(|(k, _)| k == "content-length")
+        .map_or(0, |(_, v)| v.parse().unwrap_or(0));
+    let mut body = buf[head_end + 4..].to_vec();
+    while body.len() < length {
+        if Instant::now() > end || stopper.stopped() {
+            return None;
+        }
+        match conn.read(&mut chunk) {
+            Ok(0) => return None,
+            Ok(n) => body.extend_from_slice(&chunk[..n]),
+            Err(e) if is_tick(&e) => {}
+            Err(_) => return None,
+        }
+    }
+    body.truncate(length);
+    Some(HttpRequest {
+        method,
+        target,
+        headers,
+        body,
+    })
+}
+
+/// A plain-HTTP server (one request per connection) recording requests.
+pub struct FakeHttp {
+    pub addr: SocketAddr,
+    requests: Arc<Mutex<Vec<HttpRequest>>>,
+    connections: Arc<Mutex<usize>>,
+    stopper: Stopper,
+}
+
+impl FakeHttp {
+    pub fn start(handler: impl Fn(&HttpRequest) -> HttpReply + Send + Sync + 'static) -> FakeHttp {
+        let listener = TcpListener::bind((LOOPBACK, 0)).unwrap();
+        let addr = listener.local_addr().unwrap();
+        let stopper = Stopper::default();
+        let requests = Arc::new(Mutex::new(Vec::new()));
+        let connections = Arc::new(Mutex::new(0));
+        let (r, c) = (requests.clone(), connections.clone());
+        serve_tcp(
+            &stopper,
+            listener,
+            Arc::new(move |mut conn: TcpStream, s: &Stopper| {
+                *c.lock().unwrap() += 1;
+                let Some(request) = read_http_request(&mut conn, s) else {
+                    return;
+                };
+                r.lock().unwrap().push(request.clone());
+                match handler(&request) {
+                    HttpReply::Bytes(bytes) => {
+                        let _ = conn.write_all(&bytes);
+                        finish(conn, s);
+                    }
+                    HttpReply::Drip { head, every } => {
+                        if conn.write_all(&head).is_err() {
+                            return;
+                        }
+                        while !s.sleep(every) {
+                            if conn.write_all(b"x").is_err() {
+                                return;
+                            }
+                        }
+                    }
+                    HttpReply::Silent => while !s.sleep(TICK) {},
+                }
+            }),
+        );
+        FakeHttp {
+            addr,
+            requests,
+            connections,
+            stopper,
+        }
+    }
+
+    pub fn requests(&self) -> Vec<HttpRequest> {
+        self.requests.lock().unwrap().clone()
+    }
+
+    pub fn connections(&self) -> usize {
+        *self.connections.lock().unwrap()
+    }
+}
+
+impl Drop for FakeHttp {
+    fn drop(&mut self) {
+        self.stopper.shutdown();
+    }
+}
