@@ -107,6 +107,7 @@ def domain_tld_inputs(psl_path):
         "city.kawasaki.jp", "foo.city.kawasaki.jp", "example.xn--55qx5d.cn",
         "example.xn--fiqs8s", "xn--caf-dma.com", "example.Com",
         "example.notarealtld", "a.b.example.notarealtld",
+        "foo..co.uk", ".com", "a..com", "a...com", "..co.uk", "x..www.ck",
     ]
     extra = []
     for line in psl_lines(psl_path):

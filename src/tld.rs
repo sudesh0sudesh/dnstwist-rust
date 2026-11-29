@@ -39,7 +39,7 @@ impl SuffixList {
     /// Mirrors `MozillaTLDSourceParser.get_tld_names` (private rules included).
     pub fn parse(text: &str) -> SuffixList {
         let mut list = SuffixList::default();
-        for raw in text.split_inclusive('\n') {
+        for raw in py_lines(text) {
             let mut line = raw;
             if raw.contains("// xn--") {
                 // Python: line.split()[1]; always present after "// xn--".
@@ -52,7 +52,10 @@ impl SuffixList {
                 None | Some('/') | Some('\n') => continue,
                 _ => {}
             }
-            list.add(line.trim());
+            // Python str.strip() also strips \x1c-\x1f.
+            list.add(
+                line.trim_matches(|c: char| c.is_whitespace() || ('\x1c'..='\x1f').contains(&c)),
+            );
         }
         list
     }
@@ -117,10 +120,43 @@ impl SuffixList {
         }
         let non_zero_i = std::cmp::max(1, n - tld_length);
         let subdomain = parts[..non_zero_i - 1].join(".");
-        let domain = parts[non_zero_i - 1..non_zero_i].join(".");
+        let mut domain = parts[non_zero_i - 1..non_zero_i].join(".");
         let tld = parts[non_zero_i..].join(".");
+        // tld.result.Result.__init__: domain if domain != "" else tld
+        if domain.is_empty() {
+            domain = tld.clone();
+        }
         Some((tld, domain, subdomain))
     }
+}
+
+/// Python `str.splitlines(keepends=True)`, which is how iterating a
+/// `codecs.open` file splits lines (\n, \r, \r\n, \v, \f, \x1c-\x1e, \x85,
+/// \u2028, \u2029).
+fn py_lines(text: &str) -> Vec<&str> {
+    let mut out = Vec::new();
+    let mut start = 0;
+    let mut iter = text.char_indices().peekable();
+    while let Some((i, c)) = iter.next() {
+        let mut end = i + c.len_utf8();
+        match c {
+            '\r' => {
+                if let Some(&(_, '\n')) = iter.peek() {
+                    iter.next();
+                    end += 1;
+                }
+            }
+            '\n' | '\x0b' | '\x0c' | '\x1c' | '\x1d' | '\x1e' | '\u{85}' | '\u{2028}'
+            | '\u{2029}' => {}
+            _ => continue,
+        }
+        out.push(&text[start..end]);
+        start = end;
+    }
+    if start < text.len() {
+        out.push(&text[start..]);
+    }
+    out
 }
 
 /// Split a bare host (no scheme, credentials or port) using the embedded list.

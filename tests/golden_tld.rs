@@ -48,3 +48,23 @@ fn explicit_cases() {
     );
     assert_eq!(domain_tld("co.uk."), parts("", "co.uk.", "co.uk."));
 }
+
+#[test]
+fn empty_label_before_suffix_uses_tld_as_domain() {
+    assert_eq!(domain_tld("foo..co.uk"), parts("foo", "co.uk", "co.uk"));
+    assert_eq!(domain_tld(".com"), parts("", "com", "com"));
+}
+
+#[test]
+fn parse_splits_lines_like_python() {
+    use dnstwist::tld::{SuffixList, domain_tld_with};
+    // \r, \x0b, \x0c and U+2028 terminate lines in Python's splitlines.
+    let list = SuffixList::parse("aa\rbb\x0bcc\x0cdd\u{2028}ee\r\nff\n");
+    for tld in ["aa", "bb", "cc", "dd", "ee", "ff"] {
+        assert_eq!(
+            domain_tld_with(&list, &format!("x.{tld}")),
+            parts("", "x", tld),
+            "{tld}"
+        );
+    }
+}
