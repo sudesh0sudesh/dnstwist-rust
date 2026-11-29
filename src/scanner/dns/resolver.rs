@@ -71,7 +71,7 @@ pub enum ResolveError {
     Cancelled,
     /// `dns.name.from_text` rejected the query name before any query:
     /// `EmptyLabel`, `LabelTooLong`, `NameTooLong` or `BadEscape` (see
-    /// [`labels_from_text`]). Any other ASCII text is queried as is, even
+    /// `labels_from_text`). Any other ASCII text is queried as is, even
     /// labels hickory's own parser refuses (`x.-ab`). Scanner rows never
     /// get here: `valid_fqdn` caps labels at 63 and names at 253. Non-ASCII
     /// text (IDNA in dnspython) is also `BadName`; rows are ASCII.
@@ -476,7 +476,7 @@ pub(crate) fn labels_from_text(text: &str) -> Option<Vec<Vec<u8>>> {
     Some(labels)
 }
 
-/// [`labels_from_text`] as a hickory name. The labels go in as raw bytes,
+/// `labels_from_text` as a hickory name. The labels go in as raw bytes,
 /// which skips hickory's own character rules (it refuses `x.-ab`).
 pub(crate) fn name_from_text(text: &str) -> Option<Name> {
     Name::from_labels(labels_from_text(text)?).ok()

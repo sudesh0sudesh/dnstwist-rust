@@ -117,7 +117,7 @@ pub(crate) fn connect_addr(
 /// address getaddrinfo returns, as CPython's `setipaddr` does.
 ///
 /// Cancelling `cancel` fails with an error whose message is
-/// [`CANCELLED`] (kind `Other`, so a sliced retry loop cannot mistake it
+/// `CANCELLED` (kind `Other`, so a sliced retry loop cannot mistake it
 /// for an interrupted call); passing the 4x ceiling fails with `TimedOut`.
 /// Unless `allow_private`, a non-public target is refused with
 /// `PermissionDenied` before any connection is attempted (deviation 21).

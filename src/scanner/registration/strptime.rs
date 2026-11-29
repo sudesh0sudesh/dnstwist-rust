@@ -70,7 +70,7 @@ pub fn brute_datetime(s: &str) -> Option<PyDateTime> {
     FORMATS.iter().find_map(|f| py_strptime(s, f))
 }
 
-/// `datetime.strptime(s, format)` for the formats in [`FORMATS`]; `None`
+/// `datetime.strptime(s, format)` for the formats in `FORMATS`; `None`
 /// where Python raises `ValueError`, and for any other format.
 pub fn py_strptime(s: &str, format: &str) -> Option<PyDateTime> {
     if !FORMATS.contains(&format) {

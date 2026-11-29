@@ -557,6 +557,13 @@ Kept short and listed in the README:
    4× its upstream timeout (my call; e.g. 10 s for a 2.5 s DNS try, 20 s
    for HTTP). Upstream has none, so a byte-dripping server can stall it
    indefinitely; only such pathological servers see a different result.
+   Upstream also has no size caps; the port adds them: a WHOIS reply is
+   read up to 1 MiB (the first 1 MiB is parsed, the rest dropped), an
+   RDAP body up to 512 KiB (a larger one falls back to WHOIS), the RDAP
+   bootstrap file up to 4 MiB and a DoH response up to 65535 bytes. At
+   most 4 port-43 WHOIS lookups run at once (`MAX_WHOIS_AT_ONCE`, ruling
+   R13), however many threads there are, and each GeoIP database is
+   loaded into memory once per run (ruling R12).
 5. Any upstream bug found during porting is fixed only if the fix cannot
    change a correct result; each such fix is added to this list.
 6. `-w/--whois` queries RDAP first and uses port-43 WHOIS only as the
@@ -620,6 +627,16 @@ Kept short and listed in the README:
       DoH URL's host is resolved by the system resolver (getaddrinfo)
       rather than a fresh dnspython `Resolver`; and the response body is
       capped at 65535 bytes (a larger body is a `FormError`).
+17. When `dns_mx[0]` is `''` (null MX `0 .`), the SMTP banner and mxcheck
+    are skipped. Upstream's `connect(('', 25))` reaches the *local* host
+    and reports the local mail server as the candidate's.
+18. When no nameservers are configured (empty or missing
+    `/etc/resolv.conf` and no `--nameservers`), the scan fails with an
+    error. Upstream workers die with `NoResolverConfiguration` and the
+    main loop spins forever.
+19. `DEBUG` output text differs. Upstream prints `<file>:<line> <msg>`;
+    the port prints `dnstwist-rust: <msg>`. Non-finite or negative
+    timeout tunables fall back to the defaults instead of crashing later.
 20. **DNS health handling**, on by default; `--strict-parity` and
     `ScanOptions::strict_parity` turn it off. Upstream reads a timeout as
     "unregistered", so a dying resolver silently empties the results.
@@ -662,8 +679,20 @@ Kept short and listed in the README:
       include it only with
       `--dns-status` (`Format::with_dns_status`); otherwise output is
       upstream's.
-    - **CLI.** stderr warnings, and exit 1 when the outage budget was
-      exceeded or a SERVFAIL outage persisted (`ScanReport`).
+    - **CLI.** After the output, stderr gets up to three warnings (none
+      with `--strict-parity`), each only when `ScanReport` says so:
+      `warning: N of TOTAL domains had DNS timeouts; results may be
+      incomplete`; `warning: DNS resolvers unreachable; N of TOTAL domains
+      not scanned` (budget exceeded or some rows `NotScanned`); and
+      `warning: DNS resolvers answer SERVFAIL to every query; results may
+      be incomplete`. The exit status is 1 when the outage budget was
+      exceeded or a SERVFAIL outage persisted, else 0 (timeouts alone do
+      not change it). `-u/--unregistered` leaves out `NotScanned` rows
+      (never looked up, so not known to be unregistered). Hidden flags:
+      `--strict-parity` (health handling off); `--dns-status` (print
+      `dns_status`; `json` and `csv` only, the other formats ignore it; refused with
+      `--strict-parity` as a usage error, exit 2); `--dns-outage-budget
+      SECONDS` (finite, not negative; default 60).
     - **Parity.** With healthy DNS, rows and output are byte-identical to
       upstream, including bursts of dead candidate domains, which stay
       `Timeout` exactly as upstream leaves them. `strict_parity` sends no
@@ -672,6 +701,11 @@ Kept short and listed in the README:
       kept and reported with what they found.
 
 21. **SSRF guard** (like deviation 17, it also stops the scanner reporting its own host's services as the candidate's). A candidate's A and MX records are attacker-controlled and can point at loopback, private or metadata addresses, so the HTTP banner, SMTP banner and mxcheck connections (and, in Plan 3, page fetches) refuse any non-public target address after resolution and before connecting: unspecified, loopback (127/8, ::1), RFC 1918 (10/8, 172.16/12, 192.168/16), CGNAT 100.64/10, link-local (169.254/16 including 169.254.169.254, fe80::/10), unique-local fc00::/7, multicast (224/4, ff00::/8), broadcast, "this network" 0/8, documentation (192.0.2/24, 198.51.100/24, 203.0.113/24, 2001:db8::/32), benchmarking 198.18/15, reserved 240/4, and the IPv4-mapped and IPv4-compatible IPv6 forms of those. A refused connection behaves like an unreachable host: the field is left absent. Opt out with `ScanOptions::allow_private_targets` (hidden CLI flag `--allow-private-targets`). It is independent of `--strict-parity`, which does not re-enable private targets. DNS resolvers are user-configured and not subject to it. Connections also follow upstream's `AF_INET` `connect`: only the first IPv4 address the system resolver returns is tried.
+
+**Plan 2 status (scanner): complete.** Deviations 1, 3, 4, 6, 7 (WHOIS
+referral cap), 10, 11 and 16-21 are observable. Only LSH and pHash
+(`--lsh`, `-p`, and the meta-refresh cap in 7) wait for Plan 3: both print
+`LSH and pHash are not available yet` and exit 1.
 
 ### Improvements beyond upstream (agreed 2026-11-29)
 

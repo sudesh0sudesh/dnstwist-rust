@@ -200,6 +200,72 @@ dealings in these Data Files or Software without prior written
 authorization of the copyright holder.
 ```
 
+## dnspython 2.9.2
+
+The DNS client behaviour of the scanner is a port of
+[dnspython](https://github.com/rthalley/dnspython) 2.9.2, the library
+upstream dnstwist uses: the resolver's retry, server rotation and error
+mapping (`src/scanner/dns/resolver.rs`), RRset merging and the
+presentation-format rendering of names and rdata (`src/scanner/dns/wire.rs`),
+and the DoH request handling (deviation 16). dnspython is licensed under the
+ISC License, reproduced here from its distribution:
+
+```
+ISC License
+
+Copyright (C) Dnspython Contributors
+
+Permission to use, copy, modify, and/or distribute this software for
+any purpose with or without fee is hereby granted, provided that the
+above copyright notice and this permission notice appear in all
+copies.
+
+THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL
+WARRANTIES WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED
+WARRANTIES OF MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE
+AUTHOR BE LIABLE FOR ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL
+DAMAGES OR ANY DAMAGES WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR
+PROFITS, WHETHER IN AN ACTION OF CONTRACT, NEGLIGENCE OR OTHER
+TORTIOUS ACTION, ARISING OUT OF OR IN CONNECTION WITH THE USE OR
+PERFORMANCE OF THIS SOFTWARE.
+
+
+
+Copyright (C) 2001-2017 Nominum, Inc.
+Copyright (C) Google Inc.
+
+Permission to use, copy, modify, and distribute this software and its
+documentation for any purpose with or without fee is hereby granted,
+provided that the above copyright notice and this permission notice
+appear in all copies.
+
+THE SOFTWARE IS PROVIDED "AS IS" AND NOMINUM DISCLAIMS ALL WARRANTIES
+WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
+MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL NOMINUM BE LIABLE FOR
+ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
+ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT
+OF OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+```
+
+## Salvaged code and dependencies
+
+- The DNS wire-format handling (use of `hickory-proto` for message
+  encoding and decoding) and the RDAP client (`src/scanner/registration.rs`)
+  are salvaged from this project's earlier branch, commit `8a7cb89`
+  ("wip: snapshot uncommitted dnstwist-expanded-offline work before
+  pure-port merge"), then reworked to the dnspython and upstream semantics
+  described above. That code is this project's own and is under the
+  Apache License 2.0.
+- Crates the build depends on keep their own licences and are not
+  redistributed in this repository: `hickory-proto`, `ureq` (with
+  `rustls`), `maxminddb`, `signal-hook`, `libc`, `getrandom`, `serde`,
+  `serde_json` and `unicode-normalization` and their dependencies are
+  under permissive licences (MIT, Apache-2.0, ISC and similar; see each
+  crate). A binary distribution must carry the notices those licences
+  require; generate them from `Cargo.lock` (for example with
+  `cargo about` or `cargo license`).
+
 ## MaxMind DB test databases
 
 `tests/data/GeoIP2-Country-Test.mmdb` and `tests/data/GeoIP2-City-Test.mmdb`

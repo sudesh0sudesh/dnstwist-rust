@@ -8,20 +8,17 @@ listed deviations below.
 
 ## Current state
 
-- **Plan 1 (this release): offline core.** Domain splitting, IDNA, all
-  permutation generators, the dictionary readers, and the `json`, `csv`,
-  `list` and `cli` formatters, plus an argparse-compatible command line.
-  `-f list` prints the generated domain names. The other formats need
-  scan results, so they print `error: scanning is not available yet`.
-  Plan 1 does not yet run the dependency and probe checks behind `-g`,
-  `-p`, `--screenshots` and `--lsh` (GeoIP database, headless browser,
-  screenshot directory access, ssdeep/tlsh availability). These options
-  are accepted, so for example `-f list -p x.com` succeeds where upstream
-  may exit with status 2 if its optional modules are missing.
-- **Plan 2: scanner.** DNS, GeoIP, WHOIS, banners and `mx_spy`, plus the
-  one-call library `run(Options)`.
-- **Plan 3: LSH and pHash.** `--lsh` (ssdeep, tlsh) and `--phash`
-  (local Chrome).
+Everything except LSH and pHash is live: domain splitting, IDNA, all
+permutation generators and dictionary readers, the scanner (DNS with
+dnspython's resolver semantics including DoH, GeoIP, HTTP and SMTP banners,
+`mx_spy`, RDAP and WHOIS), the `json`, `csv`, `list` and `cli` formatters,
+the argparse-compatible command line, and the library's one-call
+`run(Options)`.
+
+- **Not yet (Plan 3): LSH and pHash.** `--lsh` (ssdeep, tlsh) and `-p/--phash`
+  (local Chrome) print `LSH and pHash are not available yet` and exit 1.
+  The browser/ssdeep/tlsh availability probes behind them, and the
+  `--screenshots` directory access check, arrive with them.
 
 ## Build
 
@@ -38,14 +35,19 @@ The command line is the same as dnstwist's:
 ```sh
 target/release/dnstwist-rust --help
 target/release/dnstwist-rust -f list example.com
+target/release/dnstwist-rust -r -f json example.com   # scans: sends DNS queries
 target/release/dnstwist-rust -f list --fuzzers omission,homoglyph example.com
 target/release/dnstwist-rust -f list -d dictionaries/english.dict --tld dictionaries/common_tlds.dict example.com
 ```
 
 `DOMAIN` may be a hostname or a URL.
 
-`--psl-file FILE` works today with `-f list`: it replaces the embedded public
-suffix list for the run (deviation 14). It is hidden from `--help`.
+Scanning sends real DNS queries (and with `-b`, `-m`, `-w` HTTP, SMTP and
+WHOIS/RDAP traffic) for every candidate: use it only on domains you are
+authorised to test. `--psl-file FILE` replaces the embedded public suffix
+list for the run (deviation 14). It is hidden from `--help`, as are
+`--strict-parity`, `--dns-status`, `--dns-outage-budget SECONDS` (deviation
+20) and `--allow-private-targets` (deviation 21).
 
 ### Bundled dictionaries
 
@@ -84,8 +86,90 @@ print!("{list}");
 names passed to `generate` are ignored, as upstream does; validate
 user-supplied names against `ALL_FUZZERS`. The public API is what
 `dnstwist` re-exports at the crate root (the `dnstwist::cli` module backs
-the binary and is not covered by semver). The one-call `run(Options)`
-arrives with the scanner in Plan 2.
+the binary and is not covered by semver).
+
+### Scanning
+
+`run(&Options, &CancelToken, ScanCallbacks) -> Result<RunOutput, Error>` is
+upstream's `run()` without printing (deviation 10). `Options::new(domain)`
+gives upstream's defaults; `Options::scan` (`ScanOptions`) holds the threads,
+nameservers, GeoIP database, banners, mxcheck, timeouts and DNS health
+settings. `RunOutput` has the sorted `rows` and a `report` (`ScanReport`:
+`timeouts`, `not_scanned`, `outage_exceeded`, `servfail_outage`).
+
+- `Scanner::new(ScanOptions, &Url)` scans rows you generated yourself with
+  `Scanner::scan(&mut rows, &cancel, callbacks) -> ScanReport`.
+- `ScanCallbacks` has three optional hooks. `on_row` streams every row as
+  soon as it is final, in completion order and **before** any
+  `registered`/`unregistered` filter or `all` cut (and without WHOIS data,
+  which `run` adds afterwards). `on_progress` gets `Progress` (`total`,
+  `completed`, `found`, `paused`). `on_debug` gets the text of each error
+  upstream would pass to `_debug`.
+- `CancelToken` is cloneable; `cancel()` from any thread stops a scan or
+  registration lookup within about 100 ms. `run` then returns
+  `Error::Cancelled` (rows finished earlier have already reached `on_row`).
+- Validation is two-phase, as upstream's is around opening `-o`:
+  `validate_pre_output` (option checks, dictionaries) and then
+  `validate_post_output` (GeoIP database, domain parse) give a `Validated`
+  whose `generate()` returns the candidates. `run` does both for you.
+- The `serde` feature derives `serde::Serialize` for `Permutation`, with
+  upstream's JSON field names.
+
+This example is `examples/scan.rs`, which `cargo test` builds. Running it
+sends real DNS queries: use domains you are authorised to test.
+
+```rust
+use dnstwist::{CancelToken, Error, Format, Options, Progress, ScanCallbacks, Scanner, Url};
+use dnstwist::{validate_post_output, validate_pre_output};
+
+fn main() -> Result<(), Error> {
+    let domain = std::env::args()
+        .nth(1)
+        .unwrap_or_else(|| "example.com".into());
+
+    // 1. One call: validate, generate, scan, filter, sort.
+    let mut options = Options::new(domain.clone());
+    options.fuzzers = Some("omission,homoglyph".into());
+    options.registered = true;
+    options.scan.threads = 8;
+
+    let cancel = CancelToken::new(); // `cancel.cancel()` from any thread stops the run
+    let mut on_row = |row: &dnstwist::Permutation| {
+        // Every scanned row, in completion order, before the filter.
+        if row.is_registered() {
+            eprintln!("found {}", row.domain);
+        }
+    };
+    let mut on_progress = |p: Progress| eprintln!("{}/{}", p.completed, p.total);
+    let on_debug = |msg: &str| eprintln!("debug: {msg}");
+    let callbacks = ScanCallbacks {
+        on_row: Some(&mut on_row),
+        on_progress: Some(&mut on_progress),
+        on_debug: Some(&on_debug),
+    };
+    let output = dnstwist::run(&options, &cancel, callbacks)?;
+    println!("{}", Format::new(&output.rows).json());
+    if output.report.outage_exceeded || output.report.servfail_outage {
+        eprintln!("DNS was unhealthy: {:?}", output.report);
+    }
+
+    // 2. The same in steps, as the CLI does: validation in two phases
+    // (before and after opening any output file), then a `Scanner`.
+    let prepared = validate_pre_output(&options)?; // option checks, dictionaries
+    // ... the caller opens its output file here ...
+    let validated = validate_post_output(&options, prepared)?; // GeoIP, domain
+    let mut rows = validated.generate()?;
+    let url = Url::parse(&domain).expect("validated above");
+    let scanner = Scanner::new(options.scan.clone(), &url)?;
+    let report = scanner.scan(&mut rows, &cancel, ScanCallbacks::default());
+    println!("{} rows, {} timeouts", rows.len(), report.timeouts);
+    Ok(())
+}
+```
+
+`Options` and `ScanOptions` are `#[non_exhaustive]`: start from `new()` or
+`default()` and set fields.
+
 
 ## Deviations from upstream
 
@@ -97,6 +181,13 @@ arrives with the scanner in Plan 2.
    4x its upstream timeout (for example 10 s for a 2.5 s DNS try, 20 s for
    HTTP). Upstream has none, so a byte-dripping server can stall it
    indefinitely; only such pathological servers see a different result.
+   Upstream also has no size caps; the port adds them: a WHOIS reply is
+   read up to 1 MiB (the first 1 MiB is parsed, the rest dropped), an
+   RDAP body up to 512 KiB (a larger one falls back to WHOIS), the RDAP
+   bootstrap file up to 4 MiB and a DoH response up to 65535 bytes. At
+   most 4 port-43 WHOIS lookups run at once (ruling R13), however many
+   threads there are, and each GeoIP database is loaded into memory
+   once per run (ruling R12).
 5. Any upstream bug found during porting is fixed only if the fix cannot
    change a correct result; each such fix is added to this list.
 6. `-w/--whois` queries RDAP first and uses port-43 WHOIS only as the
@@ -136,18 +227,102 @@ arrives with the scanner in Plan 2.
     raw, so a hostile banner could inject terminal escape sequences. JSON
     already escapes them, and CSV keeps the raw value (quoted per
     deviation 12).
-
-In Plan 1, deviations 2, 5, 8, 13 and 14 are in effect (13 at option
-validation; the nameservers themselves are used from Plan 2). The rest are
-not observable yet:
-
-- 1, 3, 4, 6, 10 and 11 need the scanner or the library `run()`, which
-  arrive in Plan 2. The meta-refresh cap in 7 comes with LSH page fetching
-  in Plan 3; the WHOIS referral cap with Plan 2.
-- 9 applies to the `cli` format only, which the command line prints from
-  Plan 2.
-- 12 and 15 already apply in the library's `Format::csv` and
-  `Format::cli`; the command line prints those formats from Plan 2.
+16. DoH nameservers work as in dnspython 2.9.2 *with* its `doh` extra
+    (`httpx2`, `h2`) installed: POST `application/dns-message` carrying
+    the attempt's random query ID (dnspython sets a fresh ID before every
+    attempt and its HTTP/1.1 and HTTP/2 path never resets it to 0). Error
+    mapping follows `_Resolution.query_result`: `FormError`, `EOFError`,
+    `OSError` and `NotImplementedError` remove the server, while other
+    errors keep it; in particular a non-2xx HTTP status (which raises
+    `ValueError`) keeps the server. The pinned full install lacks
+    `httpx2`/`h2`, so upstream DoH never answers.
+    - Any status outside 200-299 is an HTTP error, as `https()` checks.
+    - Connect, TLS and protocol failures and timeouts keep the server too:
+      httpx2 raises them as its own exceptions, not as `OSError`.
+    - A reply that does not parse or does not answer the query is a
+      `FormError` (dnspython's `BadResponse`), which removes the server.
+    - `timeout` applies per connect, read and write, as httpx2 applies it;
+      the whole request is capped at 4× `timeout` (deviation 4).
+    - Redirects and proxy environment variables are ignored, as httpx2
+      ignores them under dnspython's own transport.
+    - The port's HTTP client (ureq) differs from httpx2 in request shape:
+      HTTP/1.1 only (no h2); its own User-Agent; no Accept-Encoding; the
+      DoH URL's host is resolved by the system resolver (getaddrinfo)
+      rather than a fresh dnspython `Resolver`; and the response body is
+      capped at 65535 bytes (a larger body is a `FormError`).
+17. When `dns_mx[0]` is `''` (null MX `0 .`), the SMTP banner and mxcheck
+    are skipped. Upstream's `connect(('', 25))` reaches the *local* host
+    and reports the local mail server as the candidate's.
+18. When no nameservers are configured (empty or missing
+    `/etc/resolv.conf` and no `--nameservers`), the scan fails with an
+    error. Upstream workers die with `NoResolverConfiguration` and the
+    main loop spins forever.
+19. `DEBUG` output text differs. Upstream prints `<file>:<line> <msg>`;
+    the port prints `dnstwist-rust: <msg>`. Non-finite or negative
+    timeout tunables fall back to the defaults instead of crashing later.
+20. **DNS health handling**, on by default; `--strict-parity` and
+    `ScanOptions::strict_parity` turn it off. Upstream reads a timeout as
+    "unregistered", so a dying resolver silently empties the results.
+    - **Suspect, then probe.** 3 consecutive attempt timeouts make a
+      resolver *suspect*; it stays in use and one probe starts for it
+      (never more than one per resolver). The probe goes only to that
+      resolver, with `dns_timeout`, and each question is asked twice
+      before it counts as failed: a liveness check, `. NS` (any
+      parseable reply passes), then a recursion check,
+      `<16 random hex>.<origin tld> A` (NOERROR or NXDOMAIN passes; a
+      timeout, SERVFAIL, REFUSED or any other rcode, and for DoH a status
+      outside 2xx, fail). The name cannot be cached and only reaches
+      registry servers the scan already queries. Only a failed probe marks
+      a resolver down; a pass makes it healthy again.
+    - **SERVFAIL outages.** 5 consecutive rows whose lookups all ended in
+      `!ServFail` trigger the recursion check on every resolver not down;
+      a failure counts like a failed probe. Only that check, or a recursion
+      check answered with refusals, reports a SERVFAIL outage; a probe
+      failing on timeouts is a plain outage.
+    - **Down resolvers and outages.** Down resolvers are left out when a
+      resolution starts, never from one in flight, so this layer never
+      creates `NoNameservers` (`!ServFail`); with none down the list and
+      the shuffle draws are upstream's. They are re-probed after 1, 2, 4,
+      8, 16, then every 30 s. If all are down, workers pause (cancellable)
+      and progress reports it. A row whose timeout or `!ServFail` came from
+      a resolver whose probe then failed is scanned again from scratch,
+      once; a second failure makes it `NotScanned`. Every other row keeps
+      upstream's result.
+    - **Budget.** The time during which every resolver was down is summed
+      over the scan (so flapping cannot reset it); past the outage budget
+      (default 60 s; hidden flag `--dns-outage-budget SECONDS`) the scan
+      stops and unfinished rows become `NotScanned`, with DNS fields
+      cleared.
+    - **Per-row status.** Each scanned row gets a `DnsStatus`: `Resolved`
+      (some `dns_*` field holds an answer), `NxDomain`, `NoData` (only
+      NoAnswer or YXDOMAIN), `Timeout`, `ServFail`, or `NotScanned`; when
+      record types disagree the first in that order wins. JSON (key
+      `dns_status`, snake_case values, omitted when unset) and CSV (a
+      column in sorted key order, always present, empty when unset)
+      include it only with
+      `--dns-status` (`Format::with_dns_status`); otherwise output is
+      upstream's.
+    - **CLI.** After the output, stderr gets up to three warnings (none
+      with `--strict-parity`), each only when `ScanReport` says so:
+      `warning: N of TOTAL domains had DNS timeouts; results may be
+      incomplete`; `warning: DNS resolvers unreachable; N of TOTAL domains
+      not scanned` (budget exceeded or some rows `NotScanned`); and
+      `warning: DNS resolvers answer SERVFAIL to every query; results may
+      be incomplete`. The exit status is 1 when the outage budget was
+      exceeded or a SERVFAIL outage persisted, else 0 (timeouts alone do
+      not change it). `-u/--unregistered` leaves out `NotScanned` rows
+      (never looked up, so not known to be unregistered). Hidden flags:
+      `--strict-parity` (health handling off); `--dns-status` (print
+      `dns_status`; `json` and `csv` only, the other formats ignore it; refused with
+      `--strict-parity` as a usage error, exit 2); `--dns-outage-budget
+      SECONDS` (finite, not negative; default 60).
+    - **Parity.** With healthy DNS, rows and output are byte-identical to
+      upstream, including bursts of dead candidate domains, which stay
+      `Timeout` exactly as upstream leaves them. `strict_parity` sends no
+      probes and changes nothing; its report counts only timeouts.
+    - **Cancel.** Rows that had finished but still awaited a verdict are
+      kept and reported with what they found.
+21. **SSRF guard** (like deviation 17, it also stops the scanner reporting its own host's services as the candidate's). A candidate's A and MX records are attacker-controlled and can point at loopback, private or metadata addresses, so the HTTP banner, SMTP banner and mxcheck connections (and, in Plan 3, page fetches) refuse any non-public target address after resolution and before connecting: unspecified, loopback (127/8, ::1), RFC 1918 (10/8, 172.16/12, 192.168/16), CGNAT 100.64/10, link-local (169.254/16 including 169.254.169.254, fe80::/10), unique-local fc00::/7, multicast (224/4, ff00::/8), broadcast, "this network" 0/8, documentation (192.0.2/24, 198.51.100/24, 203.0.113/24, 2001:db8::/32), benchmarking 198.18/15, reserved 240/4, and the IPv4-mapped and IPv4-compatible IPv6 forms of those. A refused connection behaves like an unreachable host: the field is left absent. Opt out with `ScanOptions::allow_private_targets` (hidden CLI flag `--allow-private-targets`). It is independent of `--strict-parity`, which does not re-enable private targets. DNS resolvers are user-configured and not subject to it. Connections also follow upstream's `AF_INET` `connect`: only the first IPv4 address the system resolver returns is tried.
 
 ## Reference harness
 
@@ -161,16 +336,60 @@ tools/reference/setup.sh /path/to/ref
   --upstream /path/to/ref --out tests/golden
 ```
 
-Upstream is only run for generation and formatting, never in scanning mode.
+Partial regeneration: `--scan-only` (only `tests/golden/scan/`, optionally
+`--scenario NAME`), `--cli-only` (only `tests/golden/cli/`) and
+`--signals-only` (only `tests/golden/signals.json`).
 
-## Tests
+The scan fixtures are produced without any real network traffic: each
+scenario in `tools/reference/scenarios/*.json` runs upstream's `Scanner`
+and `run()` against scripted fake servers (DNS, HTTP, SMTP, WHOIS, RDAP) on
+127.0.0.1, with every socket operation confined to them. The Rust tests
+replay the same scenarios against fake servers of their own and compare the
+rows, the JSON and the CSV byte for byte.
+
+## Testing
 
 ```sh
 cargo fmt --check
 cargo clippy --locked --all-targets -- -D warnings
+cargo clippy --locked --all-targets --all-features -- -D warnings
 cargo test --locked
+cargo test --locked --all-features
 cargo test --release -- --ignored   # timing test
+RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --all-features
 ```
+
+### The `test-hooks` feature
+
+> **WARNING: release and distribution builds must NOT enable `test-hooks`
+> (nor `--all-features`).** With it, the binary reads the environment
+> variable `DNSTWIST_RUST_TEST_HOOKS` and lets it redirect every DNS query
+> and TCP connection (banners, SMTP, WHOIS) to other addresses and bypass
+> the private-target guard (deviation 21). It exists only for the
+> process-level tests, which run the real binary against the fake servers.
+> A binary built with it prints `dnstwist-rust: warning: test hooks active`
+> on stderr whenever the variable is set. Without the feature the variable
+> is ignored.
+
+### Live comparison (opt-in)
+
+`tools/live_compare.py` runs upstream and the Rust binary side by side on
+real domains and compares their JSON. It is never run by `cargo test` or CI
+and it sends real network traffic: every candidate permutation of every
+domain you give it is a third-party domain. It refuses to run without
+`--i-am-authorized`, which is your statement that you are authorised to
+test those domains. By default only DNS lookups happen; `--with-banners`,
+`--with-mxcheck` and `--with-whois` each add their own traffic.
+
+```sh
+tools/live_compare.py --upstream /path/to/ref --binary target/release/dnstwist-rust \
+    --i-am-authorized --dry-run example.com   # print the command lines, run nothing
+tools/live_compare.py --upstream /path/to/ref --binary target/release/dnstwist-rust \
+    --i-am-authorized [--nameservers LIST] [--threads N] example.com
+```
+
+Fields that differ by design (`whois_*`, `mx_spy`, `dns_status`) are
+ignored in the comparison.
 
 ## Licence
 
