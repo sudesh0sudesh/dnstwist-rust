@@ -448,22 +448,15 @@ impl Request {
     /// for `https`; here the request goes straight to that proxy.
     fn proxy_open(&mut self, proxy: &str) -> Result<(), FetchError> {
         let orig_type = self.scheme.clone();
-        let ProxyParts {
+        let ProxyEndpoint {
             scheme: proxy_type,
-            user,
-            password,
             hostport,
-        } = parse_proxy(proxy)?;
+            authorization,
+        } = proxy_endpoint(proxy)?;
         let proxy_type = proxy_type.unwrap_or_else(|| orig_type.clone());
-        if let (Some(user), Some(password)) = (&user, &password)
-            && !user.is_empty()
-            && !password.is_empty()
-        {
-            let creds = format!("{}:{}", unquote(user), unquote(password));
-            let value = format!("Basic {}", base64(creds.as_bytes()));
+        if let Some(value) = authorization {
             dict_set(&mut self.headers, "Proxy-authorization", &value);
         }
-        let hostport = unquote(&hostport);
         // `set_proxy`
         if self.scheme == "https" && self.tunnel_host.is_none() {
             self.tunnel_host = self.host.clone();
@@ -474,6 +467,40 @@ impl Request {
         self.host = Some(hostport);
         Ok(())
     }
+}
+
+/// What `ProxyHandler.proxy_open` takes from a proxy URL.
+pub(crate) struct ProxyEndpoint {
+    /// The proxy URL's scheme, if it has one.
+    pub(crate) scheme: Option<String>,
+    /// `host:port`, unquoted.
+    pub(crate) hostport: String,
+    /// The `Proxy-Authorization` value: `Basic` with the unquoted user and
+    /// password (UTF-8, then base64), only when both are non-empty.
+    pub(crate) authorization: Option<String>,
+}
+
+/// `_parse_proxy` plus what `proxy_open` makes of it; shared with the
+/// guard proxy's upstream chaining.
+pub(crate) fn proxy_endpoint(proxy: &str) -> Result<ProxyEndpoint, FetchError> {
+    let ProxyParts {
+        scheme,
+        user,
+        password,
+        hostport,
+    } = parse_proxy(proxy)?;
+    let authorization = match (&user, &password) {
+        (Some(user), Some(password)) if !user.is_empty() && !password.is_empty() => {
+            let creds = format!("{}:{}", unquote(user), unquote(password));
+            Some(format!("Basic {}", base64(creds.as_bytes())))
+        }
+        _ => None,
+    };
+    Ok(ProxyEndpoint {
+        scheme,
+        hostport: unquote(&hostport),
+        authorization,
+    })
 }
 
 /// What `urllib.request._parse_proxy` returns.
@@ -563,7 +590,7 @@ fn validate_url_part(s: &str) -> Result<(), FetchError> {
 }
 
 /// `HTTPConnection._get_hostport`: (host, port), the port Python's `int`.
-fn get_hostport(host: &str, default_port: i64) -> Result<(String, i64), FetchError> {
+pub(crate) fn get_hostport(host: &str, default_port: i64) -> Result<(String, i64), FetchError> {
     let mut host = host;
     let mut port = default_port;
     let i = host.rfind(':');

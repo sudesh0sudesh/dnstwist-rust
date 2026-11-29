@@ -46,6 +46,7 @@ pub mod testing {
         NsAddr, TransportError, exchange, exchange_allow_http,
     };
     pub use crate::scanner::dns::wire::{RRset, merge_rrsets, name_to_text, rdata_to_text};
+    pub use crate::scanner::guard_proxy::GuardProxy;
     pub use crate::scanner::http::{
         FetchError, Hop, OpenResponse, Response, fetch_options, gzip_decompress, http_get,
         http_open, meta_refresh_url, normalize,

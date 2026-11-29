@@ -235,6 +235,22 @@ fn chrome_argument_order() {
     assert_eq!(Proxies::default().chrome_argument(), None);
 }
 
+/// Chromium uses a `socks=` entry for every scheme without its own, which
+/// the guard proxy cannot chain to (ruling R7).
+#[test]
+fn socks_entry_is_reported() {
+    let p = |vars: &[(&str, &str)]| Proxies::from_parts(&env(vars), None);
+    assert!(p(&[("SOCKS_PROXY", "socks5://h:1")]).has_socks());
+    assert!(p(&[("http_proxy", "http://h:1"), ("socks_proxy", "h:2")]).has_socks());
+    assert!(!p(&[("http_proxy", "socks5://h:1")]).has_socks());
+    assert!(!p(&[("socks5_proxy", "socks5://h:1")]).has_socks());
+    assert!(!p(&[]).has_socks());
+    // `_scproxy` reads no SOCKS setting, so macOS's never gives one.
+    let scutil =
+        "<dictionary> {\n  SOCKSEnable : 1\n  SOCKSPort : 1080\n  SOCKSProxy : s.test\n}\n";
+    assert!(!Proxies::from_parts(&[], Some(scutil)).has_socks());
+}
+
 #[test]
 fn distinct_values_first_seen() {
     let p = Proxies::from_parts(

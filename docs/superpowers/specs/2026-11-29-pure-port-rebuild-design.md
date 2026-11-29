@@ -728,8 +728,8 @@ Kept short and listed in the README:
     - **What it covers.** The HTTP banner, SMTP banner and mxcheck
       connections, and every WHOIS connection, including the referral
       servers named by `refer:` lines (ruling R11); in Plan 3, the
-      candidates' page fetches too. The target address is checked after
-      resolution and before connecting.
+      candidates' page fetches and Chrome's candidate renders too. The
+      target address is checked after resolution and before connecting.
     - **Page fetches.** Every hop of a candidate's fetch (each redirect and
       each meta refresh) resolves the host through the system resolver
       and drops non-public addresses. It then connects only to a remaining
@@ -737,6 +737,44 @@ Kept short and listed in the README:
       `socket.create_connection` does. When none remain, the hop fails like
       a refused connection (`<urlopen error [Errno 61] Connection
       refused>`, with the platform's errno text).
+    - **Chrome.** Unless `allow_private_targets` is set, Chrome renders
+      candidates through the in-process guard proxy. It is launched with
+      `--proxy-server=http://127.0.0.1:<port>`,
+      `--proxy-bypass-list=<-loopback>` and
+      `--force-webrtc-ip-handling-policy=disable_non_proxied_udp`, and the
+      guard applies the same check to every connection. Test hooks
+      (`connect_map`, `resolve_map`) are honoured by the guard, so tests
+      always go through it.
+      - **Requests.** It handles `CONNECT host:port` (a tunnel) and
+        absolute-form requests (`GET http://host/path`), each request on a
+        kept-alive client connection parsed, routed and checked on its
+        own. Absolute-form requests are forwarded in origin form, with the
+        `Proxy-*` and hop-by-hop headers dropped, `Host` taken from the
+        URL and `Connection: close` towards the target.
+      - **Routing.** When the user's proxy settings have an entry for the
+        scheme (`https` for `CONNECT`, `http` for absolute-form), the
+        request is chained to that proxy (`CONNECT` through it, or
+        absolute-form to it, with `Proxy-Authorization` from its URL as
+        urllib sends it). Upstream's `--proxy-server` gives Chrome no
+        bypass list, so the guard applies none. Only `http` proxies (or a
+        proxy URL without a scheme) chain, and the guard refuses a request
+        whose entry has another scheme (`https://`, `socks5://`); a
+        `socks` entry, which Chromium uses as the fallback for every
+        scheme, means the guard is not used at all (ruling R7: Chrome gets
+        upstream's `--proxy-server` string unchanged). Otherwise the host
+        is resolved, non-public addresses are dropped, and the rest are
+        tried in order.
+      - **Refusals.** `CONNECT` is answered with `502` (Chrome:
+        `net::ERR_TUNNEL_CONNECTION_FAILED`); an absolute-form request
+        gets its client connection closed with no response (Chrome: a
+        navigation error such as `net::ERR_EMPTY_RESPONSE`). Neither
+        renders a page, so the row gets no `phash`.
+      - **Bounds.** At most 256 concurrent client connections (more wait),
+        a request head of at most 64 KiB (a response head: 256 KiB, as
+        Chrome's own limit), a connect timeout of
+        `WEBDRIVER_PAGELOAD_TIMEOUT` (Chrome would wait that long), and
+        idle connections closed after 60 s. Each scan call owns its guard;
+        it stops, closing every connection, when the call ends.
     - **Refused IPv4.** Unspecified and "this network" 0/8, loopback
       127/8, RFC 1918 (10/8, 172.16/12, 192.168/16), CGNAT 100.64/10,
       link-local 169.254/16 (including 169.254.169.254), IETF protocol
@@ -752,8 +790,9 @@ Kept short and listed in the README:
       the banner or `mx_spy` field is left absent, and a WHOIS lookup
       fails as on a connection error (the error goes to `on_debug`).
     - **Opt-out.** `ScanOptions::allow_private_targets` (hidden CLI flag
-      `--allow-private-targets`) lifts it for banners, mxcheck, WHOIS and
-      page fetches. It is independent of `--strict-parity`, which does not
+      `--allow-private-targets`) lifts it for banners, mxcheck, WHOIS,
+      page fetches and Chrome (which then gets upstream's
+      `--proxy-server`, if any, and no guard). It is independent of `--strict-parity`, which does not
       re-enable private targets.
     - **Not covered.**
       - DNS resolvers, which are user-configured.
@@ -763,6 +802,10 @@ Kept short and listed in the README:
       - Requests sent through a user-configured proxy (`*_proxy` or the
         macOS system setting), which that proxy resolves. The proxy's own
         address is not checked either.
+    - **Known limitation.** While a pHash scan runs, the guard is an
+      unauthenticated proxy on 127.0.0.1, so other local users could use it
+      to reach public addresses, through the user's upstream proxy if one
+      is set. It never reaches private addresses.
     - **Addresses tried.** Banner, SMTP and WHOIS connections follow
       upstream's `AF_INET` `connect`: only the first IPv4 address the
       system resolver returns is tried. Page fetches follow
@@ -770,6 +813,8 @@ Kept short and listed in the README:
     - **Tests.** `TestHooks::resolve_map` stands in for the system
       resolver and the guard still applies to its addresses;
       `TestHooks::connect_map` entries bypass the guard, as in Plan 2.
+      Both route page fetches and the guard proxy, so they cover Chrome
+      too.
 
 22. **Page fetch differences** (Plan 3: LSH's `UrlOpener`).
     - **TLS:** TLS 1.2+ only (rustls). The reference (`verify=True`) is

@@ -116,14 +116,16 @@ pub struct ScanOptions {
     /// Check whether mail servers accept any recipient (upstream
     /// `--mxcheck`).
     pub mxcheck: bool,
-    /// Allow banners, mxcheck, WHOIS (referral servers included) and the
+    /// Allow banners, mxcheck, WHOIS (referral servers included), the
     /// candidates' page fetches for LSH (every redirect and meta-refresh
-    /// hop) to connect to non-public addresses (loopback, private,
-    /// link-local, CGNAT, multicast, documentation, reserved ...). Off by
-    /// default (deviation 21): a candidate domain's A and MX records, its
-    /// web server's redirects, and the `refer:` lines of WHOIS replies are
-    /// attacker-controlled and would otherwise point the scanner at the
-    /// operator's own network. The reference pages (`--lsh-url`,
+    /// hop) and Chrome's renders for pHash (every connection the page
+    /// makes, through the in-process guard proxy) to connect to
+    /// non-public addresses (loopback, private, link-local, CGNAT,
+    /// multicast, documentation, reserved ...). Off by default (deviation
+    /// 21): a candidate domain's A and MX records, its web server's
+    /// redirects and subresources, and the `refer:` lines of WHOIS replies
+    /// are attacker-controlled and would otherwise point the scanner at
+    /// the operator's own network. The reference pages (`--lsh-url`,
     /// `--phash-url`, the input URL) and requests sent through a
     /// user-configured proxy are never guarded. Independent of
     /// `strict_parity`.

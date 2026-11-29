@@ -60,6 +60,7 @@
 pub(crate) mod banner;
 pub(crate) mod dns;
 pub(crate) mod geoip;
+pub(crate) mod guard_proxy;
 pub(crate) mod health;
 pub(crate) mod http;
 pub(crate) mod lsh;

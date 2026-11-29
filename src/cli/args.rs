@@ -45,7 +45,8 @@ pub struct Args {
     /// `float()` parsed it.
     pub dns_outage_budget: Option<f64>,
     /// Hidden `--allow-private-targets` (deviation 21): banners, mxcheck,
-    /// WHOIS and candidate page fetches may reach non-public addresses.
+    /// WHOIS, candidate page fetches and Chrome's candidate renders may
+    /// reach non-public addresses.
     pub allow_private_targets: bool,
 }
 

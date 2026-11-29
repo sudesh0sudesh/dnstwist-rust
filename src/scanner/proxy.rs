@@ -123,15 +123,28 @@ impl Proxies {
         Some(proxy)
     }
 
-    /// The entry for `scheme`, with no bypass: what Chrome does with
-    /// upstream's `--proxy-server` string. `ProxyHandler` registers each
-    /// key lowercased, a later one replacing an earlier one.
+    /// The entry for `scheme`, with no bypass (upstream's `--proxy-server`
+    /// string gives Chrome no bypass list either), as the guard proxy
+    /// chains to it. A key is matched lowercased, a later one replacing an
+    /// earlier one, as `ProxyHandler` registers them.
+    ///
+    /// This is not all of what Chrome makes of that string: Chromium uses
+    /// a `socks=` entry as the fallback for every scheme without an entry
+    /// of its own, and the guard proxy does not speak SOCKS. So the caller
+    /// must not use the guard when [`has_socks`](Self::has_socks) is true
+    /// (ruling R7: Chrome then gets upstream's string unchanged).
     pub fn for_scheme_no_bypass(&self, scheme: &str) -> Option<&str> {
         self.entries
             .iter()
             .rev()
             .find(|(k, _)| py_lower(k) == scheme)
             .map(|(_, v)| v.as_str())
+    }
+
+    /// Whether there is a `socks` entry (any case), which Chromium would
+    /// use for every scheme without an entry of its own.
+    pub fn has_socks(&self) -> bool {
+        self.entries.iter().any(|(k, _)| py_lower(k) == "socks")
     }
 
     /// `--proxy-server=` and `';'.join('{}={}'.format(scheme, url))` over
