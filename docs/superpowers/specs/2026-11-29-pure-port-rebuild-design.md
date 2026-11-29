@@ -582,9 +582,11 @@ Kept short and listed in the README:
    is decoded for its pHash only up to 8192x8192 pixels and a 256 MiB
    decode allocation; Pillow refuses an image only above 178,956,970
    pixels (`DecompressionBombError`). Every screenshot, the
-   `--phash-url` reference's included, is 1366x768 (upstream's
-   `--window-size`), so the limits only guard against a misbehaving
-   browser; a PNG over them gets no pHash. At
+   `--phash-url` reference's included, is the viewport of upstream's
+   1366x768 window (`--window-size`): 1366x681 in headless Chrome 158,
+   the same size chromedriver 158 gives upstream (Task 8 measured it), so
+   the limits only guard against a misbehaving browser; a PNG over them
+   gets no pHash. At
    most 4 port-43 WHOIS lookups run at once (`MAX_WHOIS_AT_ONCE`, ruling
    R13), however many threads there are, and each GeoIP database is
    loaded into memory once per run (ruling R12).

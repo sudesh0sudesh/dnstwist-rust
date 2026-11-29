@@ -6,11 +6,16 @@
 //!
 //! The tests that start Chrome run only when `DNSTWIST_RUST_CHROME_TESTS=1`
 //! (otherwise they print `skipped: DNSTWIST_RUST_CHROME_TESTS not set` and
-//! pass). They load only `about:blank` and `chrome://version`: no network.
+//! pass). Navigation (`get`, `screenshot`) loads pages only from local fakes
+//! on 127.0.0.1, through a [`GuardProxy`] whose `connect_map` routes the
+//! test hosts to them: no network.
+
+mod support;
 
 use dnstwist::testing::{
-    Browser, BrowserConfig, BrowserRegistry, CHROMEDRIVER_SWITCHES, CancelToken,
-    WEBDRIVER_ARGUMENTS, chrome_arguments, find_chrome, find_chrome_among, tunables_from_lookup,
+    Browser, BrowserConfig, BrowserRegistry, CHROMEDRIVER_SWITCHES, CancelToken, GuardProxy,
+    Proxies, TestHooks, WEBDRIVER_ARGUMENTS, chrome_arguments, find_chrome, find_chrome_among,
+    tunables_from_lookup,
 };
 use nix::errno::Errno;
 use nix::sys::signal::{Signal, kill, killpg};
@@ -18,12 +23,14 @@ use nix::unistd::Pid;
 use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::fs;
-use std::net::SocketAddr;
+use std::io::ErrorKind;
+use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpListener, TcpStream};
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
+use support::fakes::{FakeHttp, HttpReply, ScriptedTcp, Stopper, http_response, read_http_request};
 
 const MISSING: &str = "Chrome or Chromium not found (set ScanOptions::chrome_path or --chrome)";
 
@@ -565,8 +572,539 @@ fn close_is_graceful() {
     let (pid, profile) = (b.pid(), b.profile_dir().to_path_buf());
     let start = Instant::now();
     b.close();
-    assert!(start.elapsed() < Duration::from_secs(3));
+    assert!(
+        start.elapsed() < Duration::from_secs(3),
+        "{:?}",
+        start.elapsed()
+    );
     assert!(!profile.exists());
     assert_eq!(registry.live(), 0);
     assert_group_gone(pid);
+}
+
+// ------------------------------------------------------------ navigation
+
+/// A 1x1 transparent GIF.
+const GIF: &[u8] = b"GIF89a\x01\x00\x01\x00\x80\x00\x00\x00\x00\x00\xff\xff\xff!\xf9\x04\x01\x00\x00\x00\x00,\x00\x00\x00\x00\x01\x00\x01\x00\x00\x02\x02D\x01\x00;";
+
+fn html(body: &str) -> HttpReply {
+    HttpReply::Bytes(http_response(200, "OK", "text/html", body.as_bytes()))
+}
+
+/// The page fake, `http://page.test/`:
+/// - `/` and `/fast`: a page with no subresources;
+/// - `/img?ms=N`: a GIF after `N` ms;
+/// - `/slowimg?ms=N`: a page whose load waits for `/img?ms=N`;
+/// - `/frames?ms=N`: a page with an iframe (`/fast`, which loads at once)
+///   and an image that takes `N` ms, so the iframe's `load` comes first;
+/// - `/drip`: a head promising 1 MB, then one byte every 100 ms;
+/// - `/silent`: no response at all.
+fn page_server() -> FakeHttp {
+    FakeHttp::start(|r| {
+        let (path, query) = r.target.split_once('?').unwrap_or((&r.target, ""));
+        let ms: u64 = query
+            .strip_prefix("ms=")
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(0);
+        match path {
+            "/" | "/fast" => html("<html><body>fast page</body></html>"),
+            "/img" => {
+                thread::sleep(Duration::from_millis(ms));
+                HttpReply::Bytes(http_response(200, "OK", "image/gif", GIF))
+            }
+            "/slowimg" => html(&format!(
+                "<html><body>slow image<img src=\"/img?ms={ms}\"></body></html>"
+            )),
+            "/frames" => html(&format!(
+                "<html><body>frames<iframe src=\"/fast\"></iframe>\
+                 <img src=\"/img?ms={ms}\"></body></html>"
+            )),
+            "/drip" => HttpReply::Drip {
+                head: b"HTTP/1.1 200 OK\r\ncontent-type: text/html\r\ncontent-length: 1000000\r\n\r\n<html><body>drip"
+                    .to_vec(),
+                every: Duration::from_millis(100),
+            },
+            "/silent" => HttpReply::Silent,
+            _ => HttpReply::Bytes(http_response(404, "Not Found", "text/html", b"no")),
+        }
+    })
+}
+
+/// The guard with `hooks`, as the scanner starts it.
+fn guard_with(proxies: Proxies, hooks: TestHooks) -> GuardProxy {
+    GuardProxy::start(Arc::new(proxies), hooks, Duration::from_secs(5)).expect("guard starts")
+}
+
+/// A guard routing `page.test:80` to `web`.
+fn page_guard(web: &FakeHttp) -> GuardProxy {
+    guard_with(
+        Proxies::default(),
+        TestHooks {
+            connect_map: Some(vec![(("page.test".to_string(), 80), web.addr)]),
+            ..TestHooks::default()
+        },
+    )
+}
+
+fn guarded(chrome: PathBuf, guard: &GuardProxy, pageload: Duration) -> BrowserConfig {
+    BrowserConfig {
+        pageload_timeout: pageload,
+        guard: Some(guard.addr()),
+        ..config(chrome, None)
+    }
+}
+
+/// `get` with a fresh cancel token.
+fn get(b: &mut Browser, url: &str) -> Result<(), String> {
+    b.get(url, &CancelToken::new()).map_err(|e| e.to_string())
+}
+
+/// A loopback listener that must never be connected to.
+struct Untouched(TcpListener);
+
+impl Untouched {
+    fn bind() -> Untouched {
+        let l = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        l.set_nonblocking(true).unwrap();
+        Untouched(l)
+    }
+
+    fn port(&self) -> u16 {
+        self.0.local_addr().unwrap().port()
+    }
+
+    fn assert_untouched(&self) {
+        match self.0.accept() {
+            Err(e) if e.kind() == ErrorKind::WouldBlock => {}
+            other => panic!("a refused target got a connection: {other:?}"),
+        }
+    }
+}
+
+/// What the page shows: its URL, readiness and text.
+fn page_state(b: &mut Browser) -> Value {
+    evaluate(
+        b,
+        "({href: location.href, ready: document.readyState, \
+          text: document.body ? document.body.innerText : ''})",
+    )
+}
+
+#[test]
+fn useragent_reaches_server() {
+    let Some(chrome) = chrome() else { return };
+    let web = page_server();
+    let g = page_guard(&web);
+    let registry = BrowserRegistry::default();
+    let cfg = BrowserConfig {
+        useragent: Some("dnstwist-test/8.0 (navigation)".to_string()),
+        ..guarded(chrome, &g, Duration::from_secs(12))
+    };
+    let mut b = launch(&cfg, &registry);
+    get(&mut b, "http://page.test/").expect("get");
+    let first = web
+        .requests()
+        .into_iter()
+        .find(|r| r.target == "/")
+        .expect("the page was requested");
+    assert_eq!(
+        first.header("user-agent"),
+        Some("dnstwist-test/8.0 (navigation)")
+    );
+    assert_eq!(page_state(&mut b)["text"], "fast page");
+}
+
+#[test]
+fn screenshot_is_1366x768_png() {
+    let Some(chrome) = chrome() else { return };
+    let web = page_server();
+    let g = page_guard(&web);
+    let registry = BrowserRegistry::default();
+    let mut b = launch(&guarded(chrome, &g, Duration::from_secs(12)), &registry);
+    get(&mut b, "http://page.test/").expect("get");
+    let png = b.screenshot(&CancelToken::new()).expect("screenshot");
+    assert_eq!(&png[..8], b"\x89PNG\r\n\x1a\n", "PNG signature");
+    assert_eq!(&png[12..16], b"IHDR");
+    let width = u32::from_be_bytes(png[16..20].try_into().unwrap());
+    let height = u32::from_be_bytes(png[20..24].try_into().unwrap());
+    // `--window-size=1366,768` sizes the window; the screenshot is the
+    // viewport, 1366x681 in headless Chrome 158, the same PNG size
+    // chromedriver 158 gives upstream (measured with its W3C screenshot
+    // command and upstream's options).
+    let sizes = evaluate(&mut b, "[outerWidth, outerHeight, innerWidth, innerHeight]");
+    assert_eq!(sizes[0], 1366, "{sizes}");
+    assert_eq!(sizes[1], 768, "{sizes}");
+    assert_eq!((width, height), (1366, 681));
+    assert_eq!(json!([width, height]), json!([sizes[2], sizes[3]]));
+}
+
+#[test]
+fn net_error_fails_get() {
+    let Some(chrome) = chrome() else { return };
+    // A port with nothing listening.
+    let closed = {
+        let l = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        l.local_addr().unwrap()
+    };
+    let registry = BrowserRegistry::default();
+
+    // Directly (no guard): Chrome's own connection error.
+    let mut b = launch(&config(chrome.clone(), None), &registry);
+    let err = get(&mut b, &format!("http://{closed}/")).unwrap_err();
+    assert_eq!(err, "net::ERR_CONNECTION_REFUSED");
+
+    // Through the guard: the guard cannot connect, so it closes Chrome's
+    // request without a response.
+    let g = guard_with(
+        Proxies::default(),
+        TestHooks {
+            connect_map: Some(vec![(("down.test".to_string(), 80), closed)]),
+            ..TestHooks::default()
+        },
+    );
+    let mut b = launch(&guarded(chrome, &g, Duration::from_secs(12)), &registry);
+    let started = Instant::now();
+    let err = get(&mut b, "http://down.test/").unwrap_err();
+    println!("through the guard: {err}");
+    assert!(err.starts_with("net::ERR_"), "{err}");
+    assert!(started.elapsed() < Duration::from_secs(5));
+}
+
+/// Review Focus 2: a private target refused by the guard is a navigation
+/// error in Chrome, for `http` (closed without a response) and `https`
+/// (`CONNECT` answered 502), and nothing of it renders.
+#[test]
+fn guard_refusal_is_a_navigation_error() {
+    let Some(chrome) = chrome() else { return };
+    let private = Untouched::bind();
+    let port = private.port();
+    let g = guard_with(
+        Proxies::default(),
+        TestHooks {
+            resolve_map: Some(vec![(
+                "private.test".to_string(),
+                vec![IpAddr::V4(Ipv4Addr::LOCALHOST)],
+            )]),
+            ..TestHooks::default()
+        },
+    );
+    let registry = BrowserRegistry::default();
+    let mut b = launch(&guarded(chrome, &g, Duration::from_secs(12)), &registry);
+    for url in [
+        format!("http://private.test:{port}/"),
+        format!("https://private.test:{port}/"),
+        "http://private.test/".to_string(),
+    ] {
+        let started = Instant::now();
+        let err = get(&mut b, &url).unwrap_err();
+        let state = page_state(&mut b);
+        println!("{url}: {err}; page {state}");
+        assert!(err.starts_with("net::ERR_"), "{url}: {err}");
+        assert!(started.elapsed() < Duration::from_secs(5), "{url}");
+        // Chrome shows its own error page, never content from the target.
+        assert_ne!(state["href"], url.as_str(), "{url}: {state}");
+    }
+    private.assert_untouched();
+}
+
+/// An upstream proxy that answers every request `407` (credentials are
+/// never sent, ruling R11): for absolute-form the guard relays the 407,
+/// for `CONNECT` it becomes 502. Either way `get` must fail, or at least
+/// not show the candidate, and must not wait for the page-load timeout.
+#[test]
+fn upstream_proxy_407_is_a_navigation_error() {
+    let Some(chrome) = chrome() else { return };
+    let proxy = ScriptedTcp::start(|mut conn: TcpStream, s: &Stopper| {
+        if read_http_request(&mut conn, s).is_some() {
+            use std::io::Write;
+            let _ = conn.write_all(
+                b"HTTP/1.1 407 Proxy Authentication Required\r\n\
+                  Proxy-Authenticate: Basic realm=\"p\"\r\n\
+                  Content-Type: text/html\r\nContent-Length: 13\r\n\r\nproxy says no",
+            );
+        }
+    });
+    let hooks = TestHooks {
+        proxies: Some(vec![
+            ("http".to_string(), "http://proxy.test:3128".to_string()),
+            ("https".to_string(), "http://proxy.test:3128".to_string()),
+        ]),
+        connect_map: Some(vec![(("proxy.test".to_string(), 3128), proxy.addr)]),
+        ..TestHooks::default()
+    };
+    let g = guard_with(Proxies::system(&hooks), hooks);
+    let registry = BrowserRegistry::default();
+    let mut b = launch(&guarded(chrome, &g, Duration::from_secs(5)), &registry);
+    for url in ["http://page.test/", "https://page.test/"] {
+        let started = Instant::now();
+        let result = get(&mut b, url);
+        let elapsed = started.elapsed();
+        let state = page_state(&mut b);
+        println!("{url}: {result:?} after {elapsed:?}; page {state}");
+        assert!(elapsed < Duration::from_secs(4), "{url}: {elapsed:?}");
+        match result {
+            Err(err) => assert!(err.starts_with("net::ERR_"), "{url}: {err}"),
+            Ok(()) => assert_ne!(state["text"], "fast page", "{url}"),
+        }
+    }
+}
+
+#[test]
+fn slow_page_times_out() {
+    let Some(chrome) = chrome() else { return };
+    let web = page_server();
+    let g = page_guard(&web);
+    let registry = BrowserRegistry::default();
+    let mut b = launch(&guarded(chrome, &g, Duration::from_secs(1)), &registry);
+    // `/drip` commits and never finishes; `/silent` never even commits.
+    for slow in ["http://page.test/drip", "http://page.test/silent"] {
+        let started = Instant::now();
+        let err = get(&mut b, slow).unwrap_err();
+        let elapsed = started.elapsed();
+        assert_eq!(err, "page load timed out after 1.0 s", "{slow}");
+        assert!(elapsed < Duration::from_millis(1500), "{slow}: {elapsed:?}");
+        assert!(elapsed >= Duration::from_secs(1), "{slow}: {elapsed:?}");
+
+        // The next page (whose load waits 300 ms for an image) completes on
+        // its own load, not on the old page's.
+        let started = Instant::now();
+        get(&mut b, "http://page.test/slowimg?ms=300").expect("the next get");
+        assert!(started.elapsed() >= Duration::from_millis(300));
+        let state = page_state(&mut b);
+        assert_eq!(state["href"], "http://page.test/slowimg?ms=300");
+        assert_eq!(state["ready"], "complete", "{state}");
+    }
+}
+
+/// `load` events of other loaders (an iframe's, and a stopped page's that
+/// may come late) never finish the wait.
+#[test]
+fn late_load_event_is_ignored() {
+    let Some(chrome) = chrome() else { return };
+    let web = page_server();
+    let g = page_guard(&web);
+    let registry = BrowserRegistry::default();
+    let mut b = launch(&guarded(chrome, &g, Duration::from_secs(1)), &registry);
+    // A page stopped at the timeout while its image is still coming.
+    let err = get(&mut b, "http://page.test/slowimg?ms=1300").unwrap_err();
+    assert_eq!(err, "page load timed out after 1.0 s");
+    // At once, a page whose iframe loads first and whose own load waits
+    // 700 ms for an image.
+    let started = Instant::now();
+    get(&mut b, "http://page.test/frames?ms=700").expect("get");
+    assert!(
+        started.elapsed() >= Duration::from_millis(700),
+        "{:?}",
+        started.elapsed()
+    );
+    let state = page_state(&mut b);
+    assert_eq!(state["href"], "http://page.test/frames?ms=700");
+    assert_eq!(state["ready"], "complete", "{state}");
+}
+
+#[test]
+fn early_lifecycle_events_are_not_lost() {
+    let Some(chrome) = chrome() else { return };
+    let web = page_server();
+    let g = page_guard(&web);
+    let registry = BrowserRegistry::default();
+    let mut b = launch(&guarded(chrome, &g, Duration::from_secs(5)), &registry);
+    // Pages that load at once, so `load` can come right after (or, for a
+    // blank page, before) the navigate reply.
+    for i in 0..10 {
+        for url in [
+            format!("http://page.test/fast?{i}"),
+            "about:blank".to_string(),
+            format!("data:text/html,<p>{i}</p>"),
+        ] {
+            let started = Instant::now();
+            get(&mut b, &url).unwrap_or_else(|e| panic!("{url}: {e}"));
+            assert!(
+                started.elapsed() < Duration::from_secs(2),
+                "{url}: {:?}",
+                started.elapsed()
+            );
+        }
+    }
+}
+
+#[test]
+fn same_document_navigation_returns() {
+    let Some(chrome) = chrome() else { return };
+    let web = page_server();
+    let g = page_guard(&web);
+    let registry = BrowserRegistry::default();
+    let mut b = launch(&guarded(chrome, &g, Duration::from_secs(12)), &registry);
+    get(&mut b, "http://page.test/fast").expect("get");
+    let started = Instant::now();
+    get(&mut b, "http://page.test/fast#fragment").expect("same-document get");
+    assert!(started.elapsed() < Duration::from_secs(1));
+    assert_eq!(evaluate(&mut b, "location.hash"), "#fragment");
+    // Only the page itself counts: Chrome may ask for `/favicon.ico` at
+    // any time.
+    let pages = |web: &FakeHttp| {
+        web.requests()
+            .iter()
+            .filter(|r| r.target.starts_with("/fast"))
+            .count()
+    };
+    assert_eq!(pages(&web), 1, "no new request for the page");
+}
+
+#[test]
+fn cancel_within_200ms_during_get() {
+    let Some(chrome) = chrome() else { return };
+    let web = page_server();
+    let g = page_guard(&web);
+    let registry = BrowserRegistry::default();
+    let mut b = launch(&guarded(chrome, &g, Duration::from_secs(12)), &registry);
+    for url in ["http://page.test/silent", "http://page.test/drip"] {
+        let cancel = CancelToken::new();
+        let at: Arc<Mutex<Option<Instant>>> = Arc::default();
+        let (c, a) = (cancel.clone(), at.clone());
+        let canceller = thread::spawn(move || {
+            thread::sleep(Duration::from_millis(500));
+            *a.lock().unwrap() = Some(Instant::now());
+            c.cancel();
+        });
+        let err = b.get(url, &cancel).unwrap_err().to_string();
+        let ended = Instant::now();
+        canceller.join().unwrap();
+        let cancelled_at = at.lock().unwrap().expect("cancelled");
+        assert_eq!(err, "cancelled", "{url}");
+        assert!(
+            ended.duration_since(cancelled_at) < Duration::from_millis(200),
+            "{url}: {:?} after cancel",
+            ended.duration_since(cancelled_at)
+        );
+    }
+    drop(b);
+    assert_eq!(registry.live(), 0);
+}
+
+// ------------------------------------------- navigation against a fake Chrome
+
+/// Set in the environment of the test binary when it runs as the fake
+/// Chrome ([`fake_chrome_main`]).
+const FAKE_CHROME: &str = "DNSTWIST_RUST_FAKE_CHROME";
+
+/// A scripted DevTools peer: when this test binary runs with
+/// [`FAKE_CHROME`] set, this "test" reads commands on fd 3 and answers on
+/// fd 4 in an order real Chrome rarely shows (a lifecycle event before
+/// the navigate reply, other loaders' `load` events, a crash), so `get`'s
+/// handling of each is checked deterministically. Otherwise it does
+/// nothing.
+#[test]
+fn fake_chrome_main() {
+    use std::io::{BufRead, BufReader, Write};
+    use std::os::fd::FromRawFd;
+    if std::env::var_os(FAKE_CHROME).is_none() {
+        return;
+    }
+    // SAFETY: the launcher maps the DevTools pipes to fds 3 and 4, and
+    // nothing else in this process uses them.
+    let (input, mut output) = unsafe { (fs::File::from_raw_fd(3), fs::File::from_raw_fd(4)) };
+    let mut send = |v: Value| {
+        let mut bytes = serde_json::to_vec(&v).unwrap();
+        bytes.push(0);
+        output.write_all(&bytes).unwrap();
+    };
+    let lifecycle = |name: &str, frame: &str, loader: &str| {
+        json!({"method": "Page.lifecycleEvent", "sessionId": "S1",
+               "params": {"name": name, "frameId": frame, "loaderId": loader}})
+    };
+    let mut input = BufReader::new(input);
+    let mut message = Vec::new();
+    while input.read_until(0, &mut message).unwrap_or(0) > 0 {
+        message.pop();
+        let command: Value = serde_json::from_slice(&message).unwrap();
+        message.clear();
+        let id = command["id"].clone();
+        let reply =
+            |result: Value| json!({"id": id, "sessionId": command["sessionId"], "result": result});
+        match command["method"].as_str().unwrap() {
+            "Target.getTargets" => send(reply(
+                json!({"targetInfos": [{"type": "page", "targetId": "T1"}]}),
+            )),
+            "Target.attachToTarget" => send(reply(json!({"sessionId": "S1"}))),
+            "Page.captureScreenshot" => send(reply(json!({"data": "UE5HREFUQQ=="}))),
+            "Page.navigate" => match command["params"]["url"].as_str().unwrap() {
+                // The whole load before the reply.
+                "http://early.test/" => {
+                    send(lifecycle("init", "F1", "L1"));
+                    send(lifecycle("load", "F1", "L1"));
+                    send(reply(json!({"frameId": "F1", "loaderId": "L1"})));
+                }
+                // An old loader's load and an iframe's, then nothing.
+                "http://other.test/" => {
+                    send(lifecycle("load", "F1", "L0"));
+                    send(reply(json!({"frameId": "F1", "loaderId": "L2"})));
+                    send(lifecycle("load", "F2", "L3"));
+                    send(lifecycle("DOMContentLoaded", "F1", "L2"));
+                }
+                "http://crash.test/" => {
+                    send(reply(json!({"frameId": "F1", "loaderId": "L4"})));
+                    send(
+                        json!({"method": "Inspector.targetCrashed", "sessionId": "S1",
+                                "params": {}}),
+                    );
+                }
+                "http://error.test/" => send(reply(json!({
+                    "frameId": "F1", "loaderId": "L5",
+                    "errorText": "net::ERR_NAME_NOT_RESOLVED"}))),
+                // Same document: no loader.
+                _ => send(reply(json!({"frameId": "F1"}))),
+            },
+            _ => send(reply(json!({}))),
+        }
+    }
+}
+
+#[test]
+fn navigation_against_a_scripted_chrome() {
+    let dir = scratch("scripted");
+    let exe = std::env::current_exe().unwrap();
+    let script = dir.join("chrome");
+    write_script(
+        &script,
+        &format!(
+            "#!/bin/sh\n{FAKE_CHROME}=1 exec '{}' --exact fake_chrome_main --test-threads=1 >/dev/null\n",
+            exe.display()
+        ),
+    );
+    let registry = BrowserRegistry::default();
+    let cfg = BrowserConfig {
+        useragent: Some("ua".to_string()),
+        pageload_timeout: Duration::from_secs(1),
+        ..config(script, None)
+    };
+    let mut b = launch(&cfg, &registry);
+
+    // A `load` that came before the navigate reply still ends the wait.
+    let started = Instant::now();
+    get(&mut b, "http://early.test/").expect("early load");
+    assert!(started.elapsed() < Duration::from_millis(500));
+
+    // Other loaders' `load` events never end it.
+    let started = Instant::now();
+    let err = get(&mut b, "http://other.test/").unwrap_err();
+    assert_eq!(err, "page load timed out after 1.0 s");
+    assert!(started.elapsed() >= Duration::from_secs(1));
+
+    assert_eq!(
+        get(&mut b, "http://error.test/").unwrap_err(),
+        "net::ERR_NAME_NOT_RESOLVED"
+    );
+    get(&mut b, "http://early.test/#fragment").expect("same document");
+    assert_eq!(
+        get(&mut b, "http://crash.test/").unwrap_err(),
+        "page crashed"
+    );
+    assert_eq!(
+        b.screenshot(&CancelToken::new()).expect("screenshot"),
+        b"PNGDATA"
+    );
+    drop(b);
+    assert_eq!(registry.live(), 0);
+    let _ = fs::remove_dir_all(&dir);
 }
