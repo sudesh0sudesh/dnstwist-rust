@@ -1,9 +1,0 @@
-FROM debian:bookworm-slim
-
-RUN apt-get update \
-    && apt-get install -y --no-install-recommends chromium fonts-liberation \
-    && rm -rf /var/lib/apt/lists/* \
-    && groupadd --gid 65532 renderer \
-    && useradd --uid 65532 --gid 65532 --home-dir /tmp --no-create-home renderer
-
-USER 65532:65532

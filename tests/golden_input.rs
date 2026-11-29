@@ -94,3 +94,64 @@ fn readers_report_open_and_utf8_errors() {
     );
     fs::remove_file(&bad).unwrap();
 }
+
+fn sha256_hex(path: &Path) -> String {
+    // The system shasum keeps the crate free of a hashing dependency.
+    let out = std::process::Command::new("shasum")
+        .args(["-a", "256"])
+        .arg(path)
+        .output()
+        .expect("shasum available");
+    let text = String::from_utf8(out.stdout).unwrap();
+    text.split_whitespace().next().unwrap().to_string()
+}
+
+#[test]
+fn bundled_extra_dicts_are_valid() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("dictionaries");
+    let phishing = fs::read(root.join("phishing.dict")).unwrap();
+    let tlds = fs::read(root.join("abused_tlds_2026.dict")).unwrap();
+    for bytes in [&phishing, &tlds] {
+        assert!(bytes.starts_with(b"# source:"));
+    }
+    let words = parse_dictionary(&phishing).unwrap();
+    assert!((40..=80).contains(&words.len()), "{}", words.len());
+    let data_lines = String::from_utf8(phishing)
+        .unwrap()
+        .lines()
+        .filter(|l| !l.starts_with('#') && !l.is_empty())
+        .count();
+    assert_eq!(words.len(), data_lines, "a phishing line was filtered out");
+    let tld_list = parse_tld_dictionary(&tlds).unwrap();
+    assert!(tld_list.len() >= 20, "{}", tld_list.len());
+
+    let pinned = [
+        (
+            "english",
+            "1e9dcfc2bd4ba0b1d8761b7cb94f304eb7cf0c84ef93cce1351547296247ba0f",
+        ),
+        (
+            "french",
+            "85ae4c4a510f128194c0c5f022b1e938aa86aad7b9738cf823b29e6468b3d4b8",
+        ),
+        (
+            "polish",
+            "8ed86418f8d7cc3f9b10ed665763c2257dfd2d0e895b4d646c7860fc4b3b32e5",
+        ),
+        (
+            "common_tlds",
+            "84932f1146905a3d8b6d7a7e89a7b948c0be9579d060590bc3c0e86deebf3d8b",
+        ),
+        (
+            "abused_tlds",
+            "3f16ae9d59ab5591f1142de77d60eb9a853945fb33ce8dcc5ce5b91b061a5e4e",
+        ),
+    ];
+    for (name, sha) in pinned {
+        assert_eq!(
+            sha256_hex(&root.join(format!("{name}.dict"))),
+            sha,
+            "{name}"
+        );
+    }
+}
