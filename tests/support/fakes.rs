@@ -1676,6 +1676,15 @@ impl Scenario {
         let mut proxies = Vec::new();
         for (key, ep) in self.json["connect"].as_object().expect("connect map") {
             let (host, port) = key.rsplit_once(':').expect("host:port key");
+            if ep["kind"] == "refused" {
+                // A port with nothing listening: bound, then released.
+                let addr = TcpListener::bind((LOOPBACK, 0))
+                    .unwrap()
+                    .local_addr()
+                    .unwrap();
+                map.push(((host.to_string(), port.parse().unwrap()), addr));
+                continue;
+            }
             let Some(endpoint) = Endpoint::from_json(ep, host, &self.json["whois"]) else {
                 continue;
             };

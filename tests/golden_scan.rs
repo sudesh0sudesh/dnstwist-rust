@@ -12,8 +12,9 @@ mod support;
 use dnstwist::cli::run_with_hooks;
 use dnstwist::testing::TestHooks;
 use dnstwist::{
-    CancelToken, Permutation, Progress, Registration, ScanCallbacks, ScanError, ScanOptions,
-    Scanner, SuffixList, Url, fill_registration, permutations,
+    CancelToken, LshAlgorithm, PageReferences, Permutation, Progress, Registration, ScanCallbacks,
+    ScanError, ScanOptions, Scanner, SuffixList, Url, fill_registration, lsh_reference,
+    permutations,
 };
 use serde_json::Value;
 use std::collections::{BTreeSet, HashMap};
@@ -22,14 +23,16 @@ use std::thread;
 use std::time::{Duration, Instant};
 use support::fakes::{DnsControls, DnsEntry, DnsTable, FakeDns, FakeRdap, Scenario};
 use support::scan::{
-    dns_only_names, expected, fixture, geoip_db, geoip_names, net_only_names, options, render,
-    row_json, scenario_rows, whois_names,
+    dns_only_names, expected, fixture, geoip_db, geoip_names, lsh, lsh_names, net_only_names,
+    options, render, row_json, scenario_rows, whois_names,
 };
 
 /// Scans a scenario's rows with `threads` workers and applies run()'s
 /// `permutations()` step, then its WHOIS step when the scenario asks for
 /// it (RDAP off: the bootstrap fake has no service for any scenario TLD);
-/// returns the rows (as dicts), the output and the debug messages.
+/// returns the rows (as dicts), the output and the debug messages. An LSH
+/// scenario first fetches its reference page (the origin) with
+/// `lsh_reference`, which must give what upstream's run() computed.
 fn run_scenario_debug(
     scenario: &Scenario,
     fixture: &Value,
@@ -46,7 +49,43 @@ fn run_scenario_debug(
     opts.geoip = geoip_db(scenario);
     opts.test_hooks.connect_map = Some(connect.map.clone());
     let tunables = opts.tunables.clone();
-    let scanner = Scanner::new(opts, &origin).unwrap();
+    let mut refs = PageReferences::default();
+    if let Some(algorithm) = lsh(scenario) {
+        let algorithm = match algorithm {
+            "ssdeep" => LshAlgorithm::Ssdeep,
+            "tlsh" => LshAlgorithm::Tlsh,
+            other => panic!("unknown lsh {other}"),
+        };
+        let reference = lsh_reference(
+            &origin.full_uri(None),
+            algorithm,
+            &opts,
+            &CancelToken::new(),
+        )
+        .unwrap();
+        let want = &fixture["lsh"];
+        assert_eq!(
+            reference.url, want["url"],
+            "{}: reference url",
+            scenario.name
+        );
+        assert_eq!(
+            reference.content_len as u64,
+            want["content_len"].as_u64().unwrap(),
+            "{}: reference length",
+            scenario.name
+        );
+        assert_eq!(
+            reference.digest.as_deref(),
+            want["digest"].as_str(),
+            "{}: reference digest",
+            scenario.name
+        );
+        refs.lsh = Some((algorithm, reference));
+    }
+    let scanner = Scanner::new(opts, &origin)
+        .unwrap()
+        .with_page_references(refs);
     let mut rows = scenario_rows(scenario);
     let messages = Mutex::new(Vec::<String>::new());
     let on_debug = |m: &str| messages.lock().unwrap().push(m.to_string());
@@ -117,6 +156,46 @@ fn whois_scenarios_match_upstream() {
         ]
     );
     check_scenarios(&names);
+}
+
+#[test]
+fn lsh_scenarios_match_upstream() {
+    let names = lsh_names();
+    assert_eq!(
+        names,
+        [
+            "lsh_fetch_errors",
+            "lsh_ipv6_only",
+            "lsh_redirect_query",
+            "lsh_skip_same_url",
+            "lsh_ssdeep",
+            "lsh_tlsh",
+            "lsh_tnull_candidate"
+        ]
+    );
+    check_scenarios(&names);
+}
+
+#[test]
+fn lsh_fetch_errors_go_to_debug() {
+    // A refused connection, a 404 and a timeout: one debug line each, and
+    // no field.
+    let name = "lsh_fetch_errors";
+    let (rows, _, messages) = run_scenario_debug(&Scenario::load(name), &fixture(name), 2);
+    for (domain, text) in [
+        ("refused.test", "Connection refused"),
+        ("notfound.test", "HTTP Error 404: Not Found"),
+        ("slow.test", "timed out"),
+    ] {
+        let lines: Vec<_> = messages
+            .iter()
+            .filter(|m| m.starts_with(&format!("{domain} LSH: ")))
+            .collect();
+        assert_eq!(lines.len(), 1, "{domain}: {messages:?}");
+        assert!(lines[0].contains(text), "{domain}: {lines:?}");
+        let row = rows.iter().find(|r| r["domain"] == domain).unwrap();
+        assert!(row.get("ssdeep").is_none(), "{row}");
+    }
 }
 
 #[test]
@@ -579,9 +658,14 @@ fn printed(name: &str) -> String {
     }
 }
 
-/// Every scan scenario name (not the `page_*` ones), sorted.
+/// Every scan scenario name (not the `page_*` ones), sorted, but the LSH
+/// ones: they need `--lsh`, which the CLI does not offer yet
+/// (`cli_lsh_and_phash_are_not_available_yet`).
 fn all_scenarios() -> Vec<String> {
     support::fakes::scenario_names(false)
+        .into_iter()
+        .filter(|n| lsh(&Scenario::load(n)).is_none())
+        .collect()
 }
 
 #[test]

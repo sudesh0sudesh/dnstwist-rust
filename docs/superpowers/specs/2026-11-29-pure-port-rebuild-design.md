@@ -765,10 +765,14 @@ Kept short and listed in the README:
         (ruling R11; deviation 23). Upstream's `--proxy-server` gives
         Chrome no bypass list, so the guard applies none. Only `http` proxies (or a
         proxy URL without a scheme) chain, and the guard refuses a request
-        whose entry has another scheme (`https://`, `socks5://`); a
+        whose entry has another scheme (`https://`, `socks5://`). A
         `socks` entry, which Chromium uses as the fallback for every
-        scheme, means the guard is not used at all (ruling R7: Chrome gets
-        upstream's `--proxy-server` string unchanged). Otherwise the host
+        scheme, or any entry (the `no` bypass list aside) whose proxy URL
+        has a scheme other than `http`, means the guard is not used at all
+        for that scan (rulings R7, R7b: Chrome gets upstream's
+        `--proxy-server` string unchanged). An entry the guard cannot
+        parse keeps the guard, which refuses it: those renders fail
+        closed. Otherwise the host
         is resolved, non-public addresses are dropped, and the rest are
         tried in order.
       - **Refusals.** `CONNECT` is answered with `502` (Chrome:
@@ -973,6 +977,16 @@ Kept short and listed in the README:
       with a stack trace.
     - **Screenshots of rows that end `NotScanned`** (deviation 20) are
       deleted.
+    - **Screenshot after a process swap.** Right after a navigation that
+      moved the page into another renderer process (one after Chrome's
+      error page, say), `Page.captureScreenshot` can answer `Not attached
+      to an active page` for a moment although the page's `load` fired.
+      The screenshot is then retried every 50 ms for up to 2 s.
+    - **Debug lines.** A row's failures reach `on_debug` as
+      `<domain> pHash: <error>` (a failed launch: `<domain> pHash: unable
+      to start Chrome: <error>`), `<domain> screenshot: <path>: <error>`
+      and `<domain> LSH: <error>`; upstream's `_debug(e)` prints the
+      exception alone.
     - **Proxy credentials.** Through the guard proxy (deviation 21), a
       proxy URL's userinfo (`http://user:pass@proxy`) is never sent: the
       guard is an unauthenticated local listener and must not lend the

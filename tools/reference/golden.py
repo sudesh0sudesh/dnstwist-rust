@@ -691,14 +691,18 @@ def gen_cli(M, script, out):
 SCENARIOS = HERE / "scenarios"
 PAGE_PREFIX = "page_"  # page scenarios share the directory (gen_page)
 # Fixture tunables (upstream's environment-variable names); HTTP is unused
-# here (no LSH) and stays at its default.
+# without LSH and stays at its default.
 SCAN_TUNABLES = {
     "REQUEST_TIMEOUT_DNS": 0.3,
     "REQUEST_RETRIES_DNS": 2,
     "REQUEST_TIMEOUT_HTTP": 5.0,
     "REQUEST_TIMEOUT_SMTP": 0.5,
 }
+# LSH scenarios (options ``lsh``) fetch pages: a shorter HTTP timeout, so a
+# stalled candidate times out quickly.
+LSH_TUNABLES = dict(SCAN_TUNABLES, REQUEST_TIMEOUT_HTTP=1.0)
 SCAN_OPTIONS = ("banners", "mxcheck", "whois", "geoip", "registered", "unregistered", "all")
+LSH_ALGORITHMS = ("ssdeep", "tlsh")
 GEOIP_DBS = {"country": "GeoIP2-Country-Test.mmdb", "city": "GeoIP2-City-Test.mmdb"}
 COLOUR_CONSTS = ["FG_RND", "FG_YEL", "FG_CYA", "FG_BLU", "FG_RST", "ST_BRI", "ST_CLR", "ST_RST"]
 _UNSET = object()
@@ -709,7 +713,10 @@ def load_scenario(path):
     keys = {"name", "origin", "rows", "dns_servers", "whois", "connect", "geoip_db", "options"}
     assert set(sc) == keys, "%s: keys %s" % (path.name, sorted(sc))
     assert sc["name"] == path.stem, path.name
-    assert set(sc["options"]) == set(SCAN_OPTIONS) | {"format"}, path.name
+    # ``lsh`` (optional): "ssdeep" or "tlsh", upstream's --lsh with the
+    # origin as the reference page.
+    assert set(sc["options"]) - {"lsh"} == set(SCAN_OPTIONS) | {"format"}, path.name
+    assert sc["options"].get("lsh", "ssdeep") in LSH_ALGORITHMS, path.name
     assert sc["options"]["format"] in ("json", "csv", "cli"), path.name
     assert sc["geoip_db"] in (None, "country", "city"), path.name
     assert sc["options"]["geoip"] == (sc["geoip_db"] is not None), path.name
@@ -774,11 +781,38 @@ def spec_sort_key(row):
     return (row["fuzzer"], row["domain"])
 
 
+def scan_tunables(sc):
+    return LSH_TUNABLES if sc["options"].get("lsh") else SCAN_TUNABLES
+
+
+def lsh_reference(M, url, algorithm):
+    """Upstream run() L1486-1514: the reference page fetched with
+    ``verify=True`` and hashed; ``option_lsh`` is cleared when the digest is
+    blank. Returns the worker settings and what the fixture records."""
+    r = M.UrlOpener(url.full_uri(), timeout=M.REQUEST_TIMEOUT_HTTP,
+                    headers={"User-Agent": M.USER_AGENT_STRING}, verify=True)
+    if algorithm == "ssdeep":
+        lsh_init = M.ssdeep.hash(r.normalized_content)
+    else:
+        lsh_init = M.tlsh.hash(r.normalized_content)
+    lsh_effective_url = r.url.split("?")[0]
+    option = algorithm
+    if lsh_init in (None, "", "TNULL", "3::"):
+        option = None
+    record = {"algorithm": algorithm, "url": lsh_effective_url,
+              "content_len": len(r.content), "digest": lsh_init if option else None}
+    return option, lsh_init, lsh_effective_url, record
+
+
 def run_scan(M, sc):
-    """Upstream run() L1497-1604 (scan, permutations, WHOIS, Format) with
-    threads=1, without the progress output."""
+    """Upstream run() L1486-1604 (the LSH reference, scan, permutations,
+    WHOIS, Format) with threads=1, without the progress output. Returns the
+    rows, the output and the LSH reference record (or None)."""
     opts = sc["options"]
     url = M.UrlParser(sc["origin"])
+    lsh_record = None
+    if opts.get("lsh"):
+        option_lsh, lsh_init, lsh_effective_url, lsh_record = lsh_reference(M, url, opts["lsh"])
     fuzz = M.Fuzzer.__new__(M.Fuzzer)
     fuzz.domains = set(M.Permutation(fuzzer=r["fuzzer"], domain=r["domain"]) for r in sc["rows"])
     assert len(fuzz.domains) == len(sc["rows"]), "duplicate domains in rows"
@@ -798,6 +832,10 @@ def run_scan(M, sc):
         worker.option_banners = True
     if opts["mxcheck"]:
         worker.option_mxcheck = True
+    if lsh_record and option_lsh and lsh_init:
+        worker.option_lsh = option_lsh
+        worker.lsh_init = lsh_init
+        worker.lsh_effective_url = lsh_effective_url
     worker.useragent = M.USER_AGENT_STRING
     worker.start()
     threads.append(worker)
@@ -833,7 +871,7 @@ def run_scan(M, sc):
     rows = [dict(copy.deepcopy(d)) for d in domains]
     assert [spec_sort_key(r) for r in rows] == sorted(spec_sort_key(r) for r in rows), \
         "upstream order differs from the port's sort rule; keep a fuzzer's rows all registered or all not"
-    return rows, upstream_format(M, rows, opts["format"])
+    return rows, upstream_format(M, rows, opts["format"]), lsh_record
 
 
 def upstream_format(M, rows, fmt):
@@ -889,7 +927,7 @@ class ScanPatches:
 
     def __init__(self, M, sc, dns_ports, pristine_whois):
         self.M = M
-        self.values = dict(SCAN_TUNABLES)
+        self.values = dict(scan_tunables(sc))
         self.values.update({c: "" for c in COLOUR_CONSTS})
         self.values["Resolver"] = fake_resolver(M.Resolver, dns_ports)
         self.sc = sc
@@ -921,23 +959,32 @@ class ScanPatches:
 
 
 def capture_scan(M, sc, pristine_whois):
+    import urllib.request as ur
     errors = []
     saved_hook = threading.excepthook
     threading.excepthook = lambda a: errors.append(a)
+    # LSH page fetches: no proxies, whatever the machine's settings
+    saved_proxies = (ur.getproxies, ur.proxy_bypass)
+    ur.getproxies = lambda: {}
+    ur.proxy_bypass = lambda host: False
     try:
         with fakes.FakeNet(sc) as net:
             guard = fakes.NetworkGuard(net)
             with ScanPatches(M, sc, net.dns_ports, pristine_whois) as patches, guard:
-                rows, output = run_scan(M, sc)
+                rows, output, lsh_record = run_scan(M, sc)
             guard.check(net)
     finally:
         threading.excepthook = saved_hook
+        ur.getproxies, ur.proxy_bypass = saved_proxies
     assert not errors, "thread raised: %r" % [(e.exc_type, e.exc_value) for e in errors]
     print("  %-24s rows %-2d connects %-3d denied %s" % (
         sc["name"], len(rows), len(guard.connected),
         ",".join("%s:%d" % d for d in sorted(set(guard.denied))) or "-"), file=sys.stderr)
 
-    fixture = {"scenario": sc["name"], "tunables": SCAN_TUNABLES, "rows": rows, "output": output}
+    fixture = {"scenario": sc["name"], "tunables": scan_tunables(sc), "rows": rows,
+               "output": output}
+    if lsh_record is not None:
+        fixture["lsh"] = lsh_record
     if sc["geoip_db"]:
         # the lookups that raised (upstream _debug); a falsy name is silent
         fixture["geoip_errors"] = sorted(patches.geoip_errors)

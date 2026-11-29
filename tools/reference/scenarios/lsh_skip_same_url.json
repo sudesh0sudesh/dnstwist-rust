@@ -1,0 +1,102 @@
+{
+ "name": "lsh_skip_same_url",
+ "origin": "http://ref.test/",
+ "rows": [
+  {
+   "fuzzer": "*original",
+   "domain": "ref.test"
+  },
+  {
+   "fuzzer": "addition",
+   "domain": "away.test"
+  },
+  {
+   "fuzzer": "addition",
+   "domain": "back.test"
+  }
+ ],
+ "dns_servers": [
+  {
+   "ref.test NS": {
+    "answer": [
+     "ref.test. 300 IN NS ns.ref.test."
+    ]
+   },
+   "ref.test A": {
+    "answer": [
+     "ref.test. 300 IN A 192.0.2.10"
+    ]
+   },
+   "ref.test AAAA": {
+    "answer": []
+   },
+   "ref.test MX": {
+    "answer": []
+   },
+   "back.test NS": {
+    "answer": [
+     "back.test. 300 IN NS ns.back.test."
+    ]
+   },
+   "back.test A": {
+    "answer": [
+     "back.test. 300 IN A 192.0.2.10"
+    ]
+   },
+   "back.test AAAA": {
+    "answer": []
+   },
+   "back.test MX": {
+    "answer": []
+   },
+   "away.test NS": {
+    "answer": [
+     "away.test. 300 IN NS ns.away.test."
+    ]
+   },
+   "away.test A": {
+    "answer": [
+     "away.test. 300 IN A 192.0.2.10"
+    ]
+   },
+   "away.test AAAA": {
+    "answer": []
+   },
+   "away.test MX": {
+    "answer": []
+   }
+  }
+ ],
+ "whois": {},
+ "connect": {
+  "ref.test:80": {
+   "kind": "http",
+   "response": "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: 3090\r\nConnection: close\r\n\r\n<html><head><title>Bank</title></head><body><p>the online news here verify app login your here card transfer mobile verify password home the account contact bank login update your support support account statement branch home online help the help terms help statement login loan update help service the update contact offers your login the terms online mobile support the contact home privacy here terms the help password statement mobile terms login card to contact branch online update help help login the loan statement support statement verify transfer online welcome terms news transfer account card your card click click click card the news branch loan login click card welcome terms bank password the privacy service loan news news welcome contact verify online password service update password here news secure online mobile branch card click password home the branch verify to home update mobile home update support login offers service welcome privacy statement terms help welcome verify here the to contact support your support welcome transfer verify password home welcome help news online mobile here news mobile verify bank click news card your statement verify online contact your secure bank transfer card offers login offers statement statement click home your loan here offers terms home loan news card service terms statement terms welcome click here terms here app here card help click service here help welcome home online card terms bank the login loan transfer bank bank service welcome service verify click app click online bank to online help home online online service statement help your verify the loan help verify transfer update here the service update terms the contact contact loan card card app home card online terms bank service card the your help privacy login to service transfer update loan secure click branch update password support mobile the update app privacy your verify loan offers statement app service bank help loan update your your news help transfer card login password privacy your privacy click contact loan bank service account offers privacy mobile terms news statement login app offers the account app login secure click privacy help secure home support your help secure your bank statement welcome welcome welcome statement offers login the app contact online statement welcome help offers your to transfer loan branch password offers loan home transfer to help update contact loan password the update contact contact bank account account branch account update online news offers update the card support here secure secure to verify service offers the privacy contact transfer secure help help service update your click service terms bank app branch offers card news news transfer the home mobile update login loan account statement loan to verify here password privacy terms transfer help to support welcome branch here privacy app secure terms offers statement login home contact mobile service here update loan service mobile offers welcome news click your statement mobile here the your</p><a href=\"/login\">Login</a></body></html>",
+   "routes": {
+    "/copy": {
+     "response": "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: 3090\r\nConnection: close\r\n\r\n<html><head><title>Bank</title></head><body><p>the online news here verify app login your here card transfer mobile verify password home the account contact bank login update your support support account statement branch home online help the help terms help statement login loan update help service the update contact offers your login the terms online mobile support the contact home privacy here terms the help password statement mobile terms login card to contact branch online update help help login the loan statement support statement verify transfer online welcome terms news transfer account card your card click click click card the news branch loan login click card welcome terms bank password the privacy service loan news news welcome contact verify online password service update password here news secure online mobile branch card click password home the branch verify to home update mobile home update support login offers service welcome privacy statement terms help welcome verify here the to contact support your support welcome transfer verify password home welcome help news online mobile here news mobile verify bank click news card your statement verify online contact your secure bank transfer card offers login offers statement statement click home your loan here offers terms home loan news card service terms statement terms welcome click here terms here app here card help click service here help welcome home online card terms bank the login loan transfer bank bank service welcome service verify click app click online bank to online help home online online service statement help your verify the loan help verify transfer update here the service update terms the contact contact loan card card app home card online terms bank service card the your help privacy login to service transfer update loan secure click branch update password support mobile the update app privacy your verify loan offers statement app service bank help loan update your your news help transfer card login password privacy your privacy click contact loan bank service account offers privacy mobile terms news statement login app offers the account app login secure click privacy help secure home support your help secure your bank statement welcome welcome welcome statement offers login the app contact online statement welcome help offers your to transfer loan branch password offers loan home transfer to help update contact loan password the update contact contact bank account account branch account update online news offers update the card support here secure secure to verify service offers the privacy contact transfer secure help help service update your click service terms bank app branch offers card news news transfer the home mobile update login loan account statement loan to verify here password privacy terms transfer help to support welcome branch here privacy app secure terms offers statement login home contact mobile service here update loan service mobile offers welcome news click your statement mobile here the your</p><a href=\"/login\">Login</a></body></html>"
+    }
+   }
+  },
+  "back.test:80": {
+   "kind": "http",
+   "response": "HTTP/1.1 302 Found\r\nLocation: http://ref.test/\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+  },
+  "away.test:80": {
+   "kind": "http",
+   "response": "HTTP/1.1 302 Found\r\nLocation: http://ref.test/copy\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+  }
+ },
+ "geoip_db": null,
+ "options": {
+  "banners": false,
+  "mxcheck": false,
+  "whois": false,
+  "geoip": false,
+  "registered": false,
+  "unregistered": false,
+  "all": false,
+  "format": "json",
+  "lsh": "ssdeep"
+ }
+}

@@ -1,0 +1,49 @@
+{
+ "scenario": "lsh_skip_same_url",
+ "tunables": {
+  "REQUEST_TIMEOUT_DNS": 0.3,
+  "REQUEST_RETRIES_DNS": 2,
+  "REQUEST_TIMEOUT_HTTP": 1.0,
+  "REQUEST_TIMEOUT_SMTP": 0.5
+ },
+ "rows": [
+  {
+   "fuzzer": "*original",
+   "domain": "ref.test",
+   "dns_ns": [
+    "ns.ref.test"
+   ],
+   "dns_a": [
+    "192.0.2.10"
+   ]
+  },
+  {
+   "fuzzer": "addition",
+   "domain": "away.test",
+   "dns_ns": [
+    "ns.away.test"
+   ],
+   "dns_a": [
+    "192.0.2.10"
+   ],
+   "ssdeep": 100
+  },
+  {
+   "fuzzer": "addition",
+   "domain": "back.test",
+   "dns_ns": [
+    "ns.back.test"
+   ],
+   "dns_a": [
+    "192.0.2.10"
+   ]
+  }
+ ],
+ "output": "[\n    {\n        \"dns_a\": [\n            \"192.0.2.10\"\n        ],\n        \"dns_ns\": [\n            \"ns.ref.test\"\n        ],\n        \"domain\": \"ref.test\",\n        \"fuzzer\": \"*original\"\n    },\n    {\n        \"dns_a\": [\n            \"192.0.2.10\"\n        ],\n        \"dns_ns\": [\n            \"ns.away.test\"\n        ],\n        \"domain\": \"away.test\",\n        \"fuzzer\": \"addition\",\n        \"ssdeep\": 100\n    },\n    {\n        \"dns_a\": [\n            \"192.0.2.10\"\n        ],\n        \"dns_ns\": [\n            \"ns.back.test\"\n        ],\n        \"domain\": \"back.test\",\n        \"fuzzer\": \"addition\"\n    }\n]",
+ "lsh": {
+  "algorithm": "ssdeep",
+  "url": "http://ref.test/",
+  "content_len": 3090,
+  "digest": "48:+dKyR0UBF2R6ursY8PQfedUTXykxNFRX0sD9laHAdWkZuIQAIhtk:Qf0SWm1IfedKDC520m"
+ }
+}

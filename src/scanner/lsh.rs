@@ -305,10 +305,6 @@ pub fn tlsh_score(diff: u32) -> u8 {
 
 /// Upstream's rule for a reference digest that turns LSH off (L1511):
 /// `lsh_init in (None, '', 'TNULL', '3::')`.
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "the scan's LSH step uses it (Plan 3, Task 9)")
-)]
 pub(crate) fn lsh_disabled(digest: &str) -> bool {
     matches!(digest, "" | "TNULL" | "3::")
 }

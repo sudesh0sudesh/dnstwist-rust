@@ -1,0 +1,59 @@
+{
+ "scenario": "lsh_tnull_candidate",
+ "tunables": {
+  "REQUEST_TIMEOUT_DNS": 0.3,
+  "REQUEST_RETRIES_DNS": 2,
+  "REQUEST_TIMEOUT_HTTP": 1.0,
+  "REQUEST_TIMEOUT_SMTP": 0.5
+ },
+ "rows": [
+  {
+   "fuzzer": "*original",
+   "domain": "ref.test",
+   "dns_ns": [
+    "ns.ref.test"
+   ],
+   "dns_a": [
+    "192.0.2.10"
+   ]
+  },
+  {
+   "fuzzer": "addition",
+   "domain": "empty.test",
+   "dns_ns": [
+    "ns.empty.test"
+   ],
+   "dns_a": [
+    "192.0.2.10"
+   ]
+  },
+  {
+   "fuzzer": "addition",
+   "domain": "flat.test",
+   "dns_ns": [
+    "ns.flat.test"
+   ],
+   "dns_a": [
+    "192.0.2.10"
+   ]
+  },
+  {
+   "fuzzer": "addition",
+   "domain": "similar.test",
+   "dns_ns": [
+    "ns.similar.test"
+   ],
+   "dns_a": [
+    "192.0.2.10"
+   ],
+   "tlsh": 92
+  }
+ ],
+ "output": "[\n    {\n        \"dns_a\": [\n            \"192.0.2.10\"\n        ],\n        \"dns_ns\": [\n            \"ns.ref.test\"\n        ],\n        \"domain\": \"ref.test\",\n        \"fuzzer\": \"*original\"\n    },\n    {\n        \"dns_a\": [\n            \"192.0.2.10\"\n        ],\n        \"dns_ns\": [\n            \"ns.empty.test\"\n        ],\n        \"domain\": \"empty.test\",\n        \"fuzzer\": \"addition\"\n    },\n    {\n        \"dns_a\": [\n            \"192.0.2.10\"\n        ],\n        \"dns_ns\": [\n            \"ns.flat.test\"\n        ],\n        \"domain\": \"flat.test\",\n        \"fuzzer\": \"addition\"\n    },\n    {\n        \"dns_a\": [\n            \"192.0.2.10\"\n        ],\n        \"dns_ns\": [\n            \"ns.similar.test\"\n        ],\n        \"domain\": \"similar.test\",\n        \"fuzzer\": \"addition\",\n        \"tlsh\": 92\n    }\n]",
+ "lsh": {
+  "algorithm": "tlsh",
+  "url": "http://ref.test/",
+  "content_len": 3090,
+  "digest": "T17C51CB01FD08501A10967706B88B6DBD7F2BE12A4AC57D5DEA70018A2CA658FBF794FC"
+ }
+}

@@ -16,6 +16,8 @@
 //! - `net`: the connect and sliced-wait helpers;
 //! - `py_word`: generated Python `re` tables for the meta-refresh pattern;
 //! - `options`: [`ScanOptions`], [`Tunables`] and the test hooks;
+//! - `page`: the per-row pHash and LSH steps, their references and the
+//!   scan call's browsers (L1124-1166, L1486-1530; deviation 23);
 //! - this module: [`Scanner`], its worker pool and the per-domain pipeline.
 //!
 //! # Pool and streaming
@@ -35,7 +37,8 @@
 //! time (upstream asks one after the other; the answers do not depend on
 //! the order); then MX, only if NS answered. `NoNameservers` gives
 //! `['!ServFail']`; every other error leaves the field absent and goes to
-//! `on_debug`. Then mxcheck, GeoIP and banners, in upstream's order.
+//! `on_debug`. Then mxcheck, GeoIP and banners, in upstream's order, and
+//! then, with [`PageReferences`], pHash and LSH (see `page`).
 //!
 //! # DNS health (deviation 20)
 //!
@@ -69,15 +72,20 @@ pub(crate) mod http;
 pub(crate) mod lsh;
 pub(crate) mod net;
 pub(crate) mod options;
+pub(crate) mod page;
 pub(crate) mod phash;
 pub(crate) mod proxy;
 pub(crate) mod py_word;
 pub(crate) mod registration;
 
+pub use browser::{BrowserError, BrowserRegistry};
 pub use geoip::default_geoip_path;
 pub use http::{FetchError, FetchOptions, Page, fetch_page};
 pub use lsh::{ssdeep_compare, ssdeep_hash, tlsh_diff, tlsh_hash, tlsh_score};
 pub use options::{ScanOptions, Tunables};
+pub use page::{
+    LshAlgorithm, PageReferences, ReferencePage, lsh_reference, phash_reference, probe_browser,
+};
 pub use phash::{PHash, PhashError};
 pub(crate) use registration::fill_registration_debug;
 pub use registration::{MAX_WHOIS_AT_ONCE, Registration, fill_registration};
@@ -89,6 +97,7 @@ use banner::NetCx;
 use dns::resolver::{Answer, RType, ResolveError, Resolver, answer_to_list, enrich_nameserver};
 use dns::transport::NsAddr;
 use health::{Health, HealthConfig, RowOutcome, Tag};
+use page::{PageRun, WorkerBrowser};
 use std::net::Ipv4Addr;
 use std::panic::{self, AssertUnwindSafe};
 use std::sync::Arc;
@@ -357,7 +366,14 @@ struct Lanes {
 }
 
 /// The scan was cancelled mid-row.
-struct Cancelled;
+pub(crate) struct Cancelled;
+
+/// What the pipeline needs for the page steps of one row.
+struct PageStep<'a> {
+    run: Option<&'a PageRun>,
+    index: usize,
+    browser: &'a mut WorkerBrowser,
+}
 
 /// How one `resolve` call ended, as the pipeline's `except` clauses sort it.
 enum Lookup {
@@ -433,6 +449,10 @@ struct Ctx<'s> {
     alive: AtomicUsize,
     health: Option<Arc<Health>>,
     on_debug: Debug<'s>,
+    /// The caller's token: browsers are killed, not closed, once it fired.
+    cancel: &'s CancelToken,
+    /// The pHash and LSH steps, if any.
+    page: Option<&'s PageRun>,
 }
 
 impl Ctx<'_> {
@@ -525,7 +545,7 @@ impl Drop for StopOnUnwind<'_, '_> {
 
 /// The calling thread's side: writes final rows back and fires the
 /// callbacks.
-struct Sink<'r, 'c> {
+struct Sink<'r, 'c, 'p> {
     rows: &'r mut [Permutation],
     on_row: Option<&'c mut dyn FnMut(&Permutation)>,
     on_progress: Option<&'c mut dyn FnMut(Progress)>,
@@ -534,9 +554,10 @@ struct Sink<'r, 'c> {
     found: usize,
     paused: bool,
     report: ScanReport,
+    page: Option<&'p PageRun>,
 }
 
-impl Sink<'_, '_> {
+impl Sink<'_, '_, '_> {
     fn progress(&mut self) {
         if let Some(f) = self.on_progress.as_mut() {
             f(Progress {
@@ -573,6 +594,11 @@ impl Sink<'_, '_> {
             *row = new;
             self.report.timeouts += usize::from(done.timeout);
             self.report.not_scanned += usize::from(done.not_scanned);
+            if done.not_scanned
+                && let Some(page) = self.page
+            {
+                page.not_scanned(done.index);
+            }
         }
         self.completed += 1;
         if let Some(f) = self.on_row.as_mut() {
@@ -592,6 +618,8 @@ impl Sink<'_, '_> {
 /// Upstream's `Scanner` threads, as a reusable scanner.
 pub struct Scanner {
     options: ScanOptions,
+    /// `self.url`, for the page steps' `full_uri(domain)`.
+    origin: Url,
     /// `self.url.domain`, for mxcheck.
     origin_domain: String,
     /// The origin's public suffix, for the DNS health recursion check.
@@ -600,6 +628,11 @@ pub struct Scanner {
     /// The GeoIP step's lookup (`options.geoip`), behind a closure so
     /// unit tests can stand in for the database.
     geoip: Option<Box<GeoLookup>>,
+    /// The pHash and LSH references (none by default).
+    page_refs: PageReferences,
+    /// Where the scan's browsers are registered; `None`: a fresh registry
+    /// per scan call.
+    registry: Option<browser::BrowserRegistry>,
     /// Panics while processing this domain (the panic-isolation test).
     #[cfg(test)]
     panic_on: Option<String>,
@@ -678,16 +711,37 @@ impl Scanner {
             .set_upstream_timeouts(options.tunables.dns_timeout(), options.tunables.dns_retries);
         resolver.shuffle_seed = hooks.shuffle_seed;
         Ok(Scanner {
+            origin: origin.clone(),
             origin_domain: origin.domain.clone(),
             origin_tld: crate::tld::domain_tld_with(suffixes, &origin.domain).tld,
             options,
             pool: ResolverPool::new(resolver),
             geoip,
+            page_refs: PageReferences::default(),
+            registry: None,
             #[cfg(test)]
             panic_on: None,
             #[cfg(test)]
             force_inline: false,
         })
+    }
+
+    /// Adds the pHash and LSH steps (see [`PageReferences`]): each scan
+    /// call then compares every row whose A or AAAA lookup answered
+    /// against `refs`. The references come from [`lsh_reference`] and
+    /// [`phash_reference`], so the scanner can be built (and its options
+    /// checked) before they are fetched.
+    pub fn with_page_references(mut self, refs: PageReferences) -> Scanner {
+        self.page_refs = refs;
+        self
+    }
+
+    /// Registers the scan calls' browsers in `registry`, so that the CLI's
+    /// signal handler can kill them (`BrowserRegistry::kill_all`).
+    #[doc(hidden)]
+    pub fn with_browser_registry(mut self, registry: BrowserRegistry) -> Scanner {
+        self.registry = Some(registry);
+        self
     }
 
     /// The health layer of one scan call (none with `strict_parity`).
@@ -734,6 +788,13 @@ impl Scanner {
         let (tx, rx) = mpsc::channel::<Msg>();
         let health = self.health(&snapshot, &stop, &tx).map(Arc::new);
         let threads = self.options.threads.clamp(1, total);
+        // Dropped after the workers: its guard proxy outlives every browser.
+        let page = PageRun::new(
+            &self.options,
+            &self.origin,
+            &self.page_refs,
+            self.registry.as_ref(),
+        );
         let ctx = Ctx {
             snapshot: &snapshot,
             stop,
@@ -742,6 +803,8 @@ impl Scanner {
             alive: AtomicUsize::new(threads),
             health,
             on_debug,
+            cancel,
+            page: page.as_ref(),
         };
         let mut sink = Sink {
             found: rows.iter().filter(|r| r.is_registered()).count(),
@@ -752,6 +815,7 @@ impl Scanner {
             completed: 0,
             paused: false,
             report: ScanReport::default(),
+            page: page.as_ref(),
         };
         #[cfg(test)]
         let inline = self.force_inline;
@@ -829,6 +893,8 @@ impl Scanner {
             main: self.pool.lane(ctx.health.clone()),
             aaaa: self.pool.lane(ctx.health.clone()),
         };
+        // Dropped (its Chrome killed) however the worker ends.
+        let mut browser = WorkerBrowser::default();
         loop {
             pump();
             let Some((index, attempt)) = ctx.next_job(pump) else {
@@ -836,8 +902,13 @@ impl Scanner {
             };
             let original = &ctx.snapshot[index];
             let mut row = original.clone();
+            let page = PageStep {
+                run: ctx.page,
+                index,
+                browser: &mut browser,
+            };
             let result = panic::catch_unwind(AssertUnwindSafe(|| {
-                self.process(&mut row, &lanes, &ctx.stop, ctx.on_debug)
+                self.process(&mut row, &lanes, &ctx.stop, ctx.on_debug, page)
             }));
             match result {
                 Ok(Ok(outcome)) => ctx.finish(index, attempt, row, outcome),
@@ -846,6 +917,8 @@ impl Scanner {
                     break;
                 }
                 Err(payload) => {
+                    // The browser may be mid-command: throw it away.
+                    browser.discard();
                     let msg = panic_message(payload.as_ref());
                     // The user's callback may panic too: that must not
                     // take the worker down with the row (deviation 1).
@@ -858,16 +931,18 @@ impl Scanner {
                 }
             }
         }
+        browser.finish(ctx.cancel);
         pump();
     }
 
-    /// The per-domain pipeline (L1036-1123) on `row`.
+    /// The per-domain pipeline (L1036-1166) on `row`.
     fn process(
         &self,
         row: &mut Permutation,
         lanes: &Lanes,
         cancel: &CancelToken,
         on_debug: Debug<'_>,
+        page: PageStep<'_>,
     ) -> Result<RowOutcome, Cancelled> {
         let domain = row.domain.clone();
         let mut outcome = RowOutcome::default();
@@ -903,6 +978,7 @@ impl Scanner {
         let mut nxdomain = false;
         let mut dns_ns = false;
         let mut dns_a = false;
+        let mut dns_aaaa = false;
         let mut dns_mx = false;
 
         let ns = lookup(&lanes.main, &domain, RType::NS, cancel)?;
@@ -923,7 +999,7 @@ impl Scanner {
             let (a, aaaa) = self.lookup_a_aaaa(lanes, &domain, cancel);
             let (a, aaaa) = (a?, aaaa?);
             dns_a = fill(&mut outcome, &mut row.dns_a, RType::A, a);
-            fill(&mut outcome, &mut row.dns_aaaa, RType::AAAA, aaaa);
+            dns_aaaa = fill(&mut outcome, &mut row.dns_aaaa, RType::AAAA, aaaa);
         }
 
         if !nxdomain && dns_ns {
@@ -979,6 +1055,17 @@ impl Scanner {
                     None => {}
                 }
             }
+        }
+
+        if let Some(run) = page.run {
+            run.process(
+                page.index,
+                row,
+                dns_a || dns_aaaa,
+                page.browser,
+                cancel,
+                on_debug,
+            )?;
         }
 
         Ok(outcome)

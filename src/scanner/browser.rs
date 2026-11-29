@@ -172,6 +172,12 @@ const LIFECYCLE_EVENT: &str = "Page.lifecycleEvent";
 /// How many documents committed during load [`Browser::get`] follows
 /// (ruling R18).
 pub const MAX_FOLLOWS: usize = 8;
+/// How long [`Browser::screenshot`] waits for Chrome's page handler to
+/// follow a navigation into another renderer process.
+const SCREENSHOT_SETTLE: Duration = Duration::from_secs(2);
+/// `Page.captureScreenshot`'s error while the page handler still points at
+/// the previous renderer process.
+const NOT_ATTACHED: &str = "Not attached to an active page";
 /// How long `Page.stopLoading` may take after a page-load timeout.
 const STOP_TIMEOUT: Duration = Duration::from_secs(1);
 /// Browser-level target events kept when they name our target or session.
@@ -198,7 +204,7 @@ impl fmt::Display for BrowserError {
 
 impl std::error::Error for BrowserError {}
 
-fn error(text: impl Into<String>) -> BrowserError {
+pub(crate) fn error(text: impl Into<String>) -> BrowserError {
     BrowserError(text.into())
 }
 
@@ -325,8 +331,9 @@ pub fn standard_locations() -> Vec<PathBuf> {
 
 /// The live browsers of one scan or run: each one's process group and
 /// profile directory, so that [`kill_all`](Self::kill_all) can end them
-/// from any thread. Cloning shares it.
-#[doc(hidden)]
+/// from any thread (a signal handler's, say). Cloning shares it. Callers
+/// that need no such cleanup pass `&BrowserRegistry::default()`: every
+/// browser is killed and removed when dropped anyway.
 #[derive(Clone, Default)]
 pub struct BrowserRegistry {
     inner: Arc<Mutex<Registry>>,
@@ -844,12 +851,17 @@ impl Browser {
     /// Ends the browser gracefully: `Browser.close`, up to 2 s for Chrome
     /// to exit, then the kill and cleanup of `Drop`. Only for a scan that
     /// was not cancelled; otherwise drop it.
-    pub fn close(mut self) {
+    pub fn close(self) {
+        self.close_unless(&CancelToken::new());
+    }
+
+    /// [`close`](Self::close), cut short by `cancel`: once it fires, the
+    /// browser is killed at once (`Drop`).
+    pub(crate) fn close_unless(mut self, cancel: &CancelToken) {
         let deadline = Instant::now() + CLOSE_WAIT;
-        let never = CancelToken::new();
         // Chrome may exit before it replies: wait for the pipe either way.
-        let _ = self.send("Browser.close", json!({}), None, deadline, &never);
-        let _ = self.wait_for(deadline, &never, |st| st.closed.as_ref().map(|_| ()));
+        let _ = self.send("Browser.close", json!({}), None, deadline, cancel);
+        let _ = self.wait_for(deadline, cancel, |st| st.closed.as_ref().map(|_| ()));
     }
 
     /// Chrome's pid, also its process group id.
@@ -975,9 +987,25 @@ impl Browser {
     }
 
     /// A PNG screenshot of the page's viewport (`Page.captureScreenshot`).
+    ///
+    /// Right after a navigation that moved the page into another renderer
+    /// process (one after a Chrome error page, say), Chrome may answer
+    /// `Not attached to an active page` for a moment, though the load
+    /// has fired; the command is then retried every 50 ms for up to 2 s.
     pub fn screenshot(&mut self, cancel: &CancelToken) -> Result<Vec<u8>, BrowserError> {
         use base64::Engine as _;
-        let r = self.call("Page.captureScreenshot", json!({"format": "png"}), cancel)?;
+        let settle = Instant::now() + SCREENSHOT_SETTLE;
+        let r = loop {
+            match self.call("Page.captureScreenshot", json!({"format": "png"}), cancel) {
+                Err(e) if e.0.ends_with(NOT_ATTACHED) && Instant::now() < settle => {
+                    if cancel.is_cancelled() {
+                        return Err(error("cancelled"));
+                    }
+                    thread::sleep(Duration::from_millis(50));
+                }
+                other => break other?,
+            }
+        };
         let data = r["data"]
             .as_str()
             .ok_or_else(|| error("Page.captureScreenshot: no data"))?;

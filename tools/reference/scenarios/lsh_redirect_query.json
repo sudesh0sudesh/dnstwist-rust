@@ -1,0 +1,118 @@
+{
+ "name": "lsh_redirect_query",
+ "origin": "http://ref.test/page?id=1",
+ "rows": [
+  {
+   "fuzzer": "*original",
+   "domain": "ref.test"
+  },
+  {
+   "fuzzer": "addition",
+   "domain": "path.test"
+  },
+  {
+   "fuzzer": "addition",
+   "domain": "query.test"
+  }
+ ],
+ "dns_servers": [
+  {
+   "ref.test NS": {
+    "answer": [
+     "ref.test. 300 IN NS ns.ref.test."
+    ]
+   },
+   "ref.test A": {
+    "answer": [
+     "ref.test. 300 IN A 192.0.2.10"
+    ]
+   },
+   "ref.test AAAA": {
+    "answer": []
+   },
+   "ref.test MX": {
+    "answer": []
+   },
+   "query.test NS": {
+    "answer": [
+     "query.test. 300 IN NS ns.query.test."
+    ]
+   },
+   "query.test A": {
+    "answer": [
+     "query.test. 300 IN A 192.0.2.10"
+    ]
+   },
+   "query.test AAAA": {
+    "answer": []
+   },
+   "query.test MX": {
+    "answer": []
+   },
+   "path.test NS": {
+    "answer": [
+     "path.test. 300 IN NS ns.path.test."
+    ]
+   },
+   "path.test A": {
+    "answer": [
+     "path.test. 300 IN A 192.0.2.10"
+    ]
+   },
+   "path.test AAAA": {
+    "answer": []
+   },
+   "path.test MX": {
+    "answer": []
+   }
+  }
+ ],
+ "whois": {},
+ "connect": {
+  "ref.test:80": {
+   "kind": "http",
+   "response": "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: 3099\r\nConnection: close\r\n\r\n<html><head><title>fallback</title></head><body><p>welcome to login your online help secure the transfer home home your home transfer contact loan branch help secure welcome news support app privacy offers click app verify update to support welcome here loan card verify statement bank app contact card branch click contact transfer bank to home verify support service here support home branch the secure bank password the transfer branch online offers service the password news transfer verify card offers to privacy online verify click statement loan the online transfer statement service bank verify news service statement click the your help branch password welcome help to help click update transfer contact here secure bank loan click support update mobile support your verify the the login service news offers terms click terms login here password welcome password transfer click welcome bank statement service to branch click contact home terms transfer your login contact privacy app mobile privacy statement offers secure statement to verify your account home click bank bank contact update statement secure loan branch here home offers news click verify mobile terms news update password bank privacy transfer offers service help mobile privacy welcome branch transfer support home login here here password news terms branch terms offers offers your click update statement online your update card news help branch card the the terms home offers branch home online welcome home loan login to the password your update welcome terms privacy mobile statement to loan password the card secure support offers your offers welcome terms news bank login news statement secure card here online statement login app news the help secure account branch the app loan click terms app loan here mobile verify click secure service app offers card offers app welcome mobile password privacy password verify online mobile statement transfer verify help welcome support privacy help here verify contact verify login bank mobile branch privacy update privacy the secure online contact your click password home click online service online loan branch account update secure home here click to online password verify welcome branch terms app privacy service help to your service account branch update here transfer secure transfer account offers app loan to login account password privacy service online password update privacy app home contact app app update transfer statement click loan offers account mobile online verify offers bank app mobile the privacy login bank contact loan here login secure click privacy password service login terms offers statement to account card service verify click click home bank privacy offers password click secure offers login your card service privacy app account support online to app click the transfer here online offers contact privacy to account update home home password bank news verify privacy to statement help offers branch update card mobile mobile welcome here help the verify your service home statement app privacy</p><a href=\"/login\">Login</a></body></html>",
+   "routes": {
+    "/page?id=1": {
+     "response": "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: 3090\r\nConnection: close\r\n\r\n<html><head><title>Bank</title></head><body><p>the online news here verify app login your here card transfer mobile verify password home the account contact bank login update your support support account statement branch home online help the help terms help statement login loan update help service the update contact offers your login the terms online mobile support the contact home privacy here terms the help password statement mobile terms login card to contact branch online update help help login the loan statement support statement verify transfer online welcome terms news transfer account card your card click click click card the news branch loan login click card welcome terms bank password the privacy service loan news news welcome contact verify online password service update password here news secure online mobile branch card click password home the branch verify to home update mobile home update support login offers service welcome privacy statement terms help welcome verify here the to contact support your support welcome transfer verify password home welcome help news online mobile here news mobile verify bank click news card your statement verify online contact your secure bank transfer card offers login offers statement statement click home your loan here offers terms home loan news card service terms statement terms welcome click here terms here app here card help click service here help welcome home online card terms bank the login loan transfer bank bank service welcome service verify click app click online bank to online help home online online service statement help your verify the loan help verify transfer update here the service update terms the contact contact loan card card app home card online terms bank service card the your help privacy login to service transfer update loan secure click branch update password support mobile the update app privacy your verify loan offers statement app service bank help loan update your your news help transfer card login password privacy your privacy click contact loan bank service account offers privacy mobile terms news statement login app offers the account app login secure click privacy help secure home support your help secure your bank statement welcome welcome welcome statement offers login the app contact online statement welcome help offers your to transfer loan branch password offers loan home transfer to help update contact loan password the update contact contact bank account account branch account update online news offers update the card support here secure secure to verify service offers the privacy contact transfer secure help help service update your click service terms bank app branch offers card news news transfer the home mobile update login loan account statement loan to verify here password privacy terms transfer help to support welcome branch here privacy app secure terms offers statement login home contact mobile service here update loan service mobile offers welcome news click your statement mobile here the your</p><a href=\"/login\">Login</a></body></html>"
+    },
+    "/page?id=2": {
+     "response": "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: 3102\r\nConnection: close\r\n\r\n<html><head><title>Bank</title></head><body><p>the online news here verify app login your here card transfer mobile verify password home the account contact bank login update your support support account statement branch home online help the help terms help statement login loan update help service the update contact offers your login the terms online mobile support the contact home privacy here terms the help password statement mobile terms login card to contact branch terms update help help login the loan statement support statement verify transfer online welcome terms welcome transfer account card your card click click click card the news branch loan login click card welcome terms bank password the privacy service loan news news welcome contact verify online password service update password here news secure online mobile branch card click password home the branch verify statement home update mobile home update support login offers service welcome privacy statement terms help welcome verify here the to contact support your support welcome transfer verify password home welcome help news online mobile here news mobile verify bank click news card your statement verify online contact your secure bank transfer card offers login account offers statement click support your loan here offers terms home loan news card service terms statement terms welcome click here contact here app here card help click service here help welcome home online card terms bank the login loan transfer bank bank service welcome service verify click app click online bank to welcome help home online online service statement help your verify the loan help verify transfer update your the service update terms the contact contact loan card card app home card online terms bank service card the your help privacy login to service transfer update loan secure click card update password support mobile the update app privacy your verify loan offers statement app service bank help loan update your your news help transfer card login password privacy your privacy click contact loan bank service account offers privacy mobile terms news statement login app offers the account app login secure click privacy help secure home support your help secure your bank statement welcome welcome welcome statement offers login the app contact online statement welcome help offers your to transfer loan branch password offers loan home transfer to help update contact loan password the update contact contact bank account account branch account update online news offers update the card support here secure secure to verify service offers the privacy contact transfer secure help help service update your click service terms bank app service offers card news news transfer the home mobile update login loan account statement loan to verify here password privacy terms transfer help to support welcome branch here privacy app secure terms offers statement login home contact mobile service here update loan service mobile offers welcome news click your statement mobile here the your</p><a href=\"/login\">Login</a></body></html>"
+    },
+    "/page2?id=1": {
+     "response": "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: 3102\r\nConnection: close\r\n\r\n<html><head><title>Bank</title></head><body><p>the online news here verify app login your here card transfer mobile verify password home the account contact bank login update your support support account statement branch home online help the help terms help statement login loan update help service the update contact offers your login the terms online mobile support the contact home privacy here terms the help password statement mobile terms login card to contact branch terms update help help login the loan statement support statement verify transfer online welcome terms welcome transfer account card your card click click click card the news branch loan login click card welcome terms bank password the privacy service loan news news welcome contact verify online password service update password here news secure online mobile branch card click password home the branch verify statement home update mobile home update support login offers service welcome privacy statement terms help welcome verify here the to contact support your support welcome transfer verify password home welcome help news online mobile here news mobile verify bank click news card your statement verify online contact your secure bank transfer card offers login account offers statement click support your loan here offers terms home loan news card service terms statement terms welcome click here contact here app here card help click service here help welcome home online card terms bank the login loan transfer bank bank service welcome service verify click app click online bank to welcome help home online online service statement help your verify the loan help verify transfer update your the service update terms the contact contact loan card card app home card online terms bank service card the your help privacy login to service transfer update loan secure click card update password support mobile the update app privacy your verify loan offers statement app service bank help loan update your your news help transfer card login password privacy your privacy click contact loan bank service account offers privacy mobile terms news statement login app offers the account app login secure click privacy help secure home support your help secure your bank statement welcome welcome welcome statement offers login the app contact online statement welcome help offers your to transfer loan branch password offers loan home transfer to help update contact loan password the update contact contact bank account account branch account update online news offers update the card support here secure secure to verify service offers the privacy contact transfer secure help help service update your click service terms bank app service offers card news news transfer the home mobile update login loan account statement loan to verify here password privacy terms transfer help to support welcome branch here privacy app secure terms offers statement login home contact mobile service here update loan service mobile offers welcome news click your statement mobile here the your</p><a href=\"/login\">Login</a></body></html>"
+    }
+   }
+  },
+  "query.test:80": {
+   "kind": "http",
+   "response": "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: 3095\r\nConnection: close\r\n\r\n<html><head><title>Bank</title></head><body><p>welcome to login your online help secure the transfer home home your home transfer contact loan branch help secure welcome news support app privacy offers click app verify update to support welcome here loan card verify statement bank app contact card branch click contact transfer bank to home verify support service here support home branch the secure bank password the transfer branch online offers service the password news transfer verify card offers to privacy online verify click statement loan the online transfer statement service bank verify news service statement click the your help branch password welcome help to help click update transfer contact here secure bank loan click support update mobile support your verify the the login service news offers terms click terms login here password welcome password transfer click welcome bank statement service to branch click contact home terms transfer your login contact privacy app mobile privacy statement offers secure statement to verify your account home click bank bank contact update statement secure loan branch here home offers news click verify mobile terms news update password bank privacy transfer offers service help mobile privacy welcome branch transfer support home login here here password news terms branch terms offers offers your click update statement online your update card news help branch card the the terms home offers branch home online welcome home loan login to the password your update welcome terms privacy mobile statement to loan password the card secure support offers your offers welcome terms news bank login news statement secure card here online statement login app news the help secure account branch the app loan click terms app loan here mobile verify click secure service app offers card offers app welcome mobile password privacy password verify online mobile statement transfer verify help welcome support privacy help here verify contact verify login bank mobile branch privacy update privacy the secure online contact your click password home click online service online loan branch account update secure home here click to online password verify welcome branch terms app privacy service help to your service account branch update here transfer secure transfer account offers app loan to login account password privacy service online password update privacy app home contact app app update transfer statement click loan offers account mobile online verify offers bank app mobile the privacy login bank contact loan here login secure click privacy password service login terms offers statement to account card service verify click click home bank privacy offers password click secure offers login your card service privacy app account support online to app click the transfer here online offers contact privacy to account update home home password bank news verify privacy to statement help offers branch update card mobile mobile welcome here help the verify your service home statement app privacy</p><a href=\"/login\">Login</a></body></html>",
+   "routes": {
+    "/page?id=1": {
+     "response": "HTTP/1.1 302 Found\r\nLocation: http://ref.test/page?id=2\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+    }
+   }
+  },
+  "path.test:80": {
+   "kind": "http",
+   "response": "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: 3095\r\nConnection: close\r\n\r\n<html><head><title>Bank</title></head><body><p>welcome to login your online help secure the transfer home home your home transfer contact loan branch help secure welcome news support app privacy offers click app verify update to support welcome here loan card verify statement bank app contact card branch click contact transfer bank to home verify support service here support home branch the secure bank password the transfer branch online offers service the password news transfer verify card offers to privacy online verify click statement loan the online transfer statement service bank verify news service statement click the your help branch password welcome help to help click update transfer contact here secure bank loan click support update mobile support your verify the the login service news offers terms click terms login here password welcome password transfer click welcome bank statement service to branch click contact home terms transfer your login contact privacy app mobile privacy statement offers secure statement to verify your account home click bank bank contact update statement secure loan branch here home offers news click verify mobile terms news update password bank privacy transfer offers service help mobile privacy welcome branch transfer support home login here here password news terms branch terms offers offers your click update statement online your update card news help branch card the the terms home offers branch home online welcome home loan login to the password your update welcome terms privacy mobile statement to loan password the card secure support offers your offers welcome terms news bank login news statement secure card here online statement login app news the help secure account branch the app loan click terms app loan here mobile verify click secure service app offers card offers app welcome mobile password privacy password verify online mobile statement transfer verify help welcome support privacy help here verify contact verify login bank mobile branch privacy update privacy the secure online contact your click password home click online service online loan branch account update secure home here click to online password verify welcome branch terms app privacy service help to your service account branch update here transfer secure transfer account offers app loan to login account password privacy service online password update privacy app home contact app app update transfer statement click loan offers account mobile online verify offers bank app mobile the privacy login bank contact loan here login secure click privacy password service login terms offers statement to account card service verify click click home bank privacy offers password click secure offers login your card service privacy app account support online to app click the transfer here online offers contact privacy to account update home home password bank news verify privacy to statement help offers branch update card mobile mobile welcome here help the verify your service home statement app privacy</p><a href=\"/login\">Login</a></body></html>",
+   "routes": {
+    "/page?id=1": {
+     "response": "HTTP/1.1 302 Found\r\nLocation: http://ref.test/page2?id=1\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+    }
+   }
+  }
+ },
+ "geoip_db": null,
+ "options": {
+  "banners": false,
+  "mxcheck": false,
+  "whois": false,
+  "geoip": false,
+  "registered": false,
+  "unregistered": false,
+  "all": false,
+  "format": "json",
+  "lsh": "ssdeep"
+ }
+}

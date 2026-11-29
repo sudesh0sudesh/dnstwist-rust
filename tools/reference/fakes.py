@@ -60,6 +60,8 @@ golden.py ``gen_page``) have only ``connect``.
   - ``whois``: reads one line (the query, CR/LF stripped), sends
     ``whois["<host> <query>"]`` (empty if absent), then closes. ``host`` is
     the endpoint's configured server name, i.e. the host part of its key.
+  - ``refused``: a port with nothing listening (a socket bound to it and
+    never put in the listening state), so a connection to it is refused.
 
 ``NetworkGuard`` replaces the socket entry points the scanner and dnspython
 use, so that nothing but these fakes is reachable (default deny). A
@@ -99,6 +101,7 @@ KIND_FIELDS = {
     "smtp": ({"kind", "greeting", "replies", "stall_after"}, set()),
     "whois": ({"kind"}, set()),
     "proxy": ({"kind"}, set()),
+    "refused": ({"kind"}, set()),
 }
 ROUTE_FIELDS = ({"response"}, {"delay_ms", "stall_after_headers", "body_repeat"})
 TICK = 0.05  # every blocking wait in the fakes is sliced to notice stop()
@@ -425,11 +428,13 @@ class FakeTcp(_Server):
         self.sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         self.sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         self.sock.bind((LOOPBACK, 0))
-        self.sock.listen(16)
+        self.refused = endpoint["kind"] == "refused"
+        if not self.refused:
+            self.sock.listen(16)
         self.sock.settimeout(TICK)
         self.port = self.sock.getsockname()[1]
         self.handler = {"http": self._http, "smtp": self._smtp, "whois": self._whois,
-                        "proxy": self._proxy}[endpoint["kind"]]
+                        "proxy": self._proxy, "refused": None}[endpoint["kind"]]
         self.tls = None
         if endpoint.get("tls"):
             self.tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
@@ -438,8 +443,14 @@ class FakeTcp(_Server):
         self.routes = {}  # the scenario's connect map, for proxies (FakeNet sets it)
 
     def start(self):
-        self.spawn(self._loop)
+        if not self.refused:
+            self.spawn(self._loop)
         return self
+
+    def join(self):
+        super().join()
+        if self.refused:
+            self.sock.close()
 
     def _loop(self):
         try:

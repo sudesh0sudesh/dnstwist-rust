@@ -14,21 +14,30 @@ pub fn fixture(name: &str) -> Value {
     serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap()
 }
 
-/// Scenarios the DNS pipeline alone decides: no banners, mxcheck, WHOIS
-/// or GeoIP (those arrive with later tasks).
+/// A scenario's LSH algorithm (`options.lsh`: `ssdeep` or `tlsh`), if any.
+pub fn lsh(scenario: &Scenario) -> Option<&str> {
+    scenario.json["options"].get("lsh").and_then(Value::as_str)
+}
+
+/// Scenarios the DNS pipeline alone decides: no banners, mxcheck, WHOIS,
+/// GeoIP or LSH.
 pub fn dns_only(scenario: &Scenario) -> bool {
     let o = &scenario.json["options"];
     ["banners", "mxcheck", "whois", "geoip"]
         .iter()
         .all(|k| !o[k].as_bool().unwrap())
+        && lsh(scenario).is_none()
 }
 
 /// Scenarios that add banners or mxcheck to the DNS pipeline, but no
-/// WHOIS or GeoIP.
+/// WHOIS, GeoIP or LSH.
 pub fn net_only(scenario: &Scenario) -> bool {
     let o = &scenario.json["options"];
     let flag = |k: &str| o[k].as_bool().unwrap();
-    (flag("banners") || flag("mxcheck")) && !flag("whois") && !flag("geoip")
+    (flag("banners") || flag("mxcheck"))
+        && !flag("whois")
+        && !flag("geoip")
+        && lsh(scenario).is_none()
 }
 
 fn names_where(keep: impl Fn(&Scenario) -> bool) -> Vec<String> {
@@ -46,6 +55,11 @@ pub fn dns_only_names() -> Vec<String> {
 /// The names of the banner and mxcheck scenarios, sorted.
 pub fn net_only_names() -> Vec<String> {
     names_where(net_only)
+}
+
+/// The names of the LSH scenarios, sorted.
+pub fn lsh_names() -> Vec<String> {
+    names_where(|s| lsh(s).is_some())
 }
 
 /// The names of the WHOIS scenarios, sorted.

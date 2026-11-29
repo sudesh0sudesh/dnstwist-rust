@@ -92,7 +92,6 @@ impl Tunables {
     }
 
     /// `pageload_timeout` as a `Duration`.
-    #[allow(dead_code)] // the scanner's browsers (Task 9)
     pub(crate) fn pageload_timeout(&self) -> Duration {
         seconds(self.pageload_timeout, DEFAULT_PAGELOAD_TIMEOUT)
     }
