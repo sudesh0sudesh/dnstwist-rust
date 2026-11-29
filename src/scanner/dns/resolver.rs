@@ -69,9 +69,12 @@ pub enum ResolveError {
     YxDomain,
     /// The cancel token fired.
     Cancelled,
-    /// `dns.name.from_text` rejected the query name (`EmptyLabel`,
-    /// `LabelTooLong`, `NameTooLong`). Scanner rows never get here: they
-    /// all pass `valid_fqdn`.
+    /// `dns.name.from_text` rejected the query name before any query:
+    /// `EmptyLabel`, `LabelTooLong`, `NameTooLong` or `BadEscape` (see
+    /// [`labels_from_text`]). Any other ASCII text is queried as is, even
+    /// labels hickory's own parser refuses (`x.-ab`). Scanner rows never
+    /// get here: `valid_fqdn` caps labels at 63 and names at 253. Non-ASCII
+    /// text (IDNA in dnspython) is also `BadName`; rows are ASCII.
     BadName,
 }
 
@@ -349,12 +352,81 @@ fn sleep(d: Duration, cancel: &CancelToken) -> Result<(), ResolveError> {
     }
 }
 
-/// `dns.name.from_text(text)` made absolute, or `None` where dnspython
-/// raises (empty label, label over 63 bytes, name over 255 bytes).
+/// `dns.name.from_text(text)` for ASCII text (name.py L1073-1160), then
+/// made absolute and checked like `Name.__init__` (`_validate_labels`,
+/// L352-377). Returns the labels without the root label, or `None` where
+/// dnspython raises:
+///
+/// - `BadEscape`: `\` at the end, a `\DDD` with a non-digit after the
+///   first digit, or a value over 255;
+/// - `EmptyLabel`: a `.` that ends an empty label, except the name `.`;
+/// - `LabelTooLong`: a label over 63 bytes after escape processing;
+/// - `NameTooLong`: over 255 bytes on the wire, root label included.
+///
+/// `@` is the empty name, so it becomes the root. Nothing else is
+/// checked: any byte may sit in a label. Non-ASCII text goes through IDNA
+/// in dnspython; it is `None` here.
+pub(crate) fn labels_from_text(text: &str) -> Option<Vec<Vec<u8>>> {
+    if !text.is_ascii() {
+        return None;
+    }
+    let text = if text == "@" { "" } else { text };
+    let mut labels: Vec<Vec<u8>> = Vec::new();
+    if text == "." {
+        return Some(labels);
+    }
+    let mut label = Vec::new();
+    let (mut escaping, mut edigits, mut total) = (false, 0, 0u32);
+    for &c in text.as_bytes() {
+        if escaping {
+            if edigits == 0 {
+                if c.is_ascii_digit() {
+                    total = u32::from(c - b'0');
+                    edigits += 1;
+                } else {
+                    label.push(c);
+                    escaping = false;
+                }
+            } else {
+                if !c.is_ascii_digit() {
+                    return None;
+                }
+                total = total * 10 + u32::from(c - b'0');
+                edigits += 1;
+                if edigits == 3 {
+                    label.push(u8::try_from(total).ok()?);
+                    escaping = false;
+                }
+            }
+        } else if c == b'.' {
+            if label.is_empty() {
+                return None;
+            }
+            labels.push(std::mem::take(&mut label));
+        } else if c == b'\\' {
+            (escaping, edigits, total) = (true, 0, 0);
+        } else {
+            label.push(c);
+        }
+    }
+    if escaping {
+        return None;
+    }
+    if !label.is_empty() {
+        labels.push(label);
+    }
+    // `_validate_labels` on the absolute name (the root label counts 1).
+    let wire: usize = labels.iter().map(|l| l.len() + 1).sum::<usize>() + 1;
+    if labels.iter().any(|l| l.len() > 63) || wire > 255 {
+        return None;
+    }
+    Some(labels)
+}
+
+/// [`labels_from_text`] as a hickory name. The labels go in as raw bytes,
+/// which skips hickory's own character rules (it refuses `x.-ab`).
 fn name_from_text(text: &str) -> Option<Name> {
-    let mut name = Name::from_ascii(text).ok()?;
-    name.set_fqdn(true);
-    Some(name)
+    Name::from_labels(labels_from_text(text)?).ok()
 }
 
 /// The state of one resolution: dnspython `_Resolution` (L637-904).
@@ -748,7 +820,7 @@ pub fn parse_resolv_conf(text: &str) -> Result<ResolvConf, ScanError> {
 /// `dns.name.from_text` failing is an exception out of `Resolver()`.
 /// Non-ASCII names go through IDNA in dnspython and are not checked here.
 fn check_name(text: &str) -> Result<(), ScanError> {
-    if text.is_ascii() && name_from_text(text).is_none() {
+    if text.is_ascii() && labels_from_text(text).is_none() {
         return Err(ScanError::NoResolvers);
     }
     Ok(())
@@ -788,11 +860,12 @@ pub(crate) fn enrich_nameserver(text: &str) -> Option<NsAddr> {
             (IpAddr::V6(v6), scope) => SocketAddr::V6(SocketAddrV6::new(v6, 53, 0, scope)),
         }));
     }
-    (url_scheme(text).as_deref() == Some("https")).then(|| NsAddr::Doh(text.to_string()))
+    (url_scheme(text)? == "https").then(|| NsAddr::Doh(text.to_string()))
 }
 
 /// `dns.inet.is_address`: a dotted quad (no leading zeros), or IPv6 with an
-/// optional `%scope` (ignored by the check). The scope becomes the socket's
+/// optional `%scope` (ignored by the check; a second `%` is a SyntaxError
+/// in `dns.ipv6.inet_aton`). The scope becomes the socket's
 /// scope id as getaddrinfo would resolve it; an unknown interface gets 0,
 /// so the send fails with an OSError and the server leaves the mix, as
 /// dnspython's getaddrinfo failure does.
@@ -801,6 +874,7 @@ fn parse_address(text: &str) -> Option<(IpAddr, u32)> {
         return Some((IpAddr::V4(v4), 0));
     }
     let (addr, scope) = match text.split_once('%') {
+        Some((_, scope)) if scope.contains('%') => return None,
         Some((addr, scope)) => (addr, Some(scope)),
         None => (text, None),
     };
@@ -817,14 +891,97 @@ fn interface_index(name: &str) -> u32 {
     unsafe { libc::if_nametoindex(cname.as_ptr()) }
 }
 
-/// `urllib.parse.urlparse(text).scheme`: the text before the first `:`
-/// when it starts with an ASCII letter and holds only letters, digits,
-/// `+`, `-` and `.`; lower-cased.
+/// `urllib.parse.urlparse(text).scheme` as Python 3.12.16's `urlsplit`
+/// computes it: `None` where it raises ValueError (which
+/// `_enrich_nameservers` turns into its own ValueError), else the scheme,
+/// lower-cased (`""` when there is none).
+///
+/// The scheme is the text before the first `:` when it starts with an
+/// ASCII letter and holds only letters, digits, `+`, `-` and `.`. A
+/// `//netloc` (up to the first `/`, `?` or `#`) must not have one bracket
+/// without the other, a bracketed host must pass `_check_bracketed_netloc`,
+/// and a non-ASCII netloc must pass `_checknetloc`.
 fn url_scheme(text: &str) -> Option<String> {
-    let (scheme, _) = text.split_once(':')?;
-    let mut chars = scheme.chars();
-    let first = chars.next()?;
-    (first.is_ascii_alphabetic()
-        && chars.all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.')))
-    .then(|| scheme.to_ascii_lowercase())
+    // lstrip(C0 control or space), then drop tab, CR and LF anywhere.
+    let url: String = text
+        .trim_start_matches(|c: char| c <= ' ')
+        .chars()
+        .filter(|c| !matches!(c, '\t' | '\r' | '\n'))
+        .collect();
+    let mut scheme = String::new();
+    let mut rest = url.as_str();
+    if let Some(i) = url.find(':') {
+        let candidate = &url[..i];
+        let mut chars = candidate.chars();
+        if chars.next().is_some_and(|c| c.is_ascii_alphabetic())
+            && chars.all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'))
+        {
+            scheme = candidate.to_ascii_lowercase();
+            rest = &url[i + 1..];
+        }
+    }
+    if let Some(after) = rest.strip_prefix("//") {
+        let end = after.find(['/', '?', '#']).unwrap_or(after.len());
+        let netloc = &after[..end];
+        let (open, close) = (netloc.contains('['), netloc.contains(']'));
+        if open != close || (open && !bracketed_netloc_ok(netloc)) || !netloc_ok(netloc) {
+            return None;
+        }
+    }
+    Some(scheme)
+}
+
+/// `_check_bracketed_netloc` and `_check_bracketed_host`.
+fn bracketed_netloc_ok(netloc: &str) -> bool {
+    let host_port = netloc.rsplit_once('@').map_or(netloc, |(_, h)| h);
+    let host = match host_port.split_once('[') {
+        Some((before, bracketed)) => {
+            // No data before the bracket, nor between it and the port.
+            if !before.is_empty() {
+                return false;
+            }
+            let (host, port) = bracketed.split_once(']').unwrap_or((bracketed, ""));
+            if !port.is_empty() && !port.starts_with(':') {
+                return false;
+            }
+            host
+        }
+        None => host_port.split_once(':').map_or(host_port, |(h, _)| h),
+    };
+    if let Some(future) = host.strip_prefix('v') {
+        // r"\Av[a-fA-F0-9]+\..+\Z"
+        let Some((hex, tail)) = future.split_once('.') else {
+            return false;
+        };
+        return !hex.is_empty()
+            && hex.chars().all(|c| c.is_ascii_hexdigit())
+            && !tail.is_empty()
+            && !tail.contains('\n');
+    }
+    // ipaddress.ip_address: IPv4 is refused in brackets; IPv6 may carry a
+    // non-empty `%scope` without a second `%`.
+    if host.parse::<Ipv4Addr>().is_ok() {
+        return false;
+    }
+    let addr = match host.split_once('%') {
+        Some((_, scope)) if scope.is_empty() || scope.contains('%') => return false,
+        Some((addr, _)) => addr,
+        None => host,
+    };
+    addr.parse::<Ipv6Addr>().is_ok()
+}
+
+/// `_checknetloc`: a non-ASCII netloc whose NFKC form gains one of
+/// `/ ? # @ :` is refused.
+fn netloc_ok(netloc: &str) -> bool {
+    use unicode_normalization::UnicodeNormalization;
+    if netloc.is_ascii() {
+        return true;
+    }
+    let n: String = netloc
+        .chars()
+        .filter(|c| !matches!(c, '@' | ':' | '#' | '?'))
+        .collect();
+    let normalized: String = n.nfkc().collect();
+    n == normalized || !normalized.contains(['/', '?', '#', '@', ':'])
 }

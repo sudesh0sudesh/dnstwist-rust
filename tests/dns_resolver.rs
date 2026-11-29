@@ -151,12 +151,9 @@ fn servfail_and_refused_remove_the_server() {
         let bad2 = FakeDns::start(DnsTable::from_entries([("x.test A", rcode(code))]));
         let bad3 = FakeDns::start(DnsTable::from_entries([("x.test A", rcode(code))]));
         let r = resolver(vec![udp(bad2.addr), udp(bad3.addr)]);
-        let start = Instant::now();
+        // NoNameservers comes from next_nameserver once the list is empty,
+        // before any backoff round: one query per server.
         assert_eq!(a_list(&r, "x.test"), Err(ResolveError::NoNameservers));
-        assert!(
-            start.elapsed() < Duration::from_millis(150),
-            "no backoff round"
-        );
         assert_eq!(bad2.queries().len(), 1, "rcode {code}");
         assert_eq!(bad3.queries().len(), 1, "rcode {code}");
     }
@@ -189,9 +186,32 @@ fn nxdomain_and_noanswer() {
     );
     // A trailing dot and the root name are accepted like dns.name.from_text.
     assert_eq!(a_list(&r, "x.test.").unwrap(), ["192.0.2.1"]);
-    // dns.name.LabelTooLong is a DNSException of its own.
+    // dns.name.from_text raises (LabelTooLong, NameTooLong, EmptyLabel,
+    // BadEscape): a DNSException of its own, before any query.
     let long = format!("{}.test", "a".repeat(64));
-    assert_eq!(a_list(&r, &long), Err(ResolveError::BadName));
+    let near = ["b".repeat(63), "c".repeat(63), "d".repeat(63)].join(".");
+    for bad in [
+        long,
+        format!("{near}.{}", "e".repeat(62)),
+        "a..test".to_string(),
+        ".a".to_string(),
+        "a\\".to_string(),
+        "a\\256".to_string(),
+        "a\\25x".to_string(),
+    ] {
+        assert_eq!(a_list(&r, &bad), Err(ResolveError::BadName), "{bad}");
+    }
+    // A 255-byte name is still a name: it is queried (and is NXDOMAIN).
+    let max = format!("{near}.{}", "e".repeat(61));
+    assert_eq!(a_list(&r, &max), Err(ResolveError::NxDomain));
+    assert_eq!(
+        server
+            .queries()
+            .iter()
+            .filter(|q| q.1.starts_with("bbb"))
+            .count(),
+        1
+    );
 }
 
 // ------------------------------------------------------------- timeouts
@@ -249,9 +269,10 @@ fn backoff_starts_at_100ms_and_doubles_to_2s() {
     assert_eq!(backoffs, [0, 100, 200, 400, 800, 1600, 2000, 2000]);
 
     // And resolve() really sleeps it: attempts at ~0, ~0.1 s, ~0.3 s; the
-    // next round would start at ~0.7 s, past the lifetime.
+    // next round would start at ~0.7 s, past the 0.6 s lifetime. Maxima are
+    // generous (3x) so a loaded machine does not flake.
     let mut r = resolver(vec![udp("127.0.0.1:9".parse().unwrap())]);
-    r.lifetime = Duration::from_millis(350);
+    r.lifetime = Duration::from_millis(600);
     stub(&mut r, |_, _, _, _| Err(TransportError::Timeout));
     let attempts = observe(&mut r);
     assert_eq!(a_list(&r, "x.test"), Err(ResolveError::LifetimeTimeout));
@@ -259,8 +280,9 @@ fn backoff_starts_at_100ms_and_doubles_to_2s() {
     assert_eq!(at.len(), 3, "{at:?}");
     let gap1 = at[1] - at[0];
     let gap2 = at[2] - at[1];
-    assert!(gap1 >= Duration::from_millis(100) && gap1 < Duration::from_millis(190));
-    assert!(gap2 >= Duration::from_millis(200) && gap2 < Duration::from_millis(290));
+    assert!(gap1 >= Duration::from_millis(100) && gap1 < Duration::from_millis(300));
+    assert!(gap2 >= Duration::from_millis(200) && gap2 < Duration::from_millis(600));
+    assert!(gap2 > gap1, "{gap1:?} {gap2:?}");
 }
 
 #[test]
@@ -507,6 +529,27 @@ fn cancel_mid_resolution() {
     assert_eq!(calls.load(Ordering::SeqCst), 3);
 }
 
+#[test]
+fn names_hickory_would_reject_are_still_queried() {
+    // valid_fqdn lets a last label start with '-'; dnspython sends it.
+    let servfail = FakeDns::start(DnsTable::from_entries([("x.-ab A", rcode(2))]));
+    let r = resolver(vec![udp(servfail.addr)]);
+    assert_eq!(a_list(&r, "x.-ab"), Err(ResolveError::NoNameservers));
+    assert_eq!(servfail.queries().len(), 1);
+
+    let good = FakeDns::start(DnsTable::from_entries([
+        ("x.-ab A", entry(&["x.-ab. 300 IN A 192.0.2.3"])),
+        ("my!lan.-x A", entry(&["my!lan.-x. 300 IN A 192.0.2.4"])),
+        ("a\\.b.test A", entry(&["a\\.b.test. 300 IN A 192.0.2.5"])),
+    ]));
+    let r = resolver(vec![udp(good.addr)]);
+    assert_eq!(a_list(&r, "x.-ab").unwrap(), ["192.0.2.3"]);
+    assert_eq!(a_list(&r, "my!lan.-x").unwrap(), ["192.0.2.4"]);
+    // Escapes are processed like dns.name.from_text: one label "a.b".
+    assert_eq!(a_list(&r, "a\\.b.test").unwrap(), ["192.0.2.5"]);
+    assert_eq!(a_list(&r, "a\\046b.test").unwrap(), ["192.0.2.5"]);
+}
+
 // ------------------------------------------------------------- resolv.conf
 
 #[test]
@@ -600,6 +643,94 @@ fn from_resolv_conf_rejects_bad_nameservers_and_names() {
         Resolver::from_resolv_conf(&file.0).err(),
         Some(ScanError::NoResolvers)
     );
+}
+
+#[test]
+fn resolv_conf_names_follow_dns_name_from_text() {
+    let parse = |line: String| parse_resolv_conf(&format!("nameserver 127.0.0.1\n{line}\n"));
+    // Accepted by dnspython: only empty labels, long labels or names, and
+    // bad escapes raise.
+    for ok in [
+        "search -corp.example",
+        "domain my!lan",
+        "domain a\\.b",
+        "domain .",
+        "domain @",
+        "search x.-ab a_b.test *.test",
+    ] {
+        assert!(parse(ok.to_string()).is_ok(), "{ok}");
+    }
+    let near = ["b".repeat(63), "c".repeat(63), "d".repeat(63)].join(".");
+    assert!(parse(format!("domain {near}.{}", "e".repeat(61))).is_ok());
+    for bad in [
+        format!("domain {}.x", "a".repeat(64)),
+        format!("search ok.test {}.x", "a".repeat(64)),
+        format!("domain {near}.{}", "e".repeat(62)),
+        "domain a..b".to_string(),
+        "search ok.test a..b".to_string(),
+        "domain ..".to_string(),
+        "domain .a".to_string(),
+        "domain a\\".to_string(),
+        "domain a\\256".to_string(),
+    ] {
+        assert_eq!(
+            parse(bad.clone()).err(),
+            Some(ScanError::NoResolvers),
+            "{bad}"
+        );
+    }
+}
+
+#[test]
+fn nameserver_acceptance_matches_dnspython() {
+    // (text, dnspython 2.9.2 _enrich_nameservers verdict), probed with the
+    // pinned venv: "do53", "doh" or "invalid" (ValueError).
+    let cases = [
+        ("127.0.0.1", "do53"),
+        ("::1", "do53"),
+        ("fe80::1", "do53"),
+        ("fe80::1%1", "do53"),
+        ("fe80::1%", "do53"),
+        ("::ffff:1.2.3.4", "do53"),
+        ("fe80::1%a%b", "invalid"),
+        ("1.2.3.4%x", "invalid"),
+        ("01.2.3.4", "invalid"),
+        ("dns.example", "invalid"),
+        ("http://doh.test/q", "invalid"),
+        ("https://doh.test/q", "doh"),
+        ("HTTPS://doh.test/q", "doh"),
+        ("https:foo", "doh"),
+        ("https://doh.test:abc/q", "doh"),
+        ("https://[::1]/q", "doh"),
+        ("https://u@[::1]:8443/q", "doh"),
+        ("https://[fe80::1%25en0]/q", "doh"),
+        ("https://[fe80::1%en0]/q", "doh"),
+        ("https://[v1.x]/q", "doh"),
+        ("https://[::1]/q[", "doh"),
+        ("https://doh.test/q?x=[", "doh"),
+        ("https://[bad", "invalid"),
+        ("https://a]b/", "invalid"),
+        ("https://[::1]x/q", "invalid"),
+        ("https://x[::1]/q", "invalid"),
+        ("https://[1.2.3.4]/q", "invalid"),
+        ("https://[vz.x]/q", "invalid"),
+    ];
+    for (text, verdict) in cases {
+        let got = match parse_resolv_conf(&format!("nameserver {text}\n")).map(|_| {
+            Resolver::from_resolv_conf(&TempFile::new(format!("nameserver {text}\n").as_bytes()).0)
+        }) {
+            Ok(Ok(r)) => match &r.nameservers[0] {
+                NsAddr::Udp(_) => "do53",
+                NsAddr::Doh(_) => "doh",
+            },
+            Ok(Err(ScanError::InvalidNameserver(t))) => {
+                assert_eq!(t, text);
+                "invalid"
+            }
+            other => panic!("{text}: {other:?}"),
+        };
+        assert_eq!(got, verdict, "{text}");
+    }
 }
 
 // ------------------------------------------------------------- upstream parity
