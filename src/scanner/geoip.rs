@@ -29,7 +29,7 @@ pub fn default_geoip_path() -> PathBuf {
 }
 
 /// [`default_geoip_path`] over a given variable and executable.
-fn geoip_path_from(var: Option<OsString>, exe: Option<PathBuf>) -> PathBuf {
+pub(crate) fn geoip_path_from(var: Option<OsString>, exe: Option<PathBuf>) -> PathBuf {
     if let Some(path) = var {
         return PathBuf::from(path);
     }

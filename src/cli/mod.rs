@@ -1,24 +1,33 @@
 //! Implementation of the dnstwist-rust binary. Not part of the library's
 //! public API; not covered by semver.
 //!
-//! Command-line entry point: upstream `run()` (L1250-1470).
+//! Command-line entry point: upstream `run()` (L1250-1470). The option
+//! checks are the library's ([`validate_pre_output`] and
+//! [`validate_post_output`]); this module parses argv, prints, and opens
+//! `-o` between the two steps as upstream does.
 
 pub mod args;
 
 pub use args::{Args, Parsed, default_threads, default_useragent, help_text, python_platform};
 
 use crate::format::Format;
-use crate::fuzzer::{ALL_FUZZERS, Fuzzer, InputError, read_dictionary, read_tld_dictionary};
-use crate::py::{os_reason, read_text_file};
-use crate::tld::SuffixList;
-use crate::url::Url;
+use crate::py::os_reason;
+use crate::run::{Error, Options, validate_post_output, validate_pre_output};
+use crate::scanner::geoip::geoip_path_from;
+use crate::scanner::{ScanError, Tunables};
 use std::collections::HashMap;
+use std::ffi::OsString;
 use std::fs::{File, OpenOptions};
 use std::io::{self, IsTerminal, Write};
-use std::path::Path;
+use std::path::PathBuf;
 
 /// `os.devnull`, which upstream opens in `'w'` mode rather than `'x'`.
 const DEVNULL: &str = "/dev/null";
+
+/// Upstream's `parser.error` when `--geoip` has no usable database
+/// (L1446-1448).
+const GEOIP_MISSING: &str =
+    "missing geoip2 library or database file (check $GEOLITE2_MMDB environment variable)";
 
 /// How `run` ends early.
 enum Exit {
@@ -37,6 +46,21 @@ impl From<io::Error> for Exit {
             Exit::Pipe
         } else {
             Exit::Fail(format!("error: {}", os_reason(&e)))
+        }
+    }
+}
+
+impl From<Error> for Exit {
+    /// Option errors are a `parser.error`: an unreadable list or PSL file
+    /// too (its path displays as typed, so the message names the
+    /// argument), and a GeoIP database that cannot be opened, with
+    /// upstream's message.
+    fn from(e: Error) -> Exit {
+        match e {
+            Error::Usage(msg) => Exit::Usage(msg),
+            Error::Input(e) => Exit::Usage(e.to_string()),
+            Error::Scan(ScanError::GeoipDatabase(_)) => Exit::Usage(GEOIP_MISSING.to_string()),
+            other => Exit::Fail(format!("error: {other}")),
         }
     }
 }
@@ -88,41 +112,49 @@ fn given(o: &Option<String>) -> Option<&str> {
     o.as_deref().filter(|s| !s.is_empty())
 }
 
-/// Upstream's `--nameservers` checks, plus IPv6 (deviation 13).
-fn valid_nameserver(addr: &str) -> bool {
-    // `$` also matches before a final newline.
-    let a = addr.strip_suffix('\n').unwrap_or(addr);
-    // ^https://[a-z0-9.-]{4,253}/dns-query$
-    if let Some(host) = a
-        .strip_prefix("https://")
-        .and_then(|r| r.strip_suffix("/dns-query"))
-        && (4..=253).contains(&host.len())
-        && host
-            .bytes()
-            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'.' || b == b'-')
-    {
-        return true;
-    }
-    // ^((25[0-5]|(2[0-4]|1\d|[1-9]|)\d)(\.(?!$)|$)){4}$
-    let octets: Vec<&str> = a.split('.').collect();
-    let octet = |o: &str| {
-        (1..=3).contains(&o.len())
-            && o.bytes().all(|b| b.is_ascii_digit())
-            && (o.len() == 1 || !o.starts_with('0'))
-            && o.parse::<u16>().is_ok_and(|n| n <= 255)
+/// The library options for a parsed command line, with the environment's
+/// tunables and GeoIP database path (`$GEOLITE2_MMDB`). The deprecated
+/// `--ssdeep` and `--ssdeep-url` are not applied here: `run` applies them,
+/// with their warnings, where upstream does.
+#[doc(hidden)]
+pub fn options_from_args(args: &Args, env: &HashMap<String, String>) -> Options {
+    let path = |s: &Option<String>| given(s).map(PathBuf::from);
+    let mut o = Options::new(args.domain.clone());
+    o.fuzzers = args.fuzzers.clone();
+    o.dictionary = path(&args.dictionary);
+    o.tld = path(&args.tld);
+    o.psl_file = path(&args.psl_file);
+    o.registered = args.registered;
+    o.unregistered = args.unregistered;
+    o.all = args.all;
+    o.whois = args.whois;
+    o.format = Some(args.format.clone());
+    o.lsh = args.lsh.clone();
+    o.lsh_url = args.lsh_url.clone();
+    o.phash = args.phash;
+    o.phash_url = args.phash_url.clone();
+    o.screenshots = path(&args.screenshots);
+    let scan = &mut o.scan;
+    // Below 1 fails validation, as 0 does.
+    scan.threads = if args.threads < 1 {
+        0
+    } else {
+        usize::try_from(args.threads).unwrap_or(usize::MAX)
     };
-    if octets.len() == 4 && octets.iter().all(|o| octet(o)) {
-        return true;
-    }
-    addr.parse::<std::net::Ipv6Addr>().is_ok()
-}
-
-impl From<InputError> for Exit {
-    /// A list or PSL file that could not be read is a `parser.error`. A
-    /// `&str` path displays as typed, so the message names the argument.
-    fn from(e: InputError) -> Exit {
-        Exit::Usage(e.to_string())
-    }
+    scan.nameservers = given(&args.nameservers)
+        .map(|list| list.split(',').map(str::to_string).collect())
+        .unwrap_or_default();
+    scan.geoip = args.geoip.then(|| {
+        geoip_path_from(
+            env.get("GEOLITE2_MMDB").map(OsString::from),
+            std::env::current_exe().ok(),
+        )
+    });
+    scan.banners = args.banners;
+    scan.mxcheck = args.mxcheck;
+    scan.useragent = args.useragent.clone();
+    scan.tunables = Tunables::from_lookup(|name| env.get(name).cloned());
+    o
 }
 
 /// Run the CLI. Returns the exit status.
@@ -189,95 +221,28 @@ fn run_inner(
         }
         Err(msg) => return Err(Exit::Usage(msg)),
     };
-    let mut args = args;
-    let usage = |msg: &str| Err(Exit::Usage(msg.to_string()));
+    let mut options = options_from_args(&args, env);
 
-    if args.registered && args.unregistered {
-        return usage("arguments --registered and --unregistered are mutually exclusive");
-    }
-    if args.ssdeep {
-        let _ = writeln!(
-            stderr,
-            "WARNING: argument --ssdeep is deprecated, use --lsh ssdeep instead"
-        );
-        args.lsh = Some("ssdeep".to_string());
-    }
-    if given(&args.ssdeep_url).is_some() {
-        let _ = writeln!(
-            stderr,
-            "WARNING: argument --ssdeep-url is deprecated, use --lsh-url instead"
-        );
-        args.lsh_url = args.ssdeep_url.clone();
-    }
-    if given(&args.lsh).is_none() && given(&args.lsh_url).is_some() {
-        return usage("argument --lsh-url requires --lsh");
-    }
-    if !args.phash {
-        if given(&args.phash_url).is_some() {
-            return usage("argument --phash-url requires --phash");
-        }
-        if given(&args.screenshots).is_some() {
-            return usage("argument --screenshots requires --phash");
-        }
-    }
-    if !["cli", "csv", "json", "list"].contains(&args.format.as_str()) {
-        return usage("invalid output format (choose from cli, csv, json, list)");
-    }
-    if args.threads < 1 {
-        return usage("number of threads must be greater than zero");
-    }
-
-    let mut fuzzers: Vec<String> = Vec::new();
-    if let Some(list) = given(&args.fuzzers) {
-        // `set(split(','))` de-duplicates before stripping.
-        for name in list.split(',') {
-            let name = args::fuzzer_name(name);
-            if !fuzzers.contains(&name) {
-                fuzzers.push(name);
-            }
-        }
-        let has = |f: &str| fuzzers.iter().any(|x| x == f);
-        if given(&args.dictionary).is_some() && !has("dictionary") {
-            return usage(
-                "argument --dictionary cannot be used with selected fuzzing algorithms (consider enabling fuzzer: dictionary)",
+    // Upstream warns about the deprecated flags right after the
+    // --registered/--unregistered check, before every other one.
+    if !(options.registered && options.unregistered) {
+        if args.ssdeep {
+            let _ = writeln!(
+                stderr,
+                "WARNING: argument --ssdeep is deprecated, use --lsh ssdeep instead"
             );
+            options.lsh = Some("ssdeep".to_string());
         }
-        if given(&args.tld).is_some() && !has("tld-swap") {
-            return usage(
-                "argument --tld cannot be used with selected fuzzing algorithms (consider enabling fuzzer: tld-swap)",
+        if given(&args.ssdeep_url).is_some() {
+            let _ = writeln!(
+                stderr,
+                "WARNING: argument --ssdeep-url is deprecated, use --lsh-url instead"
             );
-        }
-        if !fuzzers.iter().all(|f| ALL_FUZZERS.contains(&f.as_str())) {
-            return Err(Exit::Usage(format!(
-                "argument --fuzzers takes a comma-separated list with at least one of the following: {}",
-                ALL_FUZZERS.join(" ")
-            )));
+            options.lsh_url = args.ssdeep_url.clone();
         }
     }
 
-    if let Some(list) = given(&args.nameservers)
-        && let Some(bad) = list.split(',').find(|a| !valid_nameserver(a))
-    {
-        return Err(Exit::Usage(format!("invalid nameserver: {bad}")));
-    }
-
-    let dictionary = match given(&args.dictionary) {
-        Some(path) => read_dictionary(Path::new(path))?,
-        None => Vec::new(),
-    };
-    let tld = match given(&args.tld) {
-        Some(path) => read_tld_dictionary(Path::new(path))?,
-        None => Vec::new(),
-    };
-    // Deviation 14: read right after `--tld`.
-    let suffix_list = match given(&args.psl_file) {
-        Some(path) => {
-            let text = read_text_file(Path::new(path))
-                .map_err(|e| InputError::from_read(e, path.to_string()))?;
-            Some(SuffixList::parse(&text))
-        }
-        None => None,
-    };
+    let prepared = validate_pre_output(&options)?;
 
     let mut output: Option<File> = None;
     if let Some(path) = given(&args.output) {
@@ -292,37 +257,11 @@ fn run_inner(
         );
     }
 
-    if given(&args.lsh).is_some() {
-        // Plan 2: the ssdeep / py-tlsh availability checks.
-        if let Some(url) = given(&args.lsh_url) {
-            Url::parse(url).map_err(|_| Exit::Usage(format!("invalid domain name: {url}")))?;
-        }
-    }
-    if args.phash || given(&args.screenshots).is_some() {
-        // Plan 3: the headless browser probe, the --screenshots access
-        // check and --phash-url parsing. Accepted for now.
-    }
-    if args.geoip {
-        // Plan 2: the GeoIP database check. Accepted for now.
-    }
-
-    let url = Url::parse(&args.domain)
-        .map_err(|_| Exit::Usage(format!("invalid domain name: {}", args.domain)))?;
-
-    let list = suffix_list
-        .as_ref()
-        .unwrap_or_else(|| SuffixList::embedded());
-    let mut fuzz = Fuzzer::with_suffix_list(list, &url.domain, &dictionary, &tld)
-        .map_err(|_| Exit::Usage(format!("invalid domain name: {}", args.domain)))?;
-    fuzz.generate(&fuzzers);
-    if fuzz.domains().is_empty() {
-        return usage(
-            "selected fuzzing algorithms do not generate any permutations for provided input domain",
-        );
-    }
+    let validated = validate_post_output(&options, prepared)?;
+    let rows = validated.generate()?;
 
     if args.format == "list" {
-        let text = format!("{}\n", Format::new(fuzz.domains()).list());
+        let text = format!("{}\n", Format::new(&rows).list());
         match output.as_mut() {
             Some(file) => file
                 .write_all(text.as_bytes())
@@ -332,7 +271,7 @@ fn run_inner(
         return Ok(());
     }
 
-    // Plan 2 replaces this with the scan.
+    // Task 10 replaces this with the scan.
     Err(Exit::Fail(
         "error: scanning is not available yet".to_string(),
     ))

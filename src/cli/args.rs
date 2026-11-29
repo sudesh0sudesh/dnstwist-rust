@@ -7,7 +7,7 @@
 //! alternately, left to right, so errors surface in argparse's order.
 
 use crate::VERSION;
-use crate::py::{py_int, py_lower, strip as py_strip};
+use crate::py::{py_int, strip as py_strip};
 
 /// Parsed command line. Plan 2 consumes these fields.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -46,24 +46,22 @@ pub enum Parsed {
     Version,
 }
 
-/// `Mozilla/5.0 ({platform} 64-bit) dnstwist/20250130`.
+/// `Mozilla/5.0 ({platform} 64-bit) dnstwist/20250130` on 64-bit builds:
+/// the library's default (`ScanOptions::default().useragent` on this
+/// build's platform).
 pub fn default_useragent(platform: &str) -> String {
-    format!("Mozilla/5.0 ({platform} 64-bit) dnstwist/{VERSION}")
+    crate::scanner::options::useragent_for(platform)
 }
 
-/// `min(32, os.cpu_count() + 4)`.
+/// `min(32, os.cpu_count() + 4)`: the library's default
+/// (`ScanOptions::default().threads`).
 pub fn default_threads() -> usize {
-    let cpus = std::thread::available_parallelism().map_or(1, |n| n.get());
-    32.min(cpus + 4)
+    crate::scanner::options::default_threads()
 }
 
 /// Python's `sys.platform` for this build.
 pub fn python_platform() -> &'static str {
-    match std::env::consts::OS {
-        "macos" => "darwin",
-        "windows" => "win32",
-        os => os,
-    }
+    crate::scanner::options::python_platform()
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -956,11 +954,6 @@ pub fn help_text(argv0: &str, columns: usize, platform: &str, threads: usize) ->
         section("options", &optional),
     );
     finish(&help)
-}
-
-/// `py_lower(py_strip(s))`, as upstream normalises `--fuzzers` names.
-pub(crate) fn fuzzer_name(s: &str) -> String {
-    py_lower(py_strip(s))
 }
 
 #[cfg(test)]

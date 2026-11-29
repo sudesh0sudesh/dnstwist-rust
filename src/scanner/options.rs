@@ -173,24 +173,36 @@ impl ScanOptions {
     }
 }
 
-/// `THREAD_COUNT_DEFAULT = min(32, os.cpu_count() + 4)` (L140).
-fn default_threads() -> usize {
+/// `THREAD_COUNT_DEFAULT = min(32, os.cpu_count() + 4)` (L140). The one
+/// source of the default, for the library and the CLI's help text.
+pub(crate) fn default_threads() -> usize {
     let cpus = std::thread::available_parallelism().map_or(1, |n| n.get());
     32.min(cpus + 4)
 }
 
-/// `USER_AGENT_STRING` (L139) for this build.
-fn default_useragent() -> String {
-    let platform = match std::env::consts::OS {
+/// Python's `sys.platform` for this build.
+pub(crate) fn python_platform() -> &'static str {
+    match std::env::consts::OS {
         "macos" => "darwin",
         "windows" => "win32",
         os => os,
-    };
+    }
+}
+
+/// `USER_AGENT_STRING` (L139) as Python on `platform` builds it:
+/// `sys.maxsize.bit_length() + 1` is the pointer width (64 on 64-bit
+/// builds). The one source of the default, for the library and the CLI.
+pub(crate) fn useragent_for(platform: &str) -> String {
     let bits = usize::BITS;
     format!(
         "Mozilla/5.0 ({platform} {bits}-bit) dnstwist/{}",
         crate::VERSION
     )
+}
+
+/// `USER_AGENT_STRING` (L139) for this build.
+fn default_useragent() -> String {
+    useragent_for(python_platform())
 }
 
 /// Hooks for tests. Not part of the public API.
@@ -282,5 +294,20 @@ mod tests {
         let ua = default_useragent();
         assert!(ua.starts_with("Mozilla/5.0 ("), "{ua}");
         assert!(ua.ends_with(") dnstwist/20250130"), "{ua}");
+    }
+
+    #[test]
+    fn cli_uses_the_library_defaults() {
+        let o = ScanOptions::default();
+        assert_eq!(
+            crate::cli::default_useragent(crate::cli::python_platform()),
+            o.useragent
+        );
+        assert_eq!(crate::cli::default_threads(), o.threads);
+        #[cfg(target_pointer_width = "64")]
+        assert_eq!(
+            useragent_for("darwin"),
+            "Mozilla/5.0 (darwin 64-bit) dnstwist/20250130"
+        );
     }
 }

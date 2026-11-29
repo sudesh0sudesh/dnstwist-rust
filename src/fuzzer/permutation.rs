@@ -68,7 +68,14 @@ impl DnsStatus {
 /// The optional fields mirror upstream's per-domain dict: `None` means the
 /// key is absent, which is how upstream tells "not scanned" or "no answer"
 /// apart from an empty result.
+///
+/// With the `serde` feature, `Permutation` is `Serialize` as upstream's
+/// dict: the field names as here, absent (`None`) fields left out, and no
+/// `dns_status`. Key order follows the struct, not upstream's sorted
+/// `json.dumps`; [`Format::json`](crate::Format::json) remains the
+/// byte-exact rendering.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize))]
 pub struct Permutation {
     /// Name of the fuzzer that produced the domain, e.g. `addition`.
     pub fuzzer: String,
@@ -76,36 +83,49 @@ pub struct Permutation {
     /// display.
     pub domain: String,
     /// IPv4 addresses (A records).
+    #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none"))]
     pub dns_a: Option<Vec<String>>,
     /// IPv6 addresses (AAAA records).
+    #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none"))]
     pub dns_aaaa: Option<Vec<String>>,
     /// Name servers (NS records).
+    #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none"))]
     pub dns_ns: Option<Vec<String>>,
     /// Mail exchangers (MX records).
+    #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none"))]
     pub dns_mx: Option<Vec<String>>,
     /// GeoIP country of the first A record.
+    #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none"))]
     pub geoip: Option<String>,
     /// HTTP `Server` banner.
+    #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none"))]
     pub banner_http: Option<String>,
     /// SMTP greeting banner.
+    #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none"))]
     pub banner_smtp: Option<String>,
     /// Whether the mail server accepts mail for any recipient.
+    #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none"))]
     pub mx_spy: Option<bool>,
     /// ssdeep similarity to the original page, in percent.
+    #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none"))]
     pub ssdeep: Option<i64>,
     /// TLSH similarity to the original page, in percent.
+    #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none"))]
     pub tlsh: Option<i64>,
     /// Perceptual hash similarity of the screenshot, in percent.
+    #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none"))]
     pub phash: Option<i64>,
     /// Registrar from RDAP/WHOIS.
+    #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none"))]
     pub whois_registrar: Option<String>,
     /// Creation date from RDAP/WHOIS.
+    #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none"))]
     pub whois_created: Option<String>,
     /// How the row's DNS lookups ended (deviation 20); `None` before a
     /// scan, with `strict_parity`, or when processing the row failed. Not
     /// an upstream field: it does not count for
     /// [`is_registered`](Self::is_registered).
-    // Task 8's `serde` feature: #[cfg_attr(feature = "serde", serde(skip))]
+    #[cfg_attr(feature = "serde", serde(skip))]
     pub dns_status: Option<DnsStatus>,
 }
 

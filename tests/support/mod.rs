@@ -2,5 +2,7 @@
 //! this with `mod support;` and uses only part of it.
 #![allow(dead_code)]
 
+pub mod cli;
 pub mod fakes;
+pub mod format;
 pub mod scan;

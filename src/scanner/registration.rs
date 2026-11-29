@@ -202,11 +202,17 @@ impl Registration {
     /// is queried as given (callers pass the registrable name). `(None,
     /// None)` when nothing is known, or when `cancel` fired.
     pub fn lookup(&self, domain: &str, cancel: &CancelToken) -> (Option<String>, Option<String>) {
-        self.lookup_inner(domain, cancel).unwrap_or_default()
+        self.lookup_inner(domain, cancel, None).unwrap_or_default()
     }
 
-    /// [`lookup`](Self::lookup); `None` when cancelled.
-    fn lookup_inner(&self, domain: &str, cancel: &CancelToken) -> Option<Fields> {
+    /// [`lookup`](Self::lookup); `None` when cancelled. WHOIS errors go
+    /// to `with_debug`'s sink and to `extra`.
+    fn lookup_inner(
+        &self,
+        domain: &str,
+        cancel: &CancelToken,
+        extra: Option<&(dyn Fn(&str) + Sync)>,
+    ) -> Option<Fields> {
         if let Some(found) = self.rdap(domain, cancel)? {
             return Some(found);
         }
@@ -218,6 +224,9 @@ impl Registration {
             // run() passes the exception to _debug and moves on.
             Err(WhoisError::Failed(e)) => {
                 if let Some(f) = &self.on_debug {
+                    f(&e);
+                }
+                if let Some(f) = extra {
                     f(&e);
                 }
                 Some((None, None))
@@ -250,9 +259,19 @@ impl Registration {
     ///
     /// The lock is never held across the fetch: one caller fetches while
     /// the others wait on a condition variable in 100 ms slices, so each
-    /// waiter still notices its own cancel token. A cancelled fetch leaves
-    /// the bootstrap unfetched for the next caller.
+    /// waiter still notices its own cancel token. A cancelled or panicking
+    /// fetch leaves the bootstrap unfetched for the next caller.
     fn services(&self, cancel: &CancelToken) -> Option<Option<Arc<Services>>> {
+        self.services_with(cancel, |url| self.fetch_bootstrap(url, cancel))
+    }
+
+    /// [`services`](Self::services) with the fetch given: `fetch(url)` is
+    /// `None` when cancelled, else the services (`None`: RDAP off).
+    fn services_with(
+        &self,
+        cancel: &CancelToken,
+        fetch: impl FnOnce(&str) -> Option<Option<Arc<Services>>>,
+    ) -> Option<Option<Arc<Services>>> {
         let mut state = lock(&self.bootstrap);
         loop {
             match &*state {
@@ -276,19 +295,30 @@ impl Registration {
         };
         *state = Bootstrap::Fetching;
         drop(state);
-        let fetched = match self.get(url, BOOTSTRAP_LIMIT, "application/json", cancel) {
+        // Publishes the outcome and wakes the waiters however the fetch
+        // ends: a panic leaves the bootstrap unfetched, as a cancel does.
+        let mut guard = FetchGuard {
+            reg: self,
+            outcome: None,
+        };
+        let fetched = fetch(url);
+        guard.outcome = Some(match &fetched {
+            Some(services) => Bootstrap::Fetched(services.clone()),
+            None => Bootstrap::NotFetched,
+        });
+        drop(guard);
+        fetched
+    }
+
+    /// Fetches and parses the bootstrap file: `None` when cancelled,
+    /// `Some(None)` when there is no usable file.
+    fn fetch_bootstrap(&self, url: &str, cancel: &CancelToken) -> Option<Option<Arc<Services>>> {
+        match self.get(url, BOOTSTRAP_LIMIT, "application/json", cancel) {
             Err(net::WaitError::Cancelled) => None,
             Err(_) => Some(None),
             Ok(Ok((200, body))) => Some(parse_bootstrap(&body).map(Arc::new)),
             Ok(_) => Some(None),
-        };
-        let mut state = lock(&self.bootstrap);
-        *state = match &fetched {
-            Some(services) => Bootstrap::Fetched(services.clone()),
-            None => Bootstrap::NotFetched,
-        };
-        self.bootstrap_ready.notify_all();
-        fetched
+        }
     }
 
     /// RDAP for `name`: `Some(Some(fields))` when it gave at least one
@@ -333,6 +363,21 @@ impl Registration {
                 .read_to_vec()?;
             Ok((status, body))
         })
+    }
+}
+
+/// The bootstrap fetch in progress. Dropping it stores `outcome` (or,
+/// when the fetch panicked before setting it, `NotFetched`) and wakes the
+/// lookups waiting on `Fetching`.
+struct FetchGuard<'a> {
+    reg: &'a Registration,
+    outcome: Option<Bootstrap>,
+}
+
+impl Drop for FetchGuard<'_> {
+    fn drop(&mut self) {
+        *lock(&self.reg.bootstrap) = self.outcome.take().unwrap_or(Bootstrap::NotFetched);
+        self.reg.bootstrap_ready.notify_all();
     }
 }
 
@@ -493,6 +538,18 @@ pub fn fill_registration(
     cancel: &CancelToken,
     threads: usize,
 ) {
+    fill_registration_debug(rows, reg, cancel, threads, None);
+}
+
+/// [`fill_registration`], also sending each WHOIS error to `on_debug`
+/// (which, unlike [`Registration::with_debug`]'s sink, may borrow).
+pub(crate) fn fill_registration_debug(
+    rows: &mut [Permutation],
+    reg: &Registration,
+    cancel: &CancelToken,
+    threads: usize,
+    on_debug: Option<&(dyn Fn(&str) + Sync)>,
+) {
     let jobs: Vec<(usize, String)> = rows
         .iter()
         .enumerate()
@@ -520,7 +577,7 @@ pub fn fill_registration(
             let Some((_, name)) = jobs.get(n) else {
                 break;
             };
-            match reg.lookup_inner(name, cancel) {
+            match reg.lookup_inner(name, cancel, on_debug) {
                 Some(found) => *lock(&results[n]) = Some(found),
                 None => break,
             }
@@ -596,6 +653,46 @@ mod tests {
         assert_eq!(rfc3339_date("2001-02-30T00:00:00Z"), None);
         assert_eq!(rfc3339_date("01-02-2003"), None);
         assert_eq!(rfc3339_date("2001-02-03x"), None);
+    }
+
+    #[test]
+    fn bootstrap_fetch_panic_resets_and_wakes_waiters() {
+        use std::panic::{AssertUnwindSafe, catch_unwind};
+        use std::sync::mpsc;
+        let hooks = TestHooks {
+            rdap_bootstrap_url: Some("http://127.0.0.1:9/dns.json".into()),
+            ..TestHooks::default()
+        };
+        let reg = Registration::new(&Tunables::default(), SuffixList::embedded(), &hooks);
+        let cancel = CancelToken::new();
+        let waiter_cancel = CancelToken::new();
+        let (started_tx, started_rx) = mpsc::channel();
+        let (done_tx, done_rx) = mpsc::channel();
+        let woke = thread::scope(|s| {
+            let fetcher = s.spawn(|| {
+                catch_unwind(AssertUnwindSafe(|| {
+                    reg.services_with(&cancel, |_| {
+                        started_tx.send(()).unwrap();
+                        thread::sleep(Duration::from_millis(200));
+                        panic!("bootstrap fetch panicked (expected by this test)");
+                    })
+                }))
+            });
+            started_rx.recv().unwrap();
+            // A second lookup waits on the fetch in progress, then fetches
+            // itself once the panicking fetch has reset the state.
+            s.spawn(|| {
+                let got = reg.services_with(&waiter_cancel, |_| Some(None));
+                done_tx.send(got.is_some()).unwrap();
+            });
+            assert!(fetcher.join().unwrap().is_err());
+            let woke = done_rx.recv_timeout(Duration::from_secs(5));
+            // Without the reset the waiter would wait forever: free it.
+            waiter_cancel.cancel();
+            woke
+        });
+        assert_eq!(woke, Ok(true), "the waiter was not woken");
+        assert!(matches!(*lock(&reg.bootstrap), Bootstrap::Fetched(None)));
     }
 
     #[test]

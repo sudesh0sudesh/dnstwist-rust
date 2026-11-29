@@ -126,6 +126,7 @@ dependencies = [
  "hickory-proto",
  "libc",
  "maxminddb",
+ "serde",
  "serde_json",
  "sha2",
  "unicode-normalization",

@@ -1,60 +1,16 @@
 //! The CLI against upstream's recorded behaviour (`tests/golden/cli`).
 
+mod support;
+
 use dnstwist::cli::{default_threads, help_text, python_platform, run};
 use dnstwist::format::Format;
 use dnstwist::fuzzer::Fuzzer;
 use dnstwist::tld::SuffixList;
-use serde_json::Value;
 use std::collections::HashMap;
 use std::fs;
-use std::path::{Path, PathBuf};
+use support::cli::{Placeholders, fixtures};
 
 const HEADER: &str = "dnstwist 20250130 by <marcin@ulikowski.pl>\n\n";
-
-/// Placeholder files, created as `tools/reference/golden.py` creates them.
-struct Placeholders {
-    dir: PathBuf,
-    tokens: Vec<(&'static str, String)>,
-}
-
-impl Placeholders {
-    fn new(tag: &str) -> Placeholders {
-        let dir = std::env::temp_dir().join(format!("dnstwist-cli-{tag}-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&dir);
-        fs::create_dir_all(&dir).unwrap();
-        let files: [(&str, &str, Option<&[u8]>); 6] = [
-            ("{EXISTING}", "existing", Some(b"")),
-            ("{MISSING}", "missing", None),
-            ("{INVALIDUTF8}", "invalid-utf8", Some(b"ab\xffcd\n")),
-            ("{DICT}", "dict", Some(b"foo\nbar\n")),
-            ("{TLDS}", "tlds", Some(b"net\norg\n")),
-            ("{PSL}", "psl", Some(b"zz\nexample.zz\n")),
-        ];
-        let mut tokens = Vec::new();
-        for (token, name, data) in files {
-            let path = dir.join(name);
-            if let Some(data) = data {
-                fs::write(&path, data).unwrap();
-            }
-            tokens.push((token, path.to_str().unwrap().to_string()));
-        }
-        Placeholders { dir, tokens }
-    }
-
-    fn subst(&self, s: &str) -> String {
-        let mut s = s.to_string();
-        for (token, path) in &self.tokens {
-            s = s.replace(token, path);
-        }
-        s
-    }
-}
-
-impl Drop for Placeholders {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.dir);
-    }
-}
 
 struct Outcome {
     stdout: String,
@@ -70,24 +26,6 @@ fn invoke(args: &[String], env: &HashMap<String, String>, tty: bool) -> Outcome 
         stderr: String::from_utf8(err).unwrap(),
         exit,
     }
-}
-
-fn fixtures() -> Vec<(String, Value)> {
-    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/golden/cli");
-    let mut files: Vec<PathBuf> = fs::read_dir(&dir)
-        .unwrap()
-        .map(|e| e.unwrap().path())
-        .filter(|p| p.extension().is_some_and(|x| x == "json"))
-        .collect();
-    files.sort();
-    files
-        .into_iter()
-        .map(|p| {
-            let name = p.file_stem().unwrap().to_str().unwrap().to_string();
-            let value = serde_json::from_str(&fs::read_to_string(&p).unwrap()).unwrap();
-            (name, value)
-        })
-        .collect()
 }
 
 fn first_difference(a: &str, b: &str) -> String {
@@ -256,6 +194,41 @@ fn header_is_bold_only_on_a_tty() {
         "\x1b[1mdnstwist 20250130 by <marcin@ulikowski.pl>\x1b[0m\n\nusage: dnstwist"
     ));
     assert_eq!(got.exit, 0);
+}
+
+#[test]
+fn geoip_database_is_opened_after_validation() {
+    let args: Vec<String> = ["-g", "-f", "list", "x.com"]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+    let env = |db: &str| HashMap::from([("GEOLITE2_MMDB".to_string(), db.to_string())]);
+    let got = invoke(&args, &env("/nonexistent/GeoLite2-Country.mmdb"), false);
+    assert_eq!(
+        (got.exit, got.stdout.as_str(), got.stderr.as_str()),
+        (
+            2,
+            "",
+            "usage: dnstwist [OPTION]... DOMAIN\ndnstwist: error: missing geoip2 library or database file (check $GEOLITE2_MMDB environment variable)\n"
+        )
+    );
+    // A bad --fuzzers is reported first (before the -o open).
+    let mut bad = args.clone();
+    bad.splice(0..0, ["--fuzzers".to_string(), "nope".to_string()]);
+    let got = invoke(&bad, &env("/nonexistent/GeoLite2-Country.mmdb"), false);
+    assert!(
+        got.stderr.contains("argument --fuzzers takes"),
+        "{}",
+        got.stderr
+    );
+
+    let db = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/data/GeoIP2-Country-Test.mmdb"
+    );
+    let got = invoke(&args, &env(db), false);
+    assert_eq!((got.exit, got.stderr.as_str()), (0, ""));
+    assert!(got.stdout.starts_with("x.com\n"));
 }
 
 #[test]

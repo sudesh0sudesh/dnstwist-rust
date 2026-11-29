@@ -58,6 +58,7 @@ pub(crate) mod registration;
 
 pub use geoip::default_geoip_path;
 pub use options::{ScanOptions, Tunables};
+pub(crate) use registration::fill_registration_debug;
 pub use registration::{MAX_WHOIS_AT_ONCE, Registration, fill_registration};
 
 use crate::fuzzer::{DnsStatus, Permutation};
@@ -127,6 +128,20 @@ pub enum ScanError {
     /// The GeoIP database could not be opened.
     GeoipDatabase(String),
 }
+
+impl std::fmt::Display for ScanError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            ScanError::NoResolvers => {
+                f.write_str("no DNS resolvers: none given and none usable in /etc/resolv.conf")
+            }
+            ScanError::InvalidNameserver(ns) => write!(f, "invalid nameserver: {ns}"),
+            ScanError::GeoipDatabase(why) => write!(f, "unable to open the GeoIP database: {why}"),
+        }
+    }
+}
+
+impl std::error::Error for ScanError {}
 
 /// How far a scan has got, as upstream's progress line counts it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -506,11 +521,23 @@ impl Scanner {
     /// - else the system's `/etc/resolv.conf`, else `NoResolvers`
     ///   (deviation 18).
     pub fn new(options: ScanOptions, origin: &Url) -> Result<Scanner, ScanError> {
-        let geoip: Option<Box<GeoLookup>> = match &options.geoip {
-            Some(path) => {
-                let db = geoip::GeoIp::open(path)?;
-                Some(Box::new(move |ip| db.lookup(ip)))
-            }
+        let db = options
+            .geoip
+            .as_deref()
+            .map(geoip::GeoIp::open)
+            .transpose()?;
+        Scanner::with_geoip(options, origin, db)
+    }
+
+    /// [`new`](Self::new) with the GeoIP database already open (`run()`
+    /// opens it while validating); `options.geoip` is not read again.
+    pub(crate) fn with_geoip(
+        options: ScanOptions,
+        origin: &Url,
+        db: Option<geoip::GeoIp>,
+    ) -> Result<Scanner, ScanError> {
+        let geoip: Option<Box<GeoLookup>> = match db {
+            Some(db) => Some(Box::new(move |ip| db.lookup(ip))),
             None => None,
         };
         let hooks = &options.test_hooks;
