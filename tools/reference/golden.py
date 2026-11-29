@@ -28,6 +28,15 @@ seeded random.Random, stored once in inputs.json) and src/scanner/py_word.rs
 (Python's `re` `\\w` and case-insensitive letter tables for that pattern).
 py_word.rs is source, not a fixture: it is always written to this
 repository's src/scanner/, whatever --out names (the full run writes it too).
+
+    ... golden.py --upstream DEST --out tests/golden --phash-only
+
+rewrites only tests/golden/phash/: a seeded corpus of PNGs written with
+Pillow (and a raw PNG writer for layouts Pillow cannot write), upstream's
+pHash of each (Pillow's convert('L') and LANCZOS resize) and pHash.__sub__
+for every Hamming distance. Pillow 13.0.0 and selenium 4.54.0 are installed
+only in DEST/venv-phash (setup.sh builds it), so this step re-executes
+itself under that venv's Python; the full run runs it as a child process.
 """
 
 import argparse
@@ -1324,6 +1333,279 @@ def gen_lsh(M, out):
     return len(inputs) + len(ss_pairs) + len(tl_pairs) + len(norm) + word_ranges
 
 
+# ---------------------------------------------------------------- phash
+
+# Pillow 13.0.0 and selenium 4.54.0 live only in DEST/venv-phash (main lock
+# plus requirements-phash.lock); the main venv stays without them so that the
+# other goldens keep their pinned environment.
+PHASH_SIZES = [(1, 1), (7, 7), (8, 8), (9, 9), (64, 64), (1366, 768), (1367, 769)]
+PHASH_MODES = ["1", "L", "LA", "P", "PT", "RGB", "RGBA", "I16", "RGB16"]
+PHASH_PATTERNS = ["flat", "gradient", "checker", "noise", "page"]
+# Other PNG layouts a screenshot never has but a PNG decoder must still get
+# right (written by png_raw: Pillow cannot write them), at 9x9 and 64x64.
+PHASH_EXTRAS = ["L16T", "LA16", "RGBA16", "LT", "L2", "L4", "P4", "RGBT"]
+
+
+def phash_venv(dest):
+    return Path(dest).resolve() / "venv-phash"
+
+
+def png_filter(kind, row, prev, bpp):
+    """PNG filter `kind` (0-4) applied to one scanline."""
+    out = bytearray(len(row))
+    for i, x in enumerate(row):
+        a = row[i - bpp] if i >= bpp else 0
+        b = prev[i]
+        c = prev[i - bpp] if i >= bpp else 0
+        if kind == 0:
+            pred = 0
+        elif kind == 1:
+            pred = a
+        elif kind == 2:
+            pred = b
+        elif kind == 3:
+            pred = (a + b) // 2
+        else:
+            p = a + b - c
+            pa, pb, pc = abs(p - a), abs(p - b), abs(p - c)
+            pred = a if pa <= pb and pa <= pc else (b if pb <= pc else c)
+        out[i] = (x - pred) & 0xFF
+    return bytes(out)
+
+
+def png_raw(path, w, h, color_type, depth, rows, chunks=()):
+    """A PNG from packed scanlines (bytes each). Large images use the Up
+    filter (compact gradients); small ones cycle through all five."""
+    import struct
+    import zlib
+
+    def chunk(kind, data):
+        body = kind + data
+        return struct.pack(">I", len(data)) + body + struct.pack(">I", zlib.crc32(body))
+
+    ihdr = struct.pack(">IIBBBBB", w, h, depth, color_type, 0, 0, 0)
+    channels = {0: 1, 2: 3, 3: 1, 4: 2, 6: 4}[color_type]
+    bpp = max(channels * depth // 8, 1)
+    prev = bytes(len(rows[0]))
+    raw = b""
+    for y, r in enumerate(rows):
+        kind = 2 if w >= 100 else y % 5
+        raw += bytes([kind]) + png_filter(kind, r, prev, bpp)
+        prev = r
+    out = b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", ihdr)
+    for kind, data in chunks:
+        out += chunk(kind, data)
+    out += chunk(b"IDAT", zlib.compress(raw, 9)) + chunk(b"IEND", b"")
+    path.write_bytes(out)
+
+
+def pack_bits(values, depth):
+    """Pack sample values of `depth` < 8 bits, MSB first, padded per row."""
+    per = 8 // depth
+    out = bytearray()
+    for i in range(0, len(values), per):
+        byte = 0
+        group = values[i:i + per]
+        for j in range(per):
+            byte = (byte << depth) | (group[j] if j < len(group) else 0)
+        out.append(byte)
+    return bytes(out)
+
+
+def phash_base(Image, ImageDraw, rnd, w, h, pattern):
+    """The RGB picture a test image is made from."""
+    if pattern == "flat":
+        return Image.new("RGB", (w, h), tuple(rnd.randrange(256) for _ in range(3)))
+    im = Image.new("RGB", (w, h))
+    if pattern == "gradient":
+        dx, dy, dd = max(w - 1, 1), max(h - 1, 1), max(w + h - 2, 1)
+        im.putdata([(x * 255 // dx, y * 255 // dy, (x + y) * 255 // dd)
+                    for y in range(h) for x in range(w)])
+    elif pattern == "checker":
+        cell = 3 if w < 100 else 37
+        a = tuple(rnd.randrange(256) for _ in range(3))
+        b = tuple(rnd.randrange(256) for _ in range(3))
+        im.putdata([a if (x // cell + y // cell) % 2 else b for y in range(h) for x in range(w)])
+    elif pattern == "noise":
+        # per pixel when small; in 12-pixel cells when large, to keep the
+        # corpus small (Lanczos still sees sharp, irregular edges)
+        cell = 1 if w < 100 else 12
+        cw, ch = -(-w // cell), -(-h // cell)
+        cells = [tuple(rnd.randrange(256) for _ in range(3)) for _ in range(cw * ch)]
+        im.putdata([cells[(y // cell) * cw + x // cell] for y in range(h) for x in range(w)])
+    elif pattern == "page":
+        # a header bar, a side column, lines of "text" and a few boxes
+        im.paste((255, 255, 255), (0, 0, w, h))
+        draw = ImageDraw.Draw(im)
+
+        def box(x0, y0, x1, y1, fill):
+            x1, y1 = min(x1, w - 1), min(y1, h - 1)
+            if x0 <= x1 and y0 <= y1:
+                draw.rectangle((x0, y0, x1, y1), fill=fill)
+
+        bar = max(h // 10, 1)
+        box(0, 0, w - 1, bar - 1, (24, 48, 96))
+        box(0, bar, w // 6 - 1, h - 1, (236, 238, 242))
+        line = max(h // 40, 1)
+        x0 = w // 6 + max(w // 30, 1)
+        y = bar + line
+        while y + line <= h:
+            length = rnd.randrange(max(w // 4, 1), max(w * 3 // 4, 2))
+            box(x0, y, x0 + length, y + max(line // 2, 1) - 1, (40, 40, 40))
+            y += line + rnd.randrange(1, line + 2)
+        for _ in range(3):
+            bx, by = rnd.randrange(w), rnd.randrange(h)
+            box(bx, by, bx + w // 8, by + h // 8, tuple(rnd.randrange(256) for _ in range(3)))
+    else:
+        raise ValueError(pattern)
+    return im
+
+
+def phash_write(Image, rnd, base, mode, path):
+    """Write `base` as a PNG of `mode` (see PHASH_MODES)."""
+    import struct
+    w, h = base.size
+    if mode == "1":
+        # thresholded, not dithered: a dithered large image is megabytes
+        base.convert("1", dither=Image.Dither.NONE).save(path, compress_level=9)
+    elif mode in ("L", "RGB"):
+        base.convert(mode).save(path, compress_level=9)
+    elif mode in ("LA", "RGBA"):
+        # alpha with zeros in it: Pillow's convert('L') ignores it
+        im = base.convert(mode)
+        im.putalpha(base.getchannel("B"))
+        im.save(path, compress_level=9)
+    elif mode in ("P", "PT"):
+        im = base.quantize(colors=48)
+        if mode == "PT":
+            alpha = bytes(rnd.choice((0, 0, 64, 128, 255)) for _ in range(len(im.getpalette()) // 3))
+            im.save(path, transparency=alpha, compress_level=9)
+        else:
+            im.save(path, compress_level=9)
+    elif mode == "I16":
+        # 0..765: Pillow clamps I;16 to 255 in convert('L')
+        values = [v * 3 for v in base.convert("L").get_flattened_data()]
+        Image.frombytes("I;16", (w, h), struct.pack("<%dH" % len(values), *values)).save(
+            path, compress_level=9)
+    elif mode == "RGB16":
+        # Pillow keeps the high byte. The low byte is seeded noise when
+        # small and equal to the high byte when large (compressible); either
+        # way an implementation that rounds instead would differ.
+        data = base.get_flattened_data()
+        rows = []
+        for y in range(h):
+            row = []
+            for x in range(w):
+                for c in data[y * w + x]:
+                    row.append((c << 8) | (rnd.randrange(256) if w < 100 else c))
+            rows.append(struct.pack(">%dH" % len(row), *row))
+        png_raw(path, w, h, 2, 16, rows)
+    else:
+        raise ValueError(mode)
+
+
+def phash_extra(rnd, w, h, kind, path):
+    """Write one of PHASH_EXTRAS: seeded noise in that PNG layout."""
+    import struct
+
+    def u16(values):
+        return struct.pack(">%dH" % len(values), *values)
+
+    if kind == "L16T":  # 16-bit gray + tRNS: Pillow opens it as I;16
+        rows = [u16([rnd.randrange(600) for _ in range(w)]) for _ in range(h)]
+        png_raw(path, w, h, 0, 16, rows, [(b"tRNS", struct.pack(">H", 100))])
+    elif kind == "LA16":
+        rows = [u16([rnd.randrange(65536) for _ in range(2 * w)]) for _ in range(h)]
+        png_raw(path, w, h, 4, 16, rows)
+    elif kind == "RGBA16":
+        rows = [u16([rnd.randrange(65536) for _ in range(4 * w)]) for _ in range(h)]
+        png_raw(path, w, h, 6, 16, rows)
+    elif kind == "LT":
+        rows = [bytes(rnd.randrange(256) for _ in range(w)) for _ in range(h)]
+        png_raw(path, w, h, 0, 8, rows, [(b"tRNS", struct.pack(">H", 7))])
+    elif kind in ("L2", "L4"):
+        depth = int(kind[1])
+        rows = [pack_bits([rnd.randrange(1 << depth) for _ in range(w)], depth) for _ in range(h)]
+        png_raw(path, w, h, 0, depth, rows)
+    elif kind == "P4":
+        palette = bytes(rnd.randrange(256) for _ in range(16 * 3))
+        trns = bytes(rnd.randrange(256) for _ in range(5))
+        rows = [pack_bits([rnd.randrange(16) for _ in range(w)], 4) for _ in range(h)]
+        png_raw(path, w, h, 3, 4, rows, [(b"PLTE", palette), (b"tRNS", trns)])
+    elif kind == "RGBT":
+        rows = [bytes(rnd.randrange(256) for _ in range(3 * w)) for _ in range(h)]
+        png_raw(path, w, h, 2, 8, rows, [(b"tRNS", struct.pack(">HHH", 1, 2, 3))])
+    else:
+        raise ValueError(kind)
+
+
+def gen_phash(M, out):
+    """Upstream's pHash (Pillow's convert('L') and LANCZOS resize to 8x8)
+    over a corpus of PNGs written here, and pHash.__sub__ for every Hamming
+    distance. Runs only under venv-phash."""
+    import PIL
+    import selenium
+    from PIL import Image, ImageDraw
+    assert PIL.__version__ == "13.0.0", PIL.__version__
+    assert selenium.__version__ == "4.54.0", selenium.__version__
+    assert M.MODULE_PIL
+    rnd = random.Random(20261130)
+    d = out / "phash"
+    images = d / "images"
+    images.mkdir(parents=True, exist_ok=True)
+    for old in images.glob("*.png"):
+        old.unlink()
+
+    names = []
+    for w, h in PHASH_SIZES:
+        for pattern in PHASH_PATTERNS:
+            base = phash_base(Image, ImageDraw, rnd, w, h, pattern)
+            for mode in PHASH_MODES:
+                name = "%dx%d_%s_%s.png" % (w, h, mode, pattern)
+                phash_write(Image, rnd, base, mode, images / name)
+                names.append(name)
+    for mode in ("1", "L", "P", "RGB", "I16"):
+        # flat only: a 4000x3000 PNG of anything else is megabytes
+        base = phash_base(Image, ImageDraw, rnd, 4000, 3000, "flat")
+        name = "4000x3000_%s_flat.png" % mode
+        phash_write(Image, rnd, base, mode, images / name)
+        names.append(name)
+    for w, h in ((9, 9), (64, 64)):
+        for kind in PHASH_EXTRAS:
+            name = "%dx%d_%s_noise.png" % (w, h, kind)
+            phash_extra(rnd, w, h, kind, images / name)
+            names.append(name)
+
+    rows = []
+    for name in names:
+        with Image.open(images / name) as im:
+            mode = im.mode
+        ph = M.pHash(str(images / name))
+        rows.append({"file": name, "mode": mode, "hex": str(ph), "bits": ph.hash})
+    write_list(d / "phash.json", rows)
+
+    subs = []
+    for distance in range(65):
+        a, b = object.__new__(M.pHash), object.__new__(M.pHash)
+        a.hash = "0" * 64
+        b.hash = "1" * distance + "0" * (64 - distance)
+        subs.append({"distance": distance, "sub": a - b})
+    write_list(d / "sub.json", subs)
+    size = sum(p.stat().st_size for p in images.glob("*.png"))
+    assert size < 3 * 1024 * 1024, "phash images are %d bytes" % size
+    print("  phash images: %d files, %d bytes" % (len(names), size), file=sys.stderr)
+    return len(rows) + len(subs)
+
+
+def run_phash(a):
+    """gen_phash in a child process under venv-phash (from the full run)."""
+    py = phash_venv(a.upstream) / "bin" / "python"
+    res = subprocess.run(
+        [str(py), os.path.abspath(__file__), "--upstream", a.upstream, "--out", a.out,
+         "--phash-only"], check=True, stdout=subprocess.PIPE, text=True)
+    return int(res.stdout.split()[-1])
+
+
 # ---------------------------------------------------------------- signals
 
 # Upstream's CLI as a script (``__main__``, so an uncaught KeyboardInterrupt
@@ -1410,8 +1692,15 @@ def main():
     ap.add_argument("--lsh-only", action="store_true",
                     help="only write tests/golden/lsh and (always in this repository) "
                          "src/scanner/py_word.rs")
+    ap.add_argument("--phash-only", action="store_true",
+                    help="only write tests/golden/phash (runs under DEST/venv-phash)")
     a = ap.parse_args()
     out = Path(a.out)
+    if a.phash_only:
+        venv = phash_venv(a.upstream)
+        if Path(sys.prefix).resolve() != venv:
+            py = venv / "bin" / "python"
+            os.execve(str(py), [str(py), os.path.abspath(__file__)] + sys.argv[1:], dict(os.environ))
     M, script = load_upstream(a.upstream)
     if a.cli_only:
         print("%-12s %d" % ("cli", gen_cli(M, script, out)))
@@ -1424,6 +1713,9 @@ def main():
         return
     if a.lsh_only:
         print("%-12s %d" % ("lsh", gen_lsh(M, out)))
+        return
+    if a.phash_only:
+        print("%-12s %d" % ("phash", gen_phash(M, out)))
         return
     import tld
     psl_path = Path(tld.__file__).parent / "res" / "effective_tld_names.dat.txt"
@@ -1442,6 +1734,7 @@ def main():
     counts["scan"] = gen_scan(M, out)
     counts["signals"] = gen_signals(script, out)
     counts["lsh"] = gen_lsh(M, out)
+    counts["phash"] = run_phash(a)
     for k, v in counts.items():
         print("%-12s %d" % (k, v))
 

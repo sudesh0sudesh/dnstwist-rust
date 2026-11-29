@@ -571,7 +571,13 @@ Kept short and listed in the README:
    Upstream also has no size caps; the port adds them: a WHOIS reply is
    read up to 1 MiB (the first 1 MiB is parsed, the rest dropped), an
    RDAP body up to 512 KiB (a larger one falls back to WHOIS), the RDAP
-   bootstrap file up to 4 MiB and a DoH response up to 65535 bytes. At
+   bootstrap file up to 4 MiB and a DoH response up to 65535 bytes. A PNG
+   is decoded for its pHash only up to 8192x8192 pixels and a 256 MiB
+   decode allocation; Pillow refuses an image only above 178,956,970
+   pixels (`DecompressionBombError`). Every screenshot, the
+   `--phash-url` reference's included, is 1366x768 (upstream's
+   `--window-size`), so the limits only guard against a misbehaving
+   browser; a PNG over them gets no pHash. At
    most 4 port-43 WHOIS lookups run at once (`MAX_WHOIS_AT_ONCE`, ruling
    R13), however many threads there are, and each GeoIP database is
    loaded into memory once per run (ruling R12).

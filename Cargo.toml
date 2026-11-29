@@ -19,6 +19,9 @@ path = "src/main.rs"
 fast-tlsh = { version = "0.1.10", default-features = false, features = ["easy-functions", "opt-default"] }
 getrandom = "0.4"
 hickory-proto = { version = "0.26.4", default-features = false, features = ["std"] }
+# PNG decoding for the pHash (png only; Pillow's resampling is reimplemented
+# in src/scanner/phash.rs).
+image = { version = "0.25.10", default-features = false, features = ["png"] }
 libc = "0.2"
 maxminddb = "0.28.1"
 serde = { version = "1.0.229", features = ["derive"], optional = true }

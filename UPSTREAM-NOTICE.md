@@ -265,8 +265,57 @@ substring by dynamic programming, which gives the same result.
 TLSH digests come from the `fast-tlsh` crate (Apache-2.0 OR MIT), checked
 against py-tlsh 5.0.0 by the golden tests; no py-tlsh code is copied.
 
+## Pillow 13.0.0
+
+`src/scanner/phash.rs` reimplements, from Pillow 13.0.0, the parts of
+`Image.convert('L')` (`Convert.c`: the `L24` luma rounding, palette lookup,
+the `I;16` clamp and the `;16B` raw modes' high byte) and of
+`Image.resize(..., Image.LANCZOS)` (`Resample.c`: `precompute_coeffs`,
+`normalize_coeffs_8bpc` and the 8-bit horizontal and vertical passes) that
+upstream dnstwist's `pHash` depends on. The golden tests check it against
+Pillow 13.0.0 itself. The code follows Pillow's algorithms, constants
+and rounding rules. Pillow is licensed under the MIT-CMU License,
+reproduced here from its distribution:
+
+```
+The Python Imaging Library (PIL) is
+
+    Copyright © 1997-2011 by Secret Labs AB
+    Copyright © 1995-2011 by Fredrik Lundh and contributors
+
+Pillow is the friendly PIL fork. It is
+
+    Copyright © 2010 by Jeffrey 'Alex' Clark and contributors
+
+Like PIL, Pillow is licensed under the open source MIT-CMU License:
+
+By obtaining, using, and/or copying this software and/or its associated
+documentation, you agree that you have read, understood, and will comply
+with the following terms and conditions:
+
+Permission to use, copy, modify and distribute this software and its
+documentation for any purpose and without fee is hereby granted,
+provided that the above copyright notice appears in all copies, and that
+both that copyright notice and this permission notice appear in supporting
+documentation, and that the name of Secret Labs AB or the author not be
+used in advertising or publicity pertaining to distribution of the software
+without specific, written prior permission.
+
+SECRET LABS AB AND THE AUTHOR DISCLAIMS ALL WARRANTIES WITH REGARD TO THIS
+SOFTWARE, INCLUDING ALL IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS.
+IN NO EVENT SHALL SECRET LABS AB OR THE AUTHOR BE LIABLE FOR ANY SPECIAL,
+INDIRECT OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES WHATSOEVER RESULTING FROM
+LOSS OF USE, DATA OR PROFITS, WHETHER IN AN ACTION OF CONTRACT, NEGLIGENCE
+OR OTHER TORTIOUS ACTION, ARISING OUT OF OR IN CONNECTION WITH THE USE OR
+PERFORMANCE OF THIS SOFTWARE.
+```
+
 ## Salvaged code and dependencies
 
+- The pHash grayscale and Lanczos code in `src/scanner/phash.rs` is
+  salvaged from this project's earlier `src/similarity.rs` (commit
+  `5717e67`), re-checked against Pillow 13.0.0. That code is this
+  project's own and is under the Apache License 2.0.
 - The DNS wire-format handling (use of `hickory-proto` for message
   encoding and decoding) and the RDAP client (`src/scanner/registration.rs`)
   are salvaged from this project's earlier branch, commit `8a7cb89`
@@ -277,7 +326,8 @@ against py-tlsh 5.0.0 by the golden tests; no py-tlsh code is copied.
 - Crates the build depends on keep their own licences and are not
   redistributed in this repository: `hickory-proto`, `ureq` (with
   `rustls`), `maxminddb`, `signal-hook`, `libc`, `getrandom`, `serde`,
-  `serde_json`, `unicode-normalization` and `fast-tlsh` and their dependencies are
+  `serde_json`, `unicode-normalization`, `fast-tlsh` and `image` (PNG
+  decoding only) and their dependencies are
   under permissive licences (MIT, Apache-2.0, ISC and similar; see each
   crate). A binary distribution must carry the notices those licences
   require; generate them from `Cargo.lock` (for example with

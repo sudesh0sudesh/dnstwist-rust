@@ -25,9 +25,9 @@ pub use run::{
     Error, Options, Prepared, RunOutput, Validated, run, validate_post_output, validate_pre_output,
 };
 pub use scanner::{
-    CancelToken, MAX_WHOIS_AT_ONCE, Progress, Registration, ScanCallbacks, ScanError, ScanOptions,
-    ScanReport, Scanner, Tunables, default_geoip_path, fill_registration, ssdeep_compare,
-    ssdeep_hash, tlsh_diff, tlsh_hash, tlsh_score,
+    CancelToken, MAX_WHOIS_AT_ONCE, PHash, PhashError, Progress, Registration, ScanCallbacks,
+    ScanError, ScanOptions, ScanReport, Scanner, Tunables, default_geoip_path, fill_registration,
+    ssdeep_compare, ssdeep_hash, tlsh_diff, tlsh_hash, tlsh_score,
 };
 pub use tld::{DomainParts, SuffixList, domain_tld, domain_tld_with};
 pub use url::{Url, UrlError, valid_fqdn};
@@ -47,6 +47,7 @@ pub mod testing {
     pub use crate::scanner::http::{meta_refresh_url, normalize};
     pub use crate::scanner::net::connect as net_connect;
     pub use crate::scanner::options::TestHooks;
+    pub use crate::scanner::phash::phash_from_bits;
     pub use crate::scanner::registration::{
         PyDateTime, brute_datetime, py_strptime, whois_extract, whois_refer,
     };
@@ -70,6 +71,8 @@ const _: () = {
     send_sync::<Validated>();
     send_sync::<Prepared>();
     send_sync::<ScanReport>();
+    send_sync::<PHash>();
+    send_sync::<PhashError>();
     send_sync::<Progress>();
     send_sync::<Permutation>();
     send_sync::<DnsStatus>();

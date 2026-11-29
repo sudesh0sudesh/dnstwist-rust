@@ -31,4 +31,18 @@ fi
 
 "$DEST/venv/bin/python" -m pip install --no-deps -r "$HERE/requirements.lock"
 "$DEST/venv/bin/python" -m pip install --no-deps "$DEST/dnstwist"
+
+# venv-phash: the main lock plus Pillow, selenium and selenium's
+# dependencies, for golden.py --phash-only. Kept apart so that the main venv
+# stays without them (the other goldens were generated without Pillow).
+python3.12 -m venv "$DEST/venv-phash"
+PYV="$("$DEST/venv-phash/bin/python" -c 'import sys;print(sys.version.split()[0])')"
+if [ "$PYV" != "3.12.16" ]; then
+    echo "need Python 3.12.16, got $PYV" >&2
+    exit 1
+fi
+"$DEST/venv-phash/bin/python" -m pip install --no-deps \
+    -r "$HERE/requirements.lock" -r "$HERE/requirements-phash.lock"
+"$DEST/venv-phash/bin/python" -m pip install --no-deps "$DEST/dnstwist"
+"$DEST/venv-phash/bin/python" -m pip check
 echo "reference environment ready in $DEST"
