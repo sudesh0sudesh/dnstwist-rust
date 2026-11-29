@@ -1,0 +1,18 @@
+{
+ "argv0": "dnstwist",
+ "args": [
+  "-f",
+  "xml",
+  "x.com"
+ ],
+ "env": {
+  "COLUMNS": "80"
+ },
+ "stdout": "",
+ "stderr": "usage: dnstwist [OPTION]... DOMAIN\ndnstwist: error: invalid output format (choose from cli, csv, json, list)\n",
+ "exit": 2,
+ "machine": {
+  "platform": "darwin",
+  "threads": 16
+ }
+}

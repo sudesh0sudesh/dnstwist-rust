@@ -1,0 +1,18 @@
+{
+ "argv0": "dnstwist",
+ "args": [
+  "--screenshots",
+  "/tmp",
+  "x.com"
+ ],
+ "env": {
+  "COLUMNS": "80"
+ },
+ "stdout": "",
+ "stderr": "usage: dnstwist [OPTION]... DOMAIN\ndnstwist: error: argument --screenshots requires --phash\n",
+ "exit": 2,
+ "machine": {
+  "platform": "darwin",
+  "threads": 16
+ }
+}

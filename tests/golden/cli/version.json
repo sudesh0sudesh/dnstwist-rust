@@ -1,0 +1,16 @@
+{
+ "argv0": "dnstwist",
+ "args": [
+  "--version"
+ ],
+ "env": {
+  "COLUMNS": "80"
+ },
+ "stdout": "dnstwist 20250130\n",
+ "stderr": "",
+ "exit": 0,
+ "machine": {
+  "platform": "darwin",
+  "threads": 16
+ }
+}

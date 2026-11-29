@@ -1,0 +1,18 @@
+{
+ "argv0": "dnstwist",
+ "args": [
+  "--nameservers",
+  "1.2.3.4,bad",
+  "x.com"
+ ],
+ "env": {
+  "COLUMNS": "80"
+ },
+ "stdout": "",
+ "stderr": "usage: dnstwist [OPTION]... DOMAIN\ndnstwist: error: invalid nameserver: bad\n",
+ "exit": 2,
+ "machine": {
+  "platform": "darwin",
+  "threads": 16
+ }
+}

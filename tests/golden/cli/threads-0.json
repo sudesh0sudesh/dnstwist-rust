@@ -1,0 +1,18 @@
+{
+ "argv0": "dnstwist",
+ "args": [
+  "-t",
+  "0",
+  "x.com"
+ ],
+ "env": {
+  "COLUMNS": "80"
+ },
+ "stdout": "",
+ "stderr": "usage: dnstwist [OPTION]... DOMAIN\ndnstwist: error: number of threads must be greater than zero\n",
+ "exit": 2,
+ "machine": {
+  "platform": "darwin",
+  "threads": 16
+ }
+}

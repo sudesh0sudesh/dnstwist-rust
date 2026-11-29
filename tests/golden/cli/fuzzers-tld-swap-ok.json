@@ -1,0 +1,22 @@
+{
+ "argv0": "dnstwist",
+ "args": [
+  "--fuzzers",
+  "tld-swap",
+  "--tld",
+  "{TLDS}",
+  "-f",
+  "list",
+  "x.com"
+ ],
+ "env": {
+  "COLUMNS": "80"
+ },
+ "stdout": "x.net\nx.org\n",
+ "stderr": "",
+ "exit": 0,
+ "machine": {
+  "platform": "darwin",
+  "threads": 16
+ }
+}

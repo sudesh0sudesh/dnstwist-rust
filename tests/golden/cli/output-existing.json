@@ -1,0 +1,18 @@
+{
+ "argv0": "dnstwist",
+ "args": [
+  "-o",
+  "{EXISTING}",
+  "x.com"
+ ],
+ "env": {
+  "COLUMNS": "80"
+ },
+ "stdout": "",
+ "stderr": "usage: dnstwist [OPTION]... DOMAIN\ndnstwist: error: unable to open {EXISTING} (file exists)\n",
+ "exit": 2,
+ "machine": {
+  "platform": "darwin",
+  "threads": 16
+ }
+}

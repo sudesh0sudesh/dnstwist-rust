@@ -1,0 +1,18 @@
+{
+ "argv0": "dnstwist",
+ "args": [
+  "-f",
+  "list",
+  "www.a.co.uk"
+ ],
+ "env": {
+  "COLUMNS": "80"
+ },
+ "stdout": "www.a.co.uk\nwww.a0.co.uk\nwww.a1.co.uk\nwww.a2.co.uk\nwww.a3.co.uk\nwww.a4.co.uk\nwww.a5.co.uk\nwww.a6.co.uk\nwww.a7.co.uk\nwww.a8.co.uk\nwww.a9.co.uk\nwww.aa.co.uk\nwww.ab.co.uk\nwww.ac.co.uk\nwww.ad.co.uk\nwww.ae.co.uk\nwww.af.co.uk\nwww.ag.co.uk\nwww.ah.co.uk\nwww.ai.co.uk\nwww.aj.co.uk\nwww.ak.co.uk\nwww.al.co.uk\nwww.am.co.uk\nwww.an.co.uk\nwww.ao.co.uk\nwww.ap.co.uk\nwww.aq.co.uk\nwww.ar.co.uk\nwww.as.co.uk\nwww.at.co.uk\nwww.au.co.uk\nwww.av.co.uk\nwww.aw.co.uk\nwww.ax.co.uk\nwww.ay.co.uk\nwww.az.co.uk\nwww.c.co.uk\nwww.e.co.uk\nwww.i.co.uk\nwww.q.co.uk\nwww.xn--80a.co.uk\nwww.co.uk\nwww.1.co.uk\nwww.2.co.uk\nwww.s.co.uk\nwww.w.co.uk\nwww.y.co.uk\nwww.z.co.uk\nwww-a.co.uk\nwww.a.uk\nwww.aco.uk\nwwwa.co.uk\nwww.o.co.uk\nwww.u.co.uk\n",
+ "stderr": "",
+ "exit": 0,
+ "machine": {
+  "platform": "darwin",
+  "threads": 16
+ }
+}

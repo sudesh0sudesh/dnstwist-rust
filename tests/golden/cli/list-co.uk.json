@@ -1,0 +1,18 @@
+{
+ "argv0": "dnstwist",
+ "args": [
+  "-f",
+  "list",
+  "co.uk"
+ ],
+ "env": {
+  "COLUMNS": "80"
+ },
+ "stdout": "co.uk.co.uk\nco.uk0.co.uk\nco.uk1.co.uk\nco.uk2.co.uk\nco.uk3.co.uk\nco.uk4.co.uk\nco.uk5.co.uk\nco.uk6.co.uk\nco.uk7.co.uk\nco.uk8.co.uk\nco.uk9.co.uk\nco.uka.co.uk\nco.ukb.co.uk\nco.ukc.co.uk\nco.ukd.co.uk\nco.uke.co.uk\nco.ukf.co.uk\nco.ukg.co.uk\nco.ukh.co.uk\nco.uki.co.uk\nco.ukj.co.uk\nco.ukk.co.uk\nco.ukl.co.uk\nco.ukm.co.uk\nco.ukn.co.uk\nco.uko.co.uk\nco.ukp.co.uk\nco.ukq.co.uk\nco.ukr.co.uk\nco.uks.co.uk\nco.ukt.co.uk\nco.uku.co.uk\nco.ukv.co.uk\nco.ukw.co.uk\nco.ukx.co.uk\nco.uky.co.uk\nco.ukz.co.uk\nao.uk.co.uk\nbo.uk.co.uk\ncg.uk.co.uk\nck.uk.co.uk\ncm.uk.co.uk\ncn.uk.co.uk\nco.5k.co.uk\nco.ek.co.uk\nco.qk.co.uk\nco.tk.co.uk\nco.uc.co.uk\nco.ui.co.uk\nco.uj.co.uk\nco.uo.co.uk\nco.wk.co.uk\nconuk.co.uk\ngo.uk.co.uk\nko.uk.co.uk\nso.uk.co.uk\nc0.uk.co.uk\nc0.ulc.co.uk\nc0.vk.co.uk\nco.u1c.co.uk\nco.uic.co.uk\nco.ulc.co.uk\nco.ule.co.uk\nco.vk.co.uk\nco.vlc.co.uk\ne0.uk.co.uk\neo.uk.co.uk\neo.ulc.co.uk\neo.vk.co.uk\nc-o.uk.co.uk\nco.u-k.co.uk\nc0o.uk.co.uk\nc9o.uk.co.uk\ncdo.uk.co.uk\ncfo.uk.co.uk\ncio.uk.co.uk\ncko.uk.co.uk\nclo.uk.co.uk\nco.7uk.co.uk\nco.8uk.co.uk\nco.huk.co.uk\nco.iuk.co.uk\nco.juk.co.uk\nco.u7k.co.uk\nco.u8k.co.uk\nco.uhk.co.uk\nco.uik.co.uk\nco.ujk.co.uk\nco.uyk.co.uk\nco.uzk.co.uk\nco.yuk.co.uk\nco.zuk.co.uk\nco0.uk.co.uk\nco9.uk.co.uk\ncoi.uk.co.uk\ncok.uk.co.uk\ncol.uk.co.uk\ncop.uk.co.uk\ncpo.uk.co.uk\ncvo.uk.co.uk\ncxo.uk.co.uk\ndco.uk.co.uk\nfco.uk.co.uk\nvco.uk.co.uk\nxco.uk.co.uk\nc.uk.co.uk\nco.k.co.uk\nco.u.co.uk\ncouk.co.uk\no.uk.co.uk\nco.suk.co.uk\ncco.uk.co.uk\nco.uuk.co.uk\ncoo.uk.co.uk\nc9.uk.co.uk\nci.uk.co.uk\ncl.uk.co.uk\nco.7k.co.uk\nco.8k.co.uk\nco.hk.co.uk\nco.ik.co.uk\nco.jk.co.uk\nco.ul.co.uk\nco.um.co.uk\nco.yk.co.uk\nco.zk.co.uk\ncp.uk.co.uk\ndo.uk.co.uk\nfo.uk.co.uk\nvo.uk.co.uk\nxo.uk.co.uk\nc.o.uk.co.uk\nc.ouk.co.uk\nco.ku.co.uk\ncou.k.co.uk\noc.uk.co.uk\nco.uk.uk\nco.ukco.uk\nca.uk.co.uk\nce.uk.co.uk\nco.ak.co.uk\nco.ok.co.uk\ncu.uk.co.uk\n",
+ "stderr": "",
+ "exit": 0,
+ "machine": {
+  "platform": "darwin",
+  "threads": 16
+ }
+}

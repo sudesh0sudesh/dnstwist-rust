@@ -1,0 +1,82 @@
+[
+    {
+        "banner_http": "nginx/1.18.0, \"Ubuntu\"",
+        "banner_smtp": "220 mail.example.com ESMTP",
+        "dns_a": [
+            "93.184.216.34",
+            "93.184.216.35"
+        ],
+        "dns_aaaa": [
+            "2606:2800:220:1:248:1893:25c8:1946"
+        ],
+        "dns_mx": [
+            "mail.example.com",
+            "mail2.example.com"
+        ],
+        "dns_ns": [
+            "a.iana-servers.net",
+            "b.iana-servers.net"
+        ],
+        "domain": "example.com",
+        "fuzzer": "addition",
+        "geoip": "United States",
+        "mx_spy": true,
+        "phash": 100,
+        "ssdeep": 0,
+        "tlsh": 45,
+        "whois_created": "2001-02-03",
+        "whois_registrar": "Registrar\u007f \u00c9tienne, Inc."
+    },
+    {
+        "dns_a": [
+            "192.0.2.1"
+        ],
+        "dns_ns": [
+            "ns1.example.net"
+        ],
+        "domain": "xn--caf-dma.com",
+        "fuzzer": "homoglyph",
+        "geoip": "United Kingdom",
+        "ssdeep": 87
+    },
+    {
+        "domain": "exmple.com",
+        "fuzzer": "omission"
+    },
+    {
+        "dns_a": [
+            "!ServFail"
+        ],
+        "dns_aaaa": [
+            "!ServFail"
+        ],
+        "dns_mx": [
+            "!ServFail"
+        ],
+        "dns_ns": [
+            "!ServFail"
+        ],
+        "domain": "examples.com",
+        "fuzzer": "plural"
+    },
+    {
+        "dns_a": [
+            "198.51.100.7",
+            "198.51.100.8",
+            "198.51.100.9"
+        ],
+        "dns_mx": [
+            "mx.example.org"
+        ],
+        "dns_ns": [
+            "ns1.example.org",
+            "ns2.example.org"
+        ],
+        "domain": "eexample.com",
+        "fuzzer": "repetition"
+    },
+    {
+        "domain": "example.com",
+        "fuzzer": "*original"
+    }
+]

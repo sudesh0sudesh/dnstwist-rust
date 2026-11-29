@@ -1,0 +1,20 @@
+{"domain":"aab-c.test","dictionary":["access", "account", "admin", "agree", "auth", "blue", "business", "cdn", "choose", "cl", "claim", "click", "confirm", "confirmation", "connect", "download", "enroll", "find", "group", "http", "https", "https-www", "install", "login", "mail", "mobile", "my", "online", "pay", "payment", "payments", "portal", "recovery", "register", "safe", "secure", "security", "service", "services", "signin", "signup", "ssl", "summary", "support", "update", "user", "verification", "verify", "view", "web", "ww", "www"],"tld":["ae", "al", "app", "ar", "at", "au", "be", "bg", "biz", "by", "ca", "cat", "cc", "cf", "ch", "cl", "club", "cn", "co", "com", "com.br", "cz", "de", "dk", "edu", "ee", "es", "eu", "fi", "fm", "fr", "ga", "gov", "gq", "gr", "hk", "hr", "hu", "id", "ie", "il", "in", "info", "io", "ir", "is", "it", "jobs", "jp", "kr", "kz", "la", "link", "lt", "lv", "ly", "me", "mobi", "ms", "mx", "my", "net", "news", "ng", "nl", "no", "nz", "online", "org", "pe", "ph", "pl", "pro", "pt", "ro", "rs", "ru", "sa", "se", "sg", "si", "site", "sk", "th", "tips", "tk", "to", "tr", "tv", "tw", "ua", "ug", "uk", "us", "vn", "wiki", "xxx", "xyz", "za"],"fuzzers":["bitsquatting"],"rows":[
+{"fuzzer": "bitsquatting", "domain": "aab-a.test"},
+{"fuzzer": "bitsquatting", "domain": "aab-b.test"},
+{"fuzzer": "bitsquatting", "domain": "aab-g.test"},
+{"fuzzer": "bitsquatting", "domain": "aab-k.test"},
+{"fuzzer": "bitsquatting", "domain": "aab-s.test"},
+{"fuzzer": "bitsquatting", "domain": "aabmc.test"},
+{"fuzzer": "bitsquatting", "domain": "aac-c.test"},
+{"fuzzer": "bitsquatting", "domain": "aaf-c.test"},
+{"fuzzer": "bitsquatting", "domain": "aaj-c.test"},
+{"fuzzer": "bitsquatting", "domain": "aar-c.test"},
+{"fuzzer": "bitsquatting", "domain": "acb-c.test"},
+{"fuzzer": "bitsquatting", "domain": "aeb-c.test"},
+{"fuzzer": "bitsquatting", "domain": "aib-c.test"},
+{"fuzzer": "bitsquatting", "domain": "aqb-c.test"},
+{"fuzzer": "bitsquatting", "domain": "cab-c.test"},
+{"fuzzer": "bitsquatting", "domain": "eab-c.test"},
+{"fuzzer": "bitsquatting", "domain": "iab-c.test"},
+{"fuzzer": "bitsquatting", "domain": "qab-c.test"}
+]}

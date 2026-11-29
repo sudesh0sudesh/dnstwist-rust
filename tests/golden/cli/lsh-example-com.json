@@ -1,0 +1,17 @@
+{
+ "argv0": "dnstwist",
+ "args": [
+  "--lsh",
+  "example.com"
+ ],
+ "env": {
+  "COLUMNS": "80"
+ },
+ "stdout": "",
+ "stderr": "usage: dnstwist [OPTION]... DOMAIN\ndnstwist: error: argument --lsh: invalid choice: 'example.com' (choose from ssdeep, tlsh)\n",
+ "exit": 2,
+ "machine": {
+  "platform": "darwin",
+  "threads": 16
+ }
+}

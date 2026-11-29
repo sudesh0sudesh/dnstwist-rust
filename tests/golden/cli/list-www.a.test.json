@@ -1,0 +1,18 @@
+{
+ "argv0": "dnstwist",
+ "args": [
+  "-f",
+  "list",
+  "www.a.test"
+ ],
+ "env": {
+  "COLUMNS": "80"
+ },
+ "stdout": "www.a.test\nwww.a0.test\nwww.a1.test\nwww.a2.test\nwww.a3.test\nwww.a4.test\nwww.a5.test\nwww.a6.test\nwww.a7.test\nwww.a8.test\nwww.a9.test\nwww.aa.test\nwww.ab.test\nwww.ac.test\nwww.ad.test\nwww.ae.test\nwww.af.test\nwww.ag.test\nwww.ah.test\nwww.ai.test\nwww.aj.test\nwww.ak.test\nwww.al.test\nwww.am.test\nwww.an.test\nwww.ao.test\nwww.ap.test\nwww.aq.test\nwww.ar.test\nwww.as.test\nwww.at.test\nwww.au.test\nwww.av.test\nwww.aw.test\nwww.ax.test\nwww.ay.test\nwww.az.test\nwww.c.test\nwww.e.test\nwww.i.test\nwww.q.test\nwww.xn--80a.test\nwww.xn--0ca.test\nwww.xn--0da.test\nwww.xn--1ca.test\nwww.xn--2ca.test\nwww.xn--2da.test\nwww.xn--3ca.test\nwww.xn--4ca.test\nwww.xn--5ca.test\nwww.xn--dma.test\nwww.xn--kna.test\nwww.xn--nkg.test\nwww.xn--sna.test\nwww.xn--tja.test\nwww.xn--yda.test\nwww.test\nwww.1.test\nwww.2.test\nwww.s.test\nwww.w.test\nwww.y.test\nwww.z.test\nwww-a.test\nwww.a-test.com\nwww.atest.com\nwww.atest.test\nwwwa.test\nwww.o.test\nwww.u.test\n",
+ "stderr": "",
+ "exit": 0,
+ "machine": {
+  "platform": "darwin",
+  "threads": 16
+ }
+}

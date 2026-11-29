@@ -1,3 +1,3 @@
-fn main() -> std::process::ExitCode {
-    dnstwist_rust::run_cli()
+fn main() {
+    std::process::exit(dnstwist::cli::main());
 }

@@ -1,0 +1,16 @@
+{
+ "argv0": "dnstwist",
+ "args": [
+  "http://x.com:99999"
+ ],
+ "env": {
+  "COLUMNS": "80"
+ },
+ "stdout": "",
+ "stderr": "usage: dnstwist [OPTION]... DOMAIN\ndnstwist: error: invalid domain name: http://x.com:99999\n",
+ "exit": 2,
+ "machine": {
+  "platform": "darwin",
+  "threads": 16
+ }
+}

@@ -1,0 +1,20 @@
+{
+ "argv0": "dnstwist",
+ "args": [
+  "--nameservers",
+  "https://dns.google/dns-query",
+  "x.com",
+  "-f",
+  "list"
+ ],
+ "env": {
+  "COLUMNS": "80"
+ },
+ "stdout": "x.com\nx0.com\nx1.com\nx2.com\nx3.com\nx4.com\nx5.com\nx6.com\nx7.com\nx8.com\nx9.com\nxa.com\nxb.com\nxc.com\nxd.com\nxe.com\nxf.com\nxg.com\nxh.com\nxi.com\nxj.com\nxk.com\nxl.com\nxm.com\nxn.com\nxo.com\nxp.com\nxq.com\nxr.com\nxs.com\nxt.com\nxu.com\nxv.com\nxw.com\nxx.com\nxy.com\nxz.com\n8.com\nh.com\np.com\ny.com\nz.com\nxn--u1a.com\nxn--0jg.com\nxn--2jg.com\nc.com\nd.com\ns.com\nw.com\nxcom.com\n",
+ "stderr": "",
+ "exit": 0,
+ "machine": {
+  "platform": "darwin",
+  "threads": 16
+ }
+}

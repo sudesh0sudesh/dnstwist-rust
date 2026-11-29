@@ -1,0 +1,21 @@
+{
+ "argv0": "dnstwist",
+ "args": [
+  "--lsh",
+  "--lsh-url",
+  "bad..url",
+  "-f",
+  "list",
+  "x.com"
+ ],
+ "env": {
+  "COLUMNS": "80"
+ },
+ "stdout": "",
+ "stderr": "usage: dnstwist [OPTION]... DOMAIN\ndnstwist: error: invalid domain name: bad..url\n",
+ "exit": 2,
+ "machine": {
+  "platform": "darwin",
+  "threads": 16
+ }
+}

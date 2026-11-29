@@ -1,0 +1,16 @@
+{
+ "argv0": "dnstwist",
+ "args": [
+  "ftp://x.com"
+ ],
+ "env": {
+  "COLUMNS": "80"
+ },
+ "stdout": "",
+ "stderr": "usage: dnstwist [OPTION]... DOMAIN\ndnstwist: error: invalid domain name: ftp://x.com\n",
+ "exit": 2,
+ "machine": {
+  "platform": "darwin",
+  "threads": 16
+ }
+}

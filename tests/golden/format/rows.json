@@ -1,0 +1,8 @@
+[
+{"fuzzer": "addition", "domain": "example.com", "dns_a": ["93.184.216.34", "93.184.216.35"], "dns_aaaa": ["2606:2800:220:1:248:1893:25c8:1946"], "dns_ns": ["a.iana-servers.net", "b.iana-servers.net"], "dns_mx": ["mail.example.com", "mail2.example.com"], "mx_spy": true, "geoip": "United States", "banner_http": "nginx/1.18.0, \"Ubuntu\"", "banner_smtp": "220 mail.example.com ESMTP", "whois_created": "2001-02-03", "whois_registrar": "Registrar Étienne, Inc.", "ssdeep": 0, "tlsh": 45, "phash": 100},
+{"fuzzer": "homoglyph", "domain": "xn--caf-dma.com", "dns_a": ["192.0.2.1"], "dns_ns": ["ns1.example.net"], "geoip": "United Kingdom", "ssdeep": 87},
+{"fuzzer": "omission", "domain": "exmple.com"},
+{"fuzzer": "plural", "domain": "examples.com", "dns_ns": ["!ServFail"], "dns_a": ["!ServFail"], "dns_aaaa": ["!ServFail"], "dns_mx": ["!ServFail"]},
+{"fuzzer": "repetition", "domain": "eexample.com", "dns_a": ["198.51.100.7", "198.51.100.8", "198.51.100.9"], "dns_ns": ["ns1.example.org", "ns2.example.org"], "dns_mx": ["mx.example.org"]},
+{"fuzzer": "*original", "domain": "example.com"}
+]

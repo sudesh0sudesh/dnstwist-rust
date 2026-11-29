@@ -1,0 +1,22 @@
+{
+ "argv0": "dnstwist",
+ "args": [
+  "--fuzzers",
+  "dictionary",
+  "--dictionary",
+  "{DICT}",
+  "-f",
+  "list",
+  "x.com"
+ ],
+ "env": {
+  "COLUMNS": "80"
+ },
+ "stdout": "bar-x.com\nbarx.com\nfoo-x.com\nfoox.com\nx-bar.com\nx-foo.com\nxbar.com\nxfoo.com\n",
+ "stderr": "",
+ "exit": 0,
+ "machine": {
+  "platform": "darwin",
+  "threads": 16
+ }
+}

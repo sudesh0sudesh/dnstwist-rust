@@ -1,0 +1,20 @@
+{
+ "argv0": "dnstwist",
+ "args": [
+  "--tld",
+  "{INVALIDUTF8}",
+  "--fuzzers",
+  "tld-swap",
+  "x.com"
+ ],
+ "env": {
+  "COLUMNS": "80"
+ },
+ "stdout": "",
+ "stderr": "usage: dnstwist [OPTION]... DOMAIN\ndnstwist: error: UTF-8 decode error when reading: {INVALIDUTF8}\n",
+ "exit": 2,
+ "machine": {
+  "platform": "darwin",
+  "threads": 16
+ }
+}

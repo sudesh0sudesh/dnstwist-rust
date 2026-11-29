@@ -1,0 +1,14 @@
+{
+ "argv0": "dnstwist",
+ "args": [],
+ "env": {
+  "COLUMNS": "60"
+ },
+ "stdout": "dnstwist 20250130 by <marcin@ulikowski.pl>\n\nusage: dnstwist [OPTION]... DOMAIN\n\nDomain name permutation engine for detecting homograph\nphishing attacks, typosquatting, fraud and brand\nimpersonation.\n\npositional arguments:\n  domain                      Domain name or URL to scan\n\noptions:\n  -a, --all                   Print all DNS records\n                              instead of the first ones\n  -b, --banners               Determine HTTP and SMTP\n                              service banners\n  -d FILE, --dictionary FILE  Generate more domains using\n                              dictionary FILE\n  -f FORMAT, --format FORMAT  Output format: cli, csv,\n                              json, list (default: cli)\n  --fuzzers LIST              Use only selected fuzzing\n                              algorithms (separated with\n                              commas)\n  -g, --geoip                 Lookup for GeoIP location\n  --lsh [LSH]                 Evaluate web page similarity\n                              with LSH algorithm: ssdeep,\n                              tlsh (default: ssdeep)\n  --lsh-url URL               Override URL to fetch the\n                              original web page from\n  -m, --mxcheck               Check if MX host can be used\n                              to intercept emails\n  -o FILE, --output FILE      Save output to FILE\n  -r, --registered            Show only registered domain\n                              names\n  -u, --unregistered          Show only unregistered\n                              domain names\n  -p, --phash                 Render web pages and\n                              evaluate visual similarity\n  --phash-url URL             Override URL to render the\n                              original web page from\n  --screenshots DIR           Save web page screenshots\n                              into DIR\n  -t NUM, --threads NUM       Start specified NUM of\n                              threads (default: 16)\n  -w, --whois                 Lookup WHOIS database for\n                              creation date and registrar\n  --tld FILE                  Swap TLD for the original\n                              domain from FILE\n  --nameservers LIST          DNS or DoH servers to query\n                              (separated with commas)\n  --useragent STRING          Set User-Agent STRING\n                              (default: Mozilla/5.0\n                              (darwin 64-bit)\n                              dnstwist/20250130)\n",
+ "stderr": "",
+ "exit": 0,
+ "machine": {
+  "platform": "darwin",
+  "threads": 16
+ }
+}

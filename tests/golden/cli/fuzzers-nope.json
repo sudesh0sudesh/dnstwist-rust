@@ -1,0 +1,18 @@
+{
+ "argv0": "dnstwist",
+ "args": [
+  "--fuzzers",
+  "nope",
+  "x.com"
+ ],
+ "env": {
+  "COLUMNS": "80"
+ },
+ "stdout": "",
+ "stderr": "usage: dnstwist [OPTION]... DOMAIN\ndnstwist: error: argument --fuzzers takes a comma-separated list with at least one of the following: *original addition bitsquatting cyrillic dictionary homoglyph hyphenation insertion omission plural repetition replacement subdomain tld-swap transposition various vowel-swap\n",
+ "exit": 2,
+ "machine": {
+  "platform": "darwin",
+  "threads": 16
+ }
+}

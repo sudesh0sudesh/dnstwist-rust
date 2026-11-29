@@ -1,0 +1,20 @@
+{
+ "argv0": "dnstwist",
+ "args": [
+  "--fuzzers",
+  "addition",
+  "--tld",
+  "{TLDS}",
+  "x.com"
+ ],
+ "env": {
+  "COLUMNS": "80"
+ },
+ "stdout": "",
+ "stderr": "usage: dnstwist [OPTION]... DOMAIN\ndnstwist: error: argument --tld cannot be used with selected fuzzing algorithms (consider enabling fuzzer: tld-swap)\n",
+ "exit": 2,
+ "machine": {
+  "platform": "darwin",
+  "threads": 16
+ }
+}

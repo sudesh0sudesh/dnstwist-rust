@@ -1,0 +1,17 @@
+{
+ "argv0": "dnstwist",
+ "args": [
+  "-f",
+  "list"
+ ],
+ "env": {
+  "COLUMNS": "80"
+ },
+ "stdout": "",
+ "stderr": "usage: dnstwist [OPTION]... DOMAIN\ndnstwist: error: the following arguments are required: domain\n",
+ "exit": 2,
+ "machine": {
+  "platform": "darwin",
+  "threads": 16
+ }
+}

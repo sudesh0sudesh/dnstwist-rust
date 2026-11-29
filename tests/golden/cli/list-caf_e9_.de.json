@@ -1,0 +1,18 @@
+{
+ "argv0": "dnstwist",
+ "args": [
+  "-f",
+  "list",
+  "café.de"
+ ],
+ "env": {
+  "COLUMNS": "80"
+ },
+ "stdout": "xn--caf-dma.de\nxn--caf0-dpa.de\nxn--caf1-dpa.de\nxn--caf2-dpa.de\nxn--caf3-dpa.de\nxn--caf4-dpa.de\nxn--caf5-dpa.de\nxn--caf6-dpa.de\nxn--caf7-dpa.de\nxn--caf8-dpa.de\nxn--caf9-dpa.de\nxn--cafa-dpa.de\nxn--cafb-dpa.de\nxn--cafc-dpa.de\nxn--cafd-dpa.de\nxn--cafe-dpa.de\nxn--caff-dpa.de\nxn--cafg-dpa.de\nxn--cafh-dpa.de\nxn--cafi-dpa.de\nxn--cafj-dpa.de\nxn--cafk-dpa.de\nxn--cafl-dpa.de\nxn--cafm-dpa.de\nxn--cafn-dpa.de\nxn--cafo-dpa.de\nxn--cafp-dpa.de\nxn--cafq-dpa.de\nxn--cafr-dpa.de\nxn--cafs-dpa.de\nxn--caft-dpa.de\nxn--cafu-dpa.de\nxn--cafv-dpa.de\nxn--cafw-dpa.de\nxn--cafx-dpa.de\nxn--cafy-dpa.de\nxn--cafz-dpa.de\ncafi.de\nxn--aaf-dma.de\nxn--baf-dma.de\nxn--cab-dma.de\nxn--cad-dma.de\nxn--cag-dma.de\nxn--can-dma.de\nxn--cav-dma.de\nxn--ccf-dma.de\nxn--cef-dma.de\nxn--cif-dma.de\nxn--cqf-dma.de\nxn--gaf-dma.de\nxn--kaf-dma.de\nxn--saf-dma.de\nxn--af-3iak.de\nxn--af-6iag.de\nxn--af-9iac.de\nxn--af-cja1j.de\nxn--af-cja1r.de\nxn--af-cja3q.de\nxn--af-cja5l.de\nxn--af-cja5p.de\nxn--af-cja7k.de\nxn--af-cja7o.de\nxn--af-cja9j.de\nxn--af-cja9n.de\nxn--af-cjab.de\nxn--af-cjaf.de\nxn--cf-cja4i.de\nxn--cf-cja6h.de\nxn--cf-cja8g.de\nxn--cf-jia1b.de\nxn--cf-mia7a.de\nxn--cf-pia3a.de\nxn--cf-siaz.de\nxn--cf-viav.de\nxn--cf-yiar.de\nxn--eaf-dma.de\nxn--ef-cja4i.de\nxn--ef-cja6h.de\nxn--ef-cja8g.de\nxn--ef-jia1b.de\nxn--ef-mia7a.de\nxn--ef-pia3a.de\nxn--ef-siaz.de\nxn--ef-viav.de\nxn--ef-yiar.de\nxn--f-1fafk.de\nxn--f-1fan1j.de\nxn--f-1fan5l.de\nxn--f-1fan7k.de\nxn--f-1fan9j.de\nxn--f-5fah4i.de\nxn--f-5fah6h.de\nxn--f-5fah8g.de\nxn--f-bga0f5a.de\nxn--f-bga0fp.de\nxn--f-bga0ftb.de\nxn--f-bga0fxa.de\nxn--f-bga4e2b.de\nxn--f-bga4e5a.de\nxn--f-bga4eub.de\nxn--f-bga4exa.de\nxn--f-bga6f5a.de\nxn--f-bga6fh.de\nxn--f-bga6fpa.de\nxn--f-bga6fxa.de\nxn--f-rfa2a0j.de\nxn--f-rfa2a3i.de\nxn--f-rfa2a5k.de\nxn--f-rfa2a8j.de\nxn--f-rfauk.de\nxn--f-tfark.de\nxn--f-tfaz1j.de\nxn--f-tfaz5l.de\nxn--f-tfaz7k.de\nxn--f-tfaz9j.de\nxn--f-vfaok.de\nxn--f-vfaw1j.de\nxn--f-vfaw5l.de\nxn--f-vfaw7k.de\nxn--f-vfaw9j.de\nxn--f-xfalk.de\nxn--f-xfat1j.de\nxn--f-xfat5l.de\nxn--f-xfat7k.de\nxn--f-xfat9j.de\nxn--f-zfaik.de\nxn--f-zfaq1j.de\nxn--f-zfaq5l.de\nxn--f-zfaq7k.de\nxn--f-zfaq9j.de\nxn--c-af-epa.de\nxn--ca-f-epa.de\nxn--caf--epa.de\nxn--c1af-epa.de\nxn--c2af-epa.de\nxn--ca1f-epa.de\nxn--ca2f-epa.de\nxn--cacf-epa.de\nxn--cadf-epa.de\nxn--cafc-epa.de\nxn--cafd-epa.de\nxn--cafg-epa.de\nxn--cafr-epa.de\nxn--caft-epa.de\nxn--cafv-epa.de\nxn--cagf-epa.de\nxn--caqf-epa.de\nxn--carf-epa.de\nxn--casf-epa.de\nxn--catf-epa.de\nxn--cavf-epa.de\nxn--cawf-epa.de\nxn--cayf-epa.de\nxn--cazf-epa.de\nxn--cdaf-epa.de\nxn--cfaf-epa.de\nxn--cqaf-epa.de\nxn--csaf-epa.de\nxn--cvaf-epa.de\nxn--cwaf-epa.de\nxn--cxaf-epa.de\nxn--cyaf-epa.de\nxn--czaf-epa.de\nxn--dcaf-epa.de\nxn--fcaf-epa.de\nxn--vcaf-epa.de\nxn--xcaf-epa.de\ncaf.de\nxn--af-cja.de\nxn--ca-cja.de\nxn--cf-cja.de\nxn--caaf-epa.de\nxn--caf-dmaa.de\nxn--caff-epa.de\nxn--ccaf-epa.de\nxn--c1f-dma.de\nxn--c2f-dma.de\nxn--cac-dma.de\nxn--car-dma.de\nxn--cat-dma.de\nxn--csf-dma.de\nxn--cwf-dma.de\nxn--cyf-dma.de\nxn--czf-dma.de\nxn--daf-dma.de\nxn--faf-dma.de\nxn--vaf-dma.de\nxn--xaf-dma.de\nc.xn--af-cja.de\nca.xn--f-bga.de\nxn--acf-dma.de\nxn--caf-cma.de\nxn--cfa-dma.de\nxn--caf-de-dva.com\nxn--cafde-dsa.com\nxn--cafde-dsa.de\nxn--cof-dma.de\nxn--cuf-dma.de\n",
+ "stderr": "",
+ "exit": 0,
+ "machine": {
+  "platform": "darwin",
+  "threads": 16
+ }
+}
