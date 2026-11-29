@@ -27,13 +27,17 @@ pub use url::{Url, UrlError, valid_fqdn};
 /// the public API: no stability guarantee, may change at any time.
 #[doc(hidden)]
 pub mod testing {
-    pub use crate::scanner::CancelToken;
+    pub use crate::scanner::dns::resolver::{
+        Answer, AttemptObserver, AttemptOutcome, ExchangeFn, Resolution, ResolvConf, ResolveError,
+        Resolver, answer_to_list, parse_resolv_conf,
+    };
     pub use crate::scanner::dns::transport::{
         NsAddr, TransportError, exchange, exchange_allow_http,
     };
     pub use crate::scanner::dns::wire::{RRset, merge_rrsets, name_to_text, rdata_to_text};
     pub use crate::scanner::net::connect as net_connect;
     pub use crate::scanner::options::TestHooks;
+    pub use crate::scanner::{CancelToken, ScanError};
 }
 
 /// The upstream dnstwist version this crate reproduces.

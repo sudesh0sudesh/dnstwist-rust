@@ -1,6 +1,7 @@
 //! DNS for the scanner: wire adapters and dnspython-compatible text
-//! (`wire`), and the UDP, TCP and DoH transports (`transport`). The
-//! resolver state machine (Task 3) sits on top of these.
+//! (`wire`), the UDP, TCP and DoH transports (`transport`), and the
+//! dnspython resolver state machine on top of them (`resolver`).
 
+pub(crate) mod resolver;
 pub(crate) mod transport;
 pub(crate) mod wire;

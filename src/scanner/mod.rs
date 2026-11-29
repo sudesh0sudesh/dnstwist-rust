@@ -1,8 +1,9 @@
 //! Live scanning, ported from upstream's `Scanner` (Plan 2).
 //!
-//! So far this holds the DNS wire layer and transports (`dns`), the
-//! connect and sliced-wait helpers (`net`), the cancellation token and the
-//! test hooks. The scanner pipeline itself arrives with Task 4.
+//! So far this holds the DNS wire layer, transports and resolver (`dns`),
+//! the connect and sliced-wait helpers (`net`), the cancellation token, the
+//! scan error type and the test hooks. The scanner pipeline itself arrives
+//! with Task 4.
 
 pub(crate) mod dns;
 pub(crate) mod net;
@@ -33,4 +34,17 @@ impl CancelToken {
     pub fn is_cancelled(&self) -> bool {
         self.0.load(Ordering::SeqCst)
     }
+}
+
+/// Why a scan could not start.
+#[non_exhaustive]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ScanError {
+    /// No nameservers: none configured and none (or no readable
+    /// configuration) in `/etc/resolv.conf` (deviation 18).
+    NoResolvers,
+    /// A nameserver that is neither an IP address nor an `https` URL.
+    InvalidNameserver(String),
+    /// The GeoIP database could not be opened.
+    GeoipDatabase(String),
 }
