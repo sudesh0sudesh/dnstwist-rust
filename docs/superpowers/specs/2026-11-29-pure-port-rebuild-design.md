@@ -929,15 +929,21 @@ Kept short and listed in the README:
 
       The page is the tab Chrome opens for `about:blank`: with
       `--incognito` it is in the off-the-record context, as chromedriver's
-      tab is (a `Target.createTarget` tab would not be). Chrome's own
+      tab is (a `Target.createTarget` tab would not be). chromedriver
+      starts that tab at `data:,`, the port at `about:blank`: both are
+      blank and every screenshot follows a navigation, so this has no
+      effect on the pHash. Chrome's own
       command-line report (`Browser.getBrowserCommandLine`) needs
       `--enable-automation`, so the recording and the tests read
       `chrome://version` instead.
     - **Discovery.** Chrome is found at `ScanOptions::chrome_path` (hidden
-      CLI flag `--chrome PATH`), else at the standard install locations
+      CLI flag `--chrome PATH`; a path that is not an executable file is an
+      error, `Chrome not found at <path> (not an executable file)`), else
+      at the standard install locations
       (`Google Chrome.app`, then `Chromium.app`, under `/Applications` and
       `~/Applications` on macOS; `google-chrome`, `google-chrome-stable`,
-      `chromium`, `chromium-browser` on `PATH` elsewhere). It is never
+      `chromium`, `chromium-browser` on `PATH` elsewhere, skipping empty
+      and relative `PATH` entries). It is never
       downloaded. Upstream's Selenium Manager would download Chrome for
       Testing.
     - **Process.** Each Chrome runs in its own process group with null

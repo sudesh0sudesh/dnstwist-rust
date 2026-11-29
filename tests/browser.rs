@@ -227,20 +227,28 @@ fn find_chrome_explicit_path() {
     assert_eq!(find_chrome(Some(&exe)).unwrap(), exe);
     assert_eq!(find_chrome_among(Some(&exe), &[]).unwrap(), exe);
 
-    // Not executable, a directory, missing: not a Chrome.
+    // Not executable, a directory, missing: an error naming the path, never
+    // a fallback to the standard locations (ruling R16).
     let plain = dir.join("plain");
     fs::write(&plain, "").unwrap();
     for bad in [plain.as_path(), dir.as_path(), &dir.join("missing")] {
-        assert_eq!(
-            find_chrome_among(Some(bad), &[]).unwrap_err().to_string(),
-            MISSING
+        let want = format!(
+            "Chrome not found at {} (not an executable file)",
+            bad.display()
         );
-        // ... so the standard locations are tried next.
+        assert_eq!(find_chrome(Some(bad)).unwrap_err().to_string(), want);
         assert_eq!(
-            find_chrome_among(Some(bad), std::slice::from_ref(&exe)).unwrap(),
-            exe
+            find_chrome_among(Some(bad), std::slice::from_ref(&exe))
+                .unwrap_err()
+                .to_string(),
+            want
         );
     }
+    // Without one, the first executable candidate.
+    assert_eq!(
+        find_chrome_among(None, &[plain.clone(), exe.clone()]).unwrap(),
+        exe
+    );
     fs::remove_dir_all(&dir).unwrap();
 }
 
@@ -320,7 +328,65 @@ fn launch_failure_is_an_error_not_a_hang() {
     fs::remove_dir_all(&dir).unwrap();
 }
 
+#[test]
+fn standard_locations_skip_relative_path_entries() {
+    let locations = dnstwist::testing::standard_locations();
+    assert!(!locations.is_empty());
+    for p in &locations {
+        assert!(p.is_absolute(), "{p:?}");
+    }
+}
+
+#[test]
+fn unparsable_reply_fails_the_call_at_once() {
+    // A fake Chrome that answers the first command with a reply serde_json
+    // rejects (a lone surrogate), then stays alive with the pipe open.
+    let dir = scratch("unparsable");
+    let fake = dir.join("chrome");
+    write_script(
+        &fake,
+        "#!/bin/sh\nhead -c 1 <&3 >/dev/null\nprintf '{\"id\":1,\"result\":{\"v\":\"\\\\ud800\"}}\\000' >&4\nexec sleep 60\n",
+    );
+    let registry = BrowserRegistry::default();
+    let start = Instant::now();
+    let err = Browser::launch(&config(fake, None), &registry, &CancelToken::new())
+        .err()
+        .expect("an invalid reply fails the launch");
+    assert!(
+        start.elapsed() < Duration::from_secs(5),
+        "{:?}",
+        start.elapsed()
+    );
+    assert!(
+        err.to_string().contains("invalid DevTools message"),
+        "{err}"
+    );
+    assert_eq!(registry.live(), 0);
+    fs::remove_dir_all(&dir).unwrap();
+}
+
 // ---------------------------------------------------------------- Chrome
+
+#[test]
+fn page_is_off_the_record() {
+    // R15: the attached tab is in --incognito's off-the-record context,
+    // not Chrome's default context, as chromedriver's tab is.
+    let Some(chrome) = chrome() else { return };
+    let registry = BrowserRegistry::default();
+    let mut b = launch(&config(chrome, None), &registry);
+    let cancel = CancelToken::new();
+    let target = b.target_id().to_string();
+    let info = b
+        .call_browser("Target.getTargetInfo", json!({"targetId": target}), &cancel)
+        .unwrap();
+    let contexts = b
+        .call_browser("Target.getBrowserContexts", json!({}), &cancel)
+        .unwrap();
+    let ours = info["targetInfo"]["browserContextId"].as_str().unwrap();
+    let default = contexts["defaultBrowserContextId"].as_str().unwrap();
+    assert_ne!(ours, default, "the page is in the default context");
+    assert_eq!(info["targetInfo"]["type"], "page");
+}
 
 #[test]
 fn command_line_matches_upstream() {

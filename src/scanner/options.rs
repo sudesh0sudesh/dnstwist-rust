@@ -155,10 +155,11 @@ pub struct ScanOptions {
     /// The network and page-load timeouts.
     pub tunables: Tunables,
     /// The Chrome or Chromium executable for pHash (hidden CLI flag
-    /// `--chrome PATH`). `None`, or a path that is not an executable file:
-    /// the standard install locations (`/Applications` and
-    /// `~/Applications` on macOS, `PATH` elsewhere). Chrome is never
-    /// downloaded (deviation 23).
+    /// `--chrome PATH`); a path that is not an executable file is an error
+    /// (`Chrome not found at <path> (not an executable file)`). `None`: the
+    /// standard install locations (`/Applications` and `~/Applications` on
+    /// macOS, `PATH` elsewhere). Chrome is never downloaded (deviation
+    /// 23).
     pub chrome_path: Option<PathBuf>,
     /// Turn the DNS health handling off (deviation 20): no probes, no
     /// skipping of down resolvers, no pause or re-queue, and no

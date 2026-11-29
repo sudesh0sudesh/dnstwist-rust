@@ -150,8 +150,25 @@ const ALIVE_TIMEOUT: Duration = Duration::from_secs(2);
 const CLOSE_WAIT: Duration = Duration::from_secs(2);
 /// The largest DevTools message accepted (a screenshot is a few MiB).
 const MAX_MESSAGE: usize = 64 * 1024 * 1024;
-/// Queued events beyond this drop the oldest.
+/// Queued events beyond this many, or this many bytes (as received),
+/// drop the oldest: a hostile page can make Chrome send events at will.
 const MAX_EVENTS: usize = 10_000;
+const MAX_EVENT_BYTES: usize = 64 * 1024 * 1024;
+/// The page-session events kept for navigation (Task 8); any other event
+/// is dropped as it arrives.
+const SESSION_EVENTS: &[&str] = &[
+    "Page.lifecycleEvent",
+    "Page.loadEventFired",
+    "Page.frameStoppedLoading",
+    "Inspector.detached",
+    "Inspector.targetCrashed",
+];
+/// Browser-level target events kept when they name our target or session.
+const TARGET_EVENTS: &[&str] = &[
+    "Target.detachedFromTarget",
+    "Target.targetCrashed",
+    "Target.targetDestroyed",
+];
 /// The profile directory's name prefix.
 const PROFILE_PREFIX: &str = "dnstwist-chrome-";
 
@@ -216,23 +233,34 @@ pub fn chrome_arguments(cfg: &BrowserConfig, profile: &Path) -> Vec<String> {
     args
 }
 
-/// Finds Chrome: `explicit` if it is an executable file, else the standard
-/// locations ([`find_chrome_among`] over [`standard_locations`]).
+/// Finds Chrome: `explicit` when given (an error unless it is an
+/// executable file), else the standard locations ([`find_chrome_among`]
+/// over [`standard_locations`]).
 pub fn find_chrome(explicit: Option<&Path>) -> Result<PathBuf, BrowserError> {
     find_chrome_among(explicit, &standard_locations())
 }
 
-/// [`find_chrome`] over the given candidates: `explicit` if it is an
-/// executable file, else the first candidate that is.
+/// [`find_chrome`] over the given candidates: `explicit` when given (it
+/// must be an executable file: `Chrome not found at <path> (not an
+/// executable file)`), else the first candidate that is one.
 pub fn find_chrome_among(
     explicit: Option<&Path>,
     candidates: &[PathBuf],
 ) -> Result<PathBuf, BrowserError> {
-    explicit
-        .map(Path::to_path_buf)
-        .into_iter()
-        .chain(candidates.iter().cloned())
+    if let Some(path) = explicit {
+        return if is_executable_file(path) {
+            Ok(path.to_path_buf())
+        } else {
+            Err(error(format!(
+                "Chrome not found at {} (not an executable file)",
+                path.display()
+            )))
+        };
+    }
+    candidates
+        .iter()
         .find(|p| is_executable_file(p))
+        .cloned()
         .ok_or_else(|| error(NOT_FOUND))
 }
 
@@ -244,7 +272,8 @@ fn is_executable_file(path: &Path) -> bool {
 /// - macOS: `Google Chrome.app` under `/Applications`, then under
 ///   `~/Applications`, then `Chromium.app` the same way;
 /// - elsewhere: `google-chrome`, `google-chrome-stable`, `chromium` and
-///   `chromium-browser`, each searched along `PATH`.
+///   `chromium-browser`, each searched along `PATH` (its empty and
+///   relative entries skipped: they would name the working directory).
 pub fn standard_locations() -> Vec<PathBuf> {
     if cfg!(target_os = "macos") {
         let home = std::env::var_os("HOME").map(PathBuf::from);
@@ -266,7 +295,9 @@ pub fn standard_locations() -> Vec<PathBuf> {
         out
     } else {
         let path = std::env::var_os("PATH").unwrap_or_default();
-        let dirs: Vec<PathBuf> = std::env::split_paths(&path).collect();
+        let dirs: Vec<PathBuf> = std::env::split_paths(&path)
+            .filter(|d| d.is_absolute())
+            .collect();
         [
             "google-chrome",
             "google-chrome-stable",
@@ -352,8 +383,23 @@ fn end(mut entry: Entry) -> PathBuf {
     entry.profile
 }
 
+/// Removes a profile directory once its group is dead, retrying briefly
+/// (5 x 20 ms) while the file system still reports it busy or not empty.
 fn remove_profile(profile: &Path) {
-    let _ = std::fs::remove_dir_all(profile);
+    for attempt in 0..5 {
+        match std::fs::remove_dir_all(profile) {
+            Err(e)
+                if attempt < 4
+                    && matches!(
+                        e.kind(),
+                        io::ErrorKind::DirectoryNotEmpty | io::ErrorKind::ResourceBusy
+                    ) =>
+            {
+                thread::sleep(Duration::from_millis(20));
+            }
+            _ => return,
+        }
+    }
 }
 
 /// A fresh profile directory: mode 0700, a random name, under the
@@ -389,11 +435,58 @@ pub(crate) struct InboxState {
     /// Ids whose callers still wait; replies to others are dropped.
     pending: HashSet<u64>,
     replies: HashMap<u64, Value>,
-    /// Events (messages without an id, `sessionId` kept), oldest first.
-    #[allow(dead_code)] // read by navigation (Task 8)
-    pub(crate) events: VecDeque<Value>,
+    /// The kept events (see `SESSION_EVENTS`, `TARGET_EVENTS`), oldest
+    /// first, each with its size as received.
+    events: VecDeque<(Value, usize)>,
+    /// The sum of the queued events' sizes.
+    event_bytes: usize,
+    /// The attached target and session; before attaching no event is kept.
+    target: Option<String>,
+    session: Option<String>,
     /// Why the pipe closed, once it has.
     pub(crate) closed: Option<String>,
+}
+
+impl InboxState {
+    /// Removes and returns the oldest event for which `want` holds.
+    #[allow(dead_code)] // navigation (Task 8)
+    pub(crate) fn take_event(&mut self, mut want: impl FnMut(&Value) -> bool) -> Option<Value> {
+        let at = self.events.iter().position(|(e, _)| want(e))?;
+        let (event, bytes) = self.events.remove(at)?;
+        self.event_bytes -= bytes;
+        Some(event)
+    }
+
+    /// Whether `event` is one navigation needs, for our session.
+    fn keeps(&self, event: &Value) -> bool {
+        let method = event["method"].as_str().unwrap_or("");
+        if SESSION_EVENTS.contains(&method) {
+            return self.session.is_some()
+                && event["sessionId"].as_str() == self.session.as_deref();
+        }
+        if TARGET_EVENTS.contains(&method) {
+            let params = &event["params"];
+            let ours = |key: &str, value: &Option<String>| {
+                value.is_some() && params[key].as_str() == value.as_deref()
+            };
+            return ours("sessionId", &self.session)
+                || ours("targetId", &self.target)
+                || params["targetInfo"]["targetId"].as_str() == self.target.as_deref()
+                    && self.target.is_some();
+        }
+        false
+    }
+
+    fn push_event(&mut self, event: Value, bytes: usize) {
+        self.events.push_back((event, bytes));
+        self.event_bytes += bytes;
+        while self.events.len() > MAX_EVENTS || self.event_bytes > MAX_EVENT_BYTES {
+            let Some((_, dropped)) = self.events.pop_front() else {
+                break;
+            };
+            self.event_bytes -= dropped;
+        }
+    }
 }
 
 impl Inbox {
@@ -407,7 +500,9 @@ impl Inbox {
         self.cond.notify_all();
     }
 
-    fn deliver(&self, message: Value) {
+    /// Routes one message of `bytes` bytes: a reply to its waiting caller
+    /// (if any), a kept event to the queue; everything else is dropped.
+    fn deliver(&self, message: Value, bytes: usize) {
         let mut st = self.lock();
         match message.get("id").and_then(Value::as_u64) {
             Some(id) => {
@@ -416,14 +511,38 @@ impl Inbox {
                 }
             }
             None => {
-                if st.events.len() >= MAX_EVENTS {
-                    st.events.pop_front();
+                if !st.keeps(&message) {
+                    return;
                 }
-                st.events.push_back(message);
+                st.push_event(message, bytes);
             }
         }
         self.cond.notify_all();
     }
+
+    /// Sets the attached target and session whose events are kept.
+    fn attach(&self, target: &str, session: &str) {
+        let mut st = self.lock();
+        st.target = Some(target.to_string());
+        st.session = Some(session.to_string());
+    }
+}
+
+/// One message from Chrome. One that is not valid JSON (say, a lone
+/// surrogate escape, which serde_json rejects) but starts like a reply,
+/// `{"id":N,`, becomes a protocol error for that id, so its caller fails
+/// at once instead of at its deadline; anything else is skipped.
+fn parse_message(bytes: &[u8]) -> Option<Value> {
+    if let Ok(message) = serde_json::from_slice::<Value>(bytes) {
+        return Some(message);
+    }
+    let rest = bytes.strip_prefix(b"{\"id\":")?;
+    let digits = rest.iter().take_while(|b| b.is_ascii_digit()).count();
+    if digits == 0 || rest.get(digits) != Some(&b',') {
+        return None;
+    }
+    let id: u64 = std::str::from_utf8(&rest[..digits]).ok()?.parse().ok()?;
+    Some(json!({"id": id, "error": {"message": "invalid DevTools message"}}))
 }
 
 /// Reads NUL-delimited messages until the pipe closes.
@@ -441,9 +560,8 @@ fn read_loop(mut pipe: PipeReader, inbox: &Inbox) {
         buf.extend_from_slice(&chunk[..n]);
         while let Some(at) = buf[start..].iter().position(|&b| b == 0) {
             let end = start + at;
-            // Chrome only sends JSON objects; anything else is skipped.
-            if let Ok(message) = serde_json::from_slice::<Value>(&buf[..end]) {
-                inbox.deliver(message);
+            if let Some(message) = parse_message(&buf[..end]) {
+                inbox.deliver(message, end);
             }
             buf.drain(..=end);
             start = 0;
@@ -469,6 +587,7 @@ pub struct Browser {
     inbox: Arc<Inbox>,
     next_id: u64,
     session: String,
+    target: String,
     pageload_timeout: Duration,
 }
 
@@ -570,6 +689,7 @@ impl Browser {
             inbox: inbox.clone(),
             next_id: 0,
             session: String::new(),
+            target: String::new(),
             pageload_timeout: cfg.pageload_timeout,
         };
         thread::Builder::new()
@@ -610,6 +730,8 @@ impl Browser {
             .as_str()
             .ok_or_else(|| error("Target.attachToTarget: no sessionId"))?
             .to_string();
+        self.inbox.attach(&target, &self.session);
+        self.target = target;
 
         let useragent = match cfg.useragent.as_deref().filter(|ua| !ua.is_empty()) {
             Some(ua) => ua.to_string(),
@@ -659,6 +781,22 @@ impl Browser {
         let result = self.send(method, params, Some(&session), deadline, cancel);
         self.session = session;
         result
+    }
+
+    /// Sends a browser-level command (no session), at most 30 s.
+    pub fn call_browser(
+        &mut self,
+        method: &str,
+        params: Value,
+        cancel: &CancelToken,
+    ) -> Result<Value, BrowserError> {
+        let deadline = Instant::now() + CALL_TIMEOUT;
+        self.send(method, params, None, deadline, cancel)
+    }
+
+    /// The attached target's id.
+    pub fn target_id(&self) -> &str {
+        &self.target
     }
 
     /// Whether Chrome still answers (a browser-level command within 2 s).
@@ -732,7 +870,12 @@ impl Browser {
         let result = self
             .write(&bytes, deadline, cancel)
             .and_then(|()| self.wait_for(deadline, cancel, |st| st.replies.remove(&id)));
-        self.inbox.lock().pending.remove(&id);
+        {
+            // A reply that arrived after the wait gave up must not linger.
+            let mut st = self.inbox.lock();
+            st.pending.remove(&id);
+            st.replies.remove(&id);
+        }
         let reply = result.map_err(|e| match e {
             Wait::Timeout => error(format!("{method}: timed out")),
             Wait::Failed(e) => e,
@@ -848,5 +991,133 @@ impl Drop for Browser {
         if let Some(profile) = self.registry.end(self.id) {
             remove_profile(&profile);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn attached() -> Inbox {
+        let inbox = Inbox::default();
+        inbox.attach("T1", "S1");
+        inbox
+    }
+
+    fn event(method: &str, session: Option<&str>, params: Value) -> Value {
+        let mut e = json!({"method": method, "params": params});
+        if let Some(s) = session {
+            e["sessionId"] = Value::from(s);
+        }
+        e
+    }
+
+    #[test]
+    fn events_are_filtered() {
+        let inbox = Inbox::default();
+        // Before attaching nothing is kept.
+        inbox.deliver(event("Page.loadEventFired", Some("S1"), json!({})), 10);
+        assert!(inbox.lock().events.is_empty());
+
+        let inbox = attached();
+        let kept = [
+            event("Page.loadEventFired", Some("S1"), json!({})),
+            event("Page.lifecycleEvent", Some("S1"), json!({"name": "load"})),
+            event("Inspector.targetCrashed", Some("S1"), json!({})),
+            event(
+                "Target.detachedFromTarget",
+                None,
+                json!({"sessionId": "S1"}),
+            ),
+            event("Target.targetCrashed", None, json!({"targetId": "T1"})),
+        ];
+        let dropped = [
+            event("Page.loadEventFired", Some("S2"), json!({})),
+            event("Page.loadEventFired", None, json!({})),
+            event(
+                "Page.navigatedWithinDocument",
+                Some("S1"),
+                json!({"url": "x"}),
+            ),
+            event("Network.requestWillBeSent", Some("S1"), json!({})),
+            event(
+                "Target.detachedFromTarget",
+                None,
+                json!({"sessionId": "S2"}),
+            ),
+            event("Target.targetDestroyed", None, json!({"targetId": "T2"})),
+            json!({"no": "method"}),
+        ];
+        for e in kept.iter().chain(&dropped) {
+            inbox.deliver(e.clone(), 10);
+        }
+        let st = inbox.lock();
+        let got: Vec<&Value> = st.events.iter().map(|(e, _)| e).collect();
+        assert_eq!(got, kept.iter().collect::<Vec<_>>());
+        assert_eq!(st.event_bytes, 10 * kept.len());
+    }
+
+    #[test]
+    fn event_queue_is_byte_bounded() {
+        let inbox = attached();
+        let big = MAX_EVENT_BYTES / 4 + 1;
+        for i in 0..10 {
+            inbox.deliver(
+                event("Page.lifecycleEvent", Some("S1"), json!({"n": i})),
+                big,
+            );
+        }
+        let mut st = inbox.lock();
+        assert!(st.event_bytes <= MAX_EVENT_BYTES, "{}", st.event_bytes);
+        assert_eq!(st.events.len(), 3);
+        assert_eq!(st.event_bytes, 3 * big);
+        // The oldest went first.
+        let first = st.take_event(|_| true).unwrap();
+        assert_eq!(first["params"]["n"], 7);
+        assert_eq!(st.event_bytes, 2 * big);
+        drop(st);
+
+        // And by count.
+        let inbox = attached();
+        for _ in 0..MAX_EVENTS + 5 {
+            inbox.deliver(event("Page.loadEventFired", Some("S1"), json!({})), 1);
+        }
+        let st = inbox.lock();
+        assert_eq!(st.events.len(), MAX_EVENTS);
+        assert_eq!(st.event_bytes, MAX_EVENTS);
+    }
+
+    #[test]
+    fn replies_reach_only_waiting_callers() {
+        let inbox = attached();
+        inbox.lock().pending.insert(7);
+        inbox.deliver(json!({"id": 7, "result": {}}), 20);
+        inbox.deliver(json!({"id": 8, "result": {}}), 20);
+        let st = inbox.lock();
+        assert!(st.replies.contains_key(&7));
+        assert!(!st.replies.contains_key(&8));
+        assert!(st.events.is_empty());
+    }
+
+    #[test]
+    fn unparsable_reply_becomes_an_error_for_its_id() {
+        let lone = br#"{"id":12,"result":{"v":"\ud800"}}"#;
+        assert!(serde_json::from_slice::<Value>(lone).is_err());
+        assert_eq!(
+            parse_message(lone),
+            Some(json!({"id": 12, "error": {"message": "invalid DevTools message"}}))
+        );
+        for skipped in [
+            &br#"{"method":"Page.x","params":{"id":3,"v":"\ud800"}}"#[..],
+            br#"{"id":"3","v":"\ud800"}"#,
+            br#"{"id":,"#,
+            b"garbage",
+        ] {
+            assert_eq!(parse_message(skipped), None);
+        }
+        assert_eq!(
+            parse_message(br#"{"id":1,"result":{}}"#),
+            Some(json!({"id": 1, "result": {}}))
+        );
     }
 }
