@@ -1,23 +1,26 @@
 //! The scanner against upstream's scan fixtures (`tests/golden/scan`),
 //! driven by the scenario files' fake servers, plus streaming,
-//! cancellation and debug-callback behaviour.
+//! cancellation and debug-callback behaviour; then the CLI's scan path
+//! (output, the TTY banner and progress, DEBUG, DNS health warnings)
+//! through `cli::run_with_hooks`.
 //!
 //! The per-domain panic test needs a `cfg(test)` hook, so it lives with
 //! the scanner's unit tests (`src/scanner/mod.rs`).
 
 mod support;
 
+use dnstwist::cli::run_with_hooks;
 use dnstwist::testing::TestHooks;
 use dnstwist::{
     CancelToken, Permutation, Progress, Registration, ScanCallbacks, ScanError, ScanOptions,
     Scanner, SuffixList, Url, fill_registration, permutations,
 };
 use serde_json::Value;
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 use std::sync::Mutex;
 use std::thread;
 use std::time::{Duration, Instant};
-use support::fakes::{DnsEntry, DnsTable, FakeDns, FakeRdap, Scenario};
+use support::fakes::{DnsControls, DnsEntry, DnsTable, FakeDns, FakeRdap, Scenario};
 use support::scan::{
     dns_only_names, expected, fixture, geoip_db, geoip_names, net_only_names, options, render,
     row_json, scenario_rows, whois_names,
@@ -470,4 +473,578 @@ fn cancel_stops_promptly() {
     assert_eq!(seen, 1);
     // Rows interrupted by the cancel are left as they were.
     assert!(rows[1..].iter().all(|r| !r.is_registered()));
+}
+
+// ------------------------------------------------------------- the CLI
+
+/// What one in-process CLI run printed.
+struct Cli {
+    code: i32,
+    stdout: String,
+    stderr: String,
+}
+
+fn cli(args: &[String], env: &[(&str, String)], tty: bool, hooks: TestHooks) -> Cli {
+    let env: HashMap<String, String> = env
+        .iter()
+        .map(|(k, v)| ((*k).to_string(), v.clone()))
+        .collect();
+    let (mut out, mut err) = (Vec::new(), Vec::new());
+    let code = run_with_hooks("dnstwist", args, &env, &mut out, &mut err, tty, hooks);
+    Cli {
+        code,
+        stdout: String::from_utf8(out).unwrap(),
+        stderr: String::from_utf8(err).unwrap(),
+    }
+}
+
+fn strings(args: &[&str]) -> Vec<String> {
+    args.iter().map(|s| (*s).to_string()).collect()
+}
+
+/// The fixture's tunables as upstream's environment variables.
+fn tunables_env(fixture: &Value) -> Vec<(&'static str, String)> {
+    [
+        "REQUEST_TIMEOUT_DNS",
+        "REQUEST_RETRIES_DNS",
+        "REQUEST_TIMEOUT_HTTP",
+        "REQUEST_TIMEOUT_SMTP",
+    ]
+    .into_iter()
+    .map(|k| (k, fixture["tunables"][k].to_string()))
+    .collect()
+}
+
+/// A scenario's command line: its options as flags, then `extra`, then
+/// the origin.
+fn scenario_args(scenario: &Scenario, extra: &[&str]) -> Vec<String> {
+    let o = &scenario.json["options"];
+    let mut args = vec!["-f".to_string(), o["format"].as_str().unwrap().to_string()];
+    for (key, flag) in [
+        ("all", "-a"),
+        ("banners", "-b"),
+        ("geoip", "-g"),
+        ("mxcheck", "-m"),
+        ("registered", "-r"),
+        ("unregistered", "-u"),
+        ("whois", "-w"),
+    ] {
+        if o[key].as_bool().unwrap() {
+            args.push(flag.to_string());
+        }
+    }
+    args.extend(strings(extra));
+    args.push(scenario.json["origin"].as_str().unwrap().to_string());
+    args
+}
+
+/// The scenario's rows as the `candidates` hook takes them.
+fn candidates(scenario: &Scenario) -> Vec<(String, String)> {
+    scenario.json["rows"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| {
+            (
+                r["fuzzer"].as_str().unwrap().to_string(),
+                r["domain"].as_str().unwrap().to_string(),
+            )
+        })
+        .collect()
+}
+
+/// Runs a scenario through the CLI against its fakes; `edit` adjusts the
+/// hooks.
+fn cli_scenario_with(
+    name: &str,
+    extra: &[&str],
+    env_extra: &[(&str, &str)],
+    tty: bool,
+    edit: impl FnOnce(&mut TestHooks),
+) -> Cli {
+    let scenario = Scenario::load(name);
+    let fixture = fixture(name);
+    let fakes = scenario.start_dns();
+    let connect = scenario.start_connect();
+    let mut hooks = TestHooks {
+        dns_servers: fakes.iter().map(|f| f.addr).collect(),
+        connect_map: Some(connect.map.clone()),
+        shuffle_seed: Some(7),
+        candidates: Some(candidates(&scenario)),
+        ..TestHooks::default()
+    };
+    edit(&mut hooks);
+    let mut env = tunables_env(&fixture);
+    if let Some(db) = geoip_db(&scenario) {
+        env.push(("GEOLITE2_MMDB", db.to_str().unwrap().to_string()));
+    }
+    env.extend(env_extra.iter().map(|(k, v)| (*k, (*v).to_string())));
+    cli(&scenario_args(&scenario, extra), &env, tty, hooks)
+}
+
+fn cli_scenario(name: &str, extra: &[&str], env_extra: &[(&str, &str)], tty: bool) -> Cli {
+    cli_scenario_with(name, extra, env_extra, tty, |_| {})
+}
+
+/// The fixture's expected output as the CLI prints it: with a newline,
+/// nothing at all for no rows.
+fn printed(name: &str) -> String {
+    let (_, output) = expected(&fixture(name));
+    if output.is_empty() {
+        output
+    } else {
+        format!("{output}\n")
+    }
+}
+
+/// Every scenario name, sorted.
+fn all_scenarios() -> Vec<String> {
+    let mut names: Vec<String> = std::fs::read_dir(support::fakes::scenario_dir())
+        .unwrap()
+        .map(|e| e.unwrap().file_name().into_string().unwrap())
+        .filter_map(|n| n.strip_suffix(".json").map(str::to_string))
+        .collect();
+    names.sort();
+    names
+}
+
+#[test]
+fn cli_scan_matches_upstream() {
+    let names = all_scenarios();
+    for name in [
+        "basic",
+        "format_csv",
+        "format_cli",
+        "filters_registered",
+        "filters_unregistered",
+    ] {
+        assert!(names.iter().any(|n| n == name), "{names:?}");
+    }
+    thread::scope(|s| {
+        for name in &names {
+            s.spawn(move || {
+                let got = cli_scenario(name, &["-t", "2"], &[], false);
+                assert_eq!(got.stdout, printed(name), "{name}: stdout");
+                // Only the dropped AAAA query draws a DNS health warning.
+                let warning = match name.as_str() {
+                    "timeout_one_type" => {
+                        "warning: 1 of 2 domains had DNS timeouts; results may be incomplete\n"
+                    }
+                    _ => "",
+                };
+                assert_eq!((got.code, got.stderr.as_str()), (0, warning), "{name}");
+            });
+        }
+    });
+}
+
+#[test]
+fn cli_zero_rows_print_nothing() {
+    for format in ["json", "csv", "cli"] {
+        let got = cli_scenario_with("filters_registered", &["-f", format], &[], false, |h| {
+            h.candidates = Some(vec![
+                ("addition".to_string(), "u1.test".to_string()),
+                ("omission".to_string(), "u2.test".to_string()),
+            ]);
+        });
+        assert_eq!(
+            (got.code, got.stdout.as_str(), got.stderr.as_str()),
+            (0, "", ""),
+            "{format}"
+        );
+    }
+}
+
+#[test]
+fn cli_output_file_gets_plain_output_only() {
+    let dir = std::env::temp_dir().join(format!("dnstwist-cli-o-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    for name in ["basic", "format_csv", "format_cli"] {
+        let path = dir.join(name);
+        let file = path.to_str().unwrap();
+        // A terminal on stdout changes nothing: upstream's p_cli asks the
+        // output stream, which -o replaced.
+        let got = cli_scenario(name, &["-t", "2", "-o", file], &[], true);
+        assert_eq!(
+            (got.code, got.stdout.as_str(), got.stderr.as_str()),
+            (0, "", ""),
+            "{name}"
+        );
+        let written = std::fs::read_to_string(&path).unwrap();
+        assert_eq!(written, printed(name), "{name}");
+        assert!(!written.contains('\x1b'), "{name}");
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn cli_debug_lines_go_to_stderr() {
+    let got = cli_scenario("basic", &["-t", "2"], &[("DEBUG", "1")], false);
+    assert_eq!(
+        (got.code, got.stdout.as_str()),
+        (0, printed("basic").as_str())
+    );
+    let lines: Vec<&str> = got.stderr.lines().collect();
+    assert!(!lines.is_empty());
+    assert!(
+        lines.iter().all(|l| l.starts_with("dnstwist-rust: ")),
+        "{lines:?}"
+    );
+    // examplea.test has no AAAA and no MX.
+    assert!(
+        lines
+            .iter()
+            .any(|l| l.contains("examplea.test") && l.contains("AAAA")),
+        "{lines:?}"
+    );
+    // Upstream asks only whether DEBUG is set.
+    let empty = cli_scenario("basic", &["-t", "2"], &[("DEBUG", "")], false);
+    assert_eq!(empty.stderr.lines().count(), lines.len());
+    let quiet = cli_scenario("basic", &["-t", "2"], &[], false);
+    assert_eq!(quiet.stderr, "");
+}
+
+/// Hooks for a run that must not reach the network.
+fn offline_hooks() -> TestHooks {
+    TestHooks {
+        dns_servers: vec!["127.0.0.1:9".parse().unwrap()],
+        connect_map: Some(Vec::new()),
+        ..TestHooks::default()
+    }
+}
+
+#[test]
+fn cli_lsh_and_phash_are_not_available_yet() {
+    for extra in [
+        &["--lsh"][..],
+        &["--lsh", "tlsh"],
+        &["-p"],
+        &["--phash", "-f", "json"],
+    ] {
+        // The domain first: `--lsh` would take it as its value.
+        let mut args = strings(&["example.test"]);
+        args.extend(strings(extra));
+        let got = cli(&args, &[], false, offline_hooks());
+        assert_eq!(
+            (got.code, got.stdout.as_str(), got.stderr.as_str()),
+            (1, "", "error: LSH and pHash are not available yet\n"),
+            "{extra:?}"
+        );
+    }
+    // Usage errors come first.
+    let got = cli(
+        &strings(&["--lsh", "-r", "-u", "example.test"]),
+        &[],
+        false,
+        offline_hooks(),
+    );
+    assert_eq!(got.code, 2);
+    assert!(
+        got.stderr.ends_with("mutually exclusive\n"),
+        "{}",
+        got.stderr
+    );
+    // `-f list` ignores them.
+    let got = cli(
+        &strings(&["-f", "list", "--lsh", "-p", "example.test"]),
+        &[],
+        false,
+        offline_hooks(),
+    );
+    assert_eq!((got.code, got.stderr.as_str()), (0, ""));
+    assert!(got.stdout.starts_with("example.test\n"));
+}
+
+#[test]
+fn cli_warns_about_dns_timeouts() {
+    let got = cli_scenario("timeout_one_type", &["-t", "2"], &[], false);
+    assert_eq!(got.stdout, printed("timeout_one_type"));
+    assert_eq!(
+        (got.code, got.stderr.as_str()),
+        (
+            0,
+            "warning: 1 of 2 domains had DNS timeouts; results may be incomplete\n"
+        )
+    );
+    let strict = cli_scenario(
+        "timeout_one_type",
+        &["-t", "2", "--strict-parity"],
+        &[],
+        false,
+    );
+    assert_eq!(
+        (strict.code, strict.stdout.as_str(), strict.stderr.as_str()),
+        (0, printed("timeout_one_type").as_str(), "")
+    );
+}
+
+#[test]
+fn cli_dns_status_only_changes_json_and_csv() {
+    let plain = cli_scenario("basic", &["-t", "2", "-f", "cli"], &[], false);
+    let status = cli_scenario(
+        "basic",
+        &["-t", "2", "-f", "cli", "--dns-status"],
+        &[],
+        false,
+    );
+    assert_eq!((status.code, &status.stdout), (0, &plain.stdout));
+    let json = cli_scenario("basic", &["-t", "2", "--dns-status"], &[], false);
+    assert_eq!(json.code, 0);
+    let rows: Value = serde_json::from_str(&json.stdout).unwrap();
+    let statuses: Vec<&str> = rows
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| r["dns_status"].as_str().unwrap())
+        .collect();
+    assert!(statuses.contains(&"resolved"), "{statuses:?}");
+    assert!(statuses.contains(&"nx_domain"), "{statuses:?}");
+    let csv = cli_scenario(
+        "basic",
+        &["-t", "2", "-f", "csv", "--dns-status"],
+        &[],
+        false,
+    );
+    assert!(csv.stdout.lines().next().unwrap().contains("dns_status"));
+    // Upstream's output without the flag.
+    assert!(!plain.stdout.contains("dns_status"));
+}
+
+/// A run against one resolver that answers nothing, with a 0.5 s outage
+/// budget.
+fn outage_run(extra: &[&str]) -> Cli {
+    let fake = FakeDns::start_with(
+        DnsTable::default(),
+        DnsControls {
+            drop_unknown: true,
+            ..DnsControls::default()
+        },
+    );
+    let hooks = TestHooks {
+        dns_servers: vec![fake.addr],
+        connect_map: Some(Vec::new()),
+        shuffle_seed: Some(7),
+        health_backoff_unit: Some(Duration::from_millis(50)),
+        candidates: Some(
+            (0..6)
+                .map(|i| ("addition".to_string(), format!("dead{i}.test")))
+                .collect(),
+        ),
+        ..TestHooks::default()
+    };
+    let mut args = strings(&["-t", "3", "-f", "json", "--dns-outage-budget", "0.5"]);
+    args.extend(strings(extra));
+    args.push("origin.test".to_string());
+    let env = [
+        ("REQUEST_TIMEOUT_DNS", "0.3".to_string()),
+        ("REQUEST_RETRIES_DNS", "2".to_string()),
+    ];
+    cli(&args, &env, false, hooks)
+}
+
+fn json_rows(stdout: &str) -> Vec<Value> {
+    if stdout.is_empty() {
+        return Vec::new();
+    }
+    serde_json::from_str::<Value>(stdout)
+        .unwrap()
+        .as_array()
+        .unwrap()
+        .clone()
+}
+
+#[test]
+fn cli_outage_past_the_budget_fails() {
+    let got = outage_run(&["--dns-status"]);
+    assert_eq!(got.code, 1, "{}", got.stderr);
+    let rows = json_rows(&got.stdout);
+    assert_eq!(rows.len(), 6);
+    let not_scanned = rows
+        .iter()
+        .filter(|r| r["dns_status"] == "not_scanned")
+        .count();
+    assert!(not_scanned > 0, "{rows:?}");
+    let lines: Vec<&str> = got.stderr.lines().collect();
+    assert!(
+        lines.contains(
+            &format!("warning: DNS resolvers unreachable; {not_scanned} of 6 domains not scanned")
+                .as_str()
+        ),
+        "{lines:?}"
+    );
+    assert!(
+        lines.iter().all(|l| l.starts_with("warning: ")),
+        "{lines:?}"
+    );
+
+    // Without --dns-status the JSON is upstream's.
+    let plain = outage_run(&[]);
+    assert_eq!(plain.code, 1);
+    assert_eq!(json_rows(&plain.stdout).len(), 6);
+    assert!(!plain.stdout.contains("dns_status"));
+
+    // -u leaves out the rows that were not scanned.
+    let unregistered = outage_run(&["-u", "--dns-status"]);
+    assert_eq!(unregistered.code, 1);
+    let kept = json_rows(&unregistered.stdout);
+    assert!(
+        kept.iter().all(|r| r["dns_status"] != "not_scanned"),
+        "{kept:?}"
+    );
+
+    // --strict-parity is upstream: every row printed, no warning, exit 0.
+    let strict = outage_run(&["--strict-parity"]);
+    assert_eq!(
+        (strict.code, strict.stderr.as_str()),
+        (0, ""),
+        "{}",
+        strict.stderr
+    );
+    assert_eq!(json_rows(&strict.stdout).len(), 6);
+}
+
+#[test]
+fn cli_unregistered_keeps_timeout_rows() {
+    let dropped = DnsEntry {
+        drop: true,
+        ..DnsEntry::default()
+    };
+    let fake = FakeDns::start(DnsTable::from_entries(
+        ["dead.test NS", "dead.test A", "dead.test AAAA"]
+            .into_iter()
+            .map(|k| (k, dropped.clone())),
+    ));
+    let hooks = TestHooks {
+        dns_servers: vec![fake.addr],
+        connect_map: Some(Vec::new()),
+        shuffle_seed: Some(7),
+        health_backoff_unit: Some(Duration::from_millis(50)),
+        candidates: Some(vec![
+            ("addition".to_string(), "dead.test".to_string()),
+            ("addition".to_string(), "gone.test".to_string()),
+        ]),
+        ..TestHooks::default()
+    };
+    let env = [
+        ("REQUEST_TIMEOUT_DNS", "0.3".to_string()),
+        ("REQUEST_RETRIES_DNS", "2".to_string()),
+    ];
+    let args = strings(&["-u", "--dns-status", "-f", "json", "-t", "2", "origin.test"]);
+    let got = cli(&args, &env, false, hooks);
+    assert_eq!(got.code, 0, "{}", got.stderr);
+    let rows = json_rows(&got.stdout);
+    let status: Vec<(&str, &str)> = rows
+        .iter()
+        .map(|r| {
+            (
+                r["domain"].as_str().unwrap(),
+                r["dns_status"].as_str().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        status,
+        [("dead.test", "timeout"), ("gone.test", "nx_domain")]
+    );
+    assert_eq!(
+        got.stderr,
+        "warning: 1 of 2 domains had DNS timeouts; results may be incomplete\n"
+    );
+}
+
+/// Upstream's banner (L1476-1482) for this version.
+const BANNER: &str = concat!(
+    "     _           _            _     _\n",
+    "  __| |_ __  ___| |___      _(_)___| |_\n",
+    " / _` | '_ \\/ __| __\\ \\ /\\ / / / __| __|\n",
+    "| (_| | | | \\__ \\ |_ \\ V  V /| \\__ \\ |_\n",
+    " \\__,_|_| |_|___/\\__| \\_/\\_/ |_|___/\\__| {20250130}\n",
+    "\n",
+);
+
+/// Checks the coloured banner (upstream's `FG_RND`: `ESC[3Nm`, N from 1
+/// to 8) and the "started" line; returns what follows them.
+fn after_banner(stdout: &str, threads: usize) -> &str {
+    let rest = stdout
+        .strip_prefix("\x1b[3")
+        .unwrap_or_else(|| panic!("{stdout:?}"));
+    let colour = rest.as_bytes()[0];
+    assert!((b'1'..=b'8').contains(&colour), "{stdout:?}");
+    let head = format!("m\x1b[1m{BANNER}\x1b[39m\x1b[0mstarted {threads} scanner threads\n");
+    rest[1..]
+        .strip_prefix(head.as_str())
+        .unwrap_or_else(|| panic!("{stdout:?}"))
+}
+
+/// ANSI SGR sequences removed.
+fn strip_ansi(s: &str) -> String {
+    let mut out = String::new();
+    let mut chars = s.chars();
+    while let Some(c) = chars.next() {
+        if c == '\x1b' {
+            for c in chars.by_ref() {
+                if c == 'm' {
+                    break;
+                }
+            }
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
+#[test]
+fn cli_tty_banner_progress_and_colours() {
+    let got = cli_scenario("basic", &["-f", "cli", "-t", "2"], &[], true);
+    assert_eq!((got.code, got.stderr.as_str()), (0, ""));
+    let rest = after_banner(&got.stdout, 2);
+    // The progress loop, then upstream's p_cli('\n') after it.
+    let (progress, rest) = rest.split_once('\n').unwrap();
+    let lines: Vec<&str> = progress.split("\x1b[1K\r").collect();
+    assert_eq!(lines[0], "", "{progress:?}");
+    assert!(lines.len() >= 2, "{progress:?}");
+    for line in &lines[1..] {
+        assert!(line.starts_with("permutations: "), "{line:?}");
+        assert!(line.contains(" of 5 | found: "), "{line:?}");
+        assert!(line.ends_with(" qps"), "{line:?}");
+    }
+    let last = lines.last().unwrap();
+    assert!(
+        last.starts_with("permutations: 100.00% of 5 | found: 3 | eta: 0m 00s | speed: "),
+        "{last:?}"
+    );
+    // The blank line before the results, then the table in colour.
+    let table = rest.strip_prefix('\n').unwrap();
+    assert!(table.contains("\x1b[34m"), "{table:?}");
+    let plain = cli_scenario("basic", &["-f", "cli", "-t", "2"], &[], false);
+    assert_eq!(strip_ansi(table), plain.stdout);
+}
+
+#[test]
+fn cli_tty_whois_progress() {
+    let got = cli_scenario("format_cli", &["-t", "1"], &[], true);
+    assert_eq!((got.code, got.stderr.as_str()), (0, ""));
+    let rest = after_banner(&got.stdout, 1);
+    let (_, rest) = rest.split_once('\n').unwrap();
+    let (whois, rest) = rest.split_once('\n').unwrap();
+    assert_eq!(
+        whois,
+        concat!(
+            "\x1b[1K\rWHOIS: example.com (25.00%)",
+            "\x1b[1K\rWHOIS: xn--caf-dma.com (50.00%)",
+            "\x1b[1K\rWHOIS: examlpe.com (75.00%)",
+            "\x1b[1K\rWHOIS: exampel.com (100.00%)",
+        )
+    );
+    let table = rest.strip_prefix('\n').unwrap();
+    assert_eq!(strip_ansi(table), printed("format_cli"));
+}
+
+#[test]
+fn cli_tty_banner_needs_cli_format() {
+    // Upstream's p_cli prints only for `-f cli`.
+    let got = cli_scenario("basic", &["-t", "2"], &[], true);
+    assert_eq!(got.stdout, printed("basic"));
 }

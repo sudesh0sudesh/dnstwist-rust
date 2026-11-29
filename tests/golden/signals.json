@@ -1,0 +1,38 @@
+{
+ "cases": [
+  {
+   "name": "sigint",
+   "signal": "SIGINT",
+   "args": [
+    "--fuzzers",
+    "addition",
+    "-t",
+    "4",
+    "-f",
+    "json",
+    "example.test"
+   ],
+   "stdout": "",
+   "stderr": "\nstopping threads... \nKeyboardInterrupt\n",
+   "returncode": -2,
+   "died_within_1s": true
+  },
+  {
+   "name": "sigterm",
+   "signal": "SIGTERM",
+   "args": [
+    "--fuzzers",
+    "addition",
+    "-t",
+    "4",
+    "-f",
+    "json",
+    "example.test"
+   ],
+   "stdout": "",
+   "stderr": "\nstopping threads... \nKeyboardInterrupt\n",
+   "returncode": -2,
+   "died_within_1s": true
+  }
+ ]
+}

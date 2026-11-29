@@ -231,14 +231,126 @@ fn geoip_database_is_opened_after_validation() {
     assert!(got.stdout.starts_with("x.com\n"));
 }
 
+fn owned(args: &[&str]) -> Vec<String> {
+    args.iter().map(|s| (*s).to_string()).collect()
+}
+
 #[test]
-fn other_formats_are_not_available_yet() {
-    let env = HashMap::new();
-    let got = invoke(&["x.com".to_string()], &env, false);
-    assert_eq!(
-        (got.exit, got.stdout.as_str(), got.stderr.as_str()),
-        (1, "", "error: scanning is not available yet\n")
+fn health_and_ssrf_flags_are_hidden_and_exact() {
+    let env = HashMap::from([("COLUMNS".to_string(), "80".to_string())]);
+    let help = help_text("dnstwist", 80, "darwin", 16);
+    for word in ["strict", "dns-status", "outage", "private"] {
+        assert!(!help.contains(word), "{word}");
+    }
+    let usage = "usage: dnstwist [OPTION]... DOMAIN\ndnstwist: error: ";
+    let list = invoke(&owned(&["-f", "list", "x.com"]), &env, false);
+    assert_eq!(list.exit, 0);
+
+    // Accepted, and no effect on `-f list`.
+    for flags in [
+        &["--strict-parity"][..],
+        &["--dns-status"],
+        &["--allow-private-targets"],
+        &["--dns-outage-budget", "5"],
+        &["--dns-outage-budget=1e1"],
+    ] {
+        let mut args = owned(flags);
+        args.extend(owned(&["-f", "list", "x.com"]));
+        let got = invoke(&args, &env, false);
+        assert_eq!(
+            (got.exit, &got.stdout, got.stderr.as_str()),
+            (0, &list.stdout, ""),
+            "{flags:?}"
+        );
+    }
+    // Exact match only: an abbreviation is an unknown argument.
+    for abbrev in ["--strict", "--dns-s", "--allow", "--dns-outage", "--dns"] {
+        let got = invoke(&owned(&[abbrev, "-f", "list", "x.com"]), &env, false);
+        assert_eq!(
+            got.stderr,
+            format!("{usage}unrecognized arguments: {abbrev}\n"),
+            "{abbrev}"
+        );
+    }
+    let got = invoke(
+        &owned(&["--dns-status", "--strict-parity", "-f", "list", "x.com"]),
+        &env,
+        false,
     );
+    assert_eq!(
+        (got.exit, got.stderr),
+        (
+            2,
+            format!("{usage}argument --dns-status cannot be used with --strict-parity\n")
+        )
+    );
+    for (value, shown) in [("abc", "'abc'"), ("", "''"), ("1s", "'1s'")] {
+        let got = invoke(
+            &owned(&["--dns-outage-budget", value, "-f", "list", "x.com"]),
+            &env,
+            false,
+        );
+        assert_eq!(
+            (got.exit, got.stderr),
+            (
+                2,
+                format!("{usage}argument --dns-outage-budget: invalid float value: {shown}\n")
+            ),
+            "{value:?}"
+        );
+    }
+    let got = invoke(&owned(&["x.com", "--dns-outage-budget"]), &env, false);
+    assert_eq!(
+        got.stderr,
+        format!("{usage}argument --dns-outage-budget: expected one argument\n")
+    );
+}
+
+#[test]
+fn hidden_flags_reach_the_scan_options() {
+    use dnstwist::cli::args::{Parsed, parse};
+    use dnstwist::cli::options_from_args;
+    use std::time::Duration;
+    let options = |args: &[&str]| {
+        let Ok(Parsed::Args(a)) = parse(&owned(args), 4, "ua") else {
+            panic!("{args:?}");
+        };
+        options_from_args(&a, &HashMap::new())
+    };
+    let o = options(&["x.com"]);
+    assert!(!o.scan.strict_parity && !o.scan.allow_private_targets);
+    assert_eq!(o.scan.dns_outage_budget, Duration::from_secs(60));
+    let o = options(&[
+        "--strict-parity",
+        "--allow-private-targets",
+        "--dns-outage-budget",
+        " 5 ",
+        "x.com",
+    ]);
+    assert!(o.scan.strict_parity && o.scan.allow_private_targets);
+    assert_eq!(o.scan.dns_outage_budget, Duration::from_secs(5));
+    assert_eq!(
+        options(&["--dns-outage-budget", "0.25", "x.com"])
+            .scan
+            .dns_outage_budget,
+        Duration::from_millis(250)
+    );
+    // Unbounded; NaN and negative budgets keep the default.
+    assert_eq!(
+        options(&["--dns-outage-budget", "inf", "x.com"])
+            .scan
+            .dns_outage_budget,
+        Duration::MAX
+    );
+    for keep in ["nan", "-1"] {
+        assert_eq!(
+            options(&["--dns-outage-budget", keep, "x.com"])
+                .scan
+                .dns_outage_budget,
+            Duration::from_secs(60),
+            "{keep}"
+        );
+    }
 }
 
 #[test]

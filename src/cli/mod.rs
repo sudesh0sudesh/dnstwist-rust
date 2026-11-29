@@ -1,25 +1,32 @@
 //! Implementation of the dnstwist-rust binary. Not part of the library's
 //! public API; not covered by semver.
 //!
-//! Command-line entry point: upstream `run()` (L1250-1470). The option
+//! Command-line entry point: upstream `run()` (L1250-1626). The option
 //! checks are the library's ([`validate_pre_output`] and
 //! [`validate_post_output`]); this module parses argv, prints, and opens
-//! `-o` between the two steps as upstream does.
+//! `-o` between the two steps as upstream does. The scan itself, with
+//! upstream's terminal output, is in `scan`; the SIGINT/SIGTERM handler
+//! in `signals`.
 
 pub mod args;
+mod scan;
+mod signals;
 
 pub use args::{Args, Parsed, default_threads, default_useragent, help_text, python_platform};
 
 use crate::format::Format;
+use crate::fuzzer::Permutation;
 use crate::py::os_reason;
 use crate::run::{Error, Options, validate_post_output, validate_pre_output};
 use crate::scanner::geoip::geoip_path_from;
+use crate::scanner::options::TestHooks;
 use crate::scanner::{ScanError, Tunables};
 use std::collections::HashMap;
 use std::ffi::OsString;
 use std::fs::{File, OpenOptions};
 use std::io::{self, IsTerminal, Write};
 use std::path::PathBuf;
+use std::time::Duration;
 
 /// `os.devnull`, which upstream opens in `'w'` mode rather than `'x'`.
 const DEVNULL: &str = "/dev/null";
@@ -28,6 +35,11 @@ const DEVNULL: &str = "/dev/null";
 /// (L1446-1448).
 const GEOIP_MISSING: &str =
     "missing geoip2 library or database file (check $GEOLITE2_MMDB environment variable)";
+
+/// The environment variable a `test-hooks` build reads its [`TestHooks`]
+/// from, as JSON.
+#[cfg(feature = "test-hooks")]
+const TEST_HOOKS_VAR: &str = "DNSTWIST_RUST_TEST_HOOKS";
 
 /// How `run` ends early.
 enum Exit {
@@ -65,6 +77,52 @@ impl From<Error> for Exit {
     }
 }
 
+/// Where the results go: stdout, or the `-o` file.
+enum Output<'a> {
+    Stdout { out: &'a mut dyn Write, tty: bool },
+    File(File),
+}
+
+impl Output<'_> {
+    /// Whether the stream is a terminal (upstream's `sys.stdout.isatty()`
+    /// after `-o` replaced it).
+    fn is_tty(&self) -> bool {
+        match self {
+            Output::Stdout { tty, .. } => *tty,
+            Output::File(file) => file.is_terminal(),
+        }
+    }
+
+    /// Writes `text`. A broken stdout pipe ends the run quietly; any other
+    /// failure is an error.
+    fn write(&mut self, text: &str) -> Result<(), Exit> {
+        match self {
+            Output::Stdout { out, .. } => out.write_all(text.as_bytes()).map_err(Exit::from),
+            Output::File(file) => file
+                .write_all(text.as_bytes())
+                .map_err(|e| Exit::Fail(format!("error: {}", os_reason(&e)))),
+        }
+    }
+
+    /// Writes `text` and flushes it, as upstream's `p_cli` prints.
+    fn print(&mut self, text: &str) -> Result<(), Exit> {
+        self.write(text)?;
+        match self {
+            Output::Stdout { out, .. } => out.flush().map_err(Exit::from),
+            Output::File(_) => Ok(()),
+        }
+    }
+}
+
+/// What a run may use beyond argv, the environment and the streams.
+struct Context {
+    /// Scanner test hooks: [`run_with_hooks`]'s, or, in a `test-hooks`
+    /// build, the binary's `DNSTWIST_RUST_TEST_HOOKS`.
+    hooks: Option<TestHooks>,
+    /// Handle SIGINT and SIGTERM as upstream does (the binary only).
+    signals: bool,
+}
+
 /// Run with the real argv, environment and standard streams.
 pub fn main() -> i32 {
     let mut argv = std::env::args_os().map(|a| a.to_string_lossy().into_owned());
@@ -78,10 +136,39 @@ pub fn main() -> i32 {
             )
         })
         .collect();
+    let hooks = match hooks_from_env() {
+        Ok(hooks) => hooks,
+        Err(msg) => {
+            eprintln!("{msg}");
+            return 1;
+        }
+    };
     let tty = io::stdout().is_terminal();
     let mut stdout = io::stdout().lock();
-    let mut stderr = io::stderr().lock();
-    run(&argv0, &args, &env, &mut stdout, &mut stderr, tty)
+    // Not locked for the whole run: the signal handler writes to it too.
+    let mut stderr = io::stderr();
+    let ctx = Context {
+        hooks,
+        signals: true,
+    };
+    run_ctx(&argv0, &args, &env, &mut stdout, &mut stderr, tty, ctx)
+}
+
+/// `DNSTWIST_RUST_TEST_HOOKS`, in a `test-hooks` build.
+#[cfg(feature = "test-hooks")]
+fn hooks_from_env() -> Result<Option<TestHooks>, String> {
+    match std::env::var(TEST_HOOKS_VAR) {
+        Ok(json) => serde_json::from_str(&json)
+            .map(Some)
+            .map_err(|e| format!("error: {TEST_HOOKS_VAR}: {e}")),
+        Err(_) => Ok(None),
+    }
+}
+
+/// Without the `test-hooks` feature the binary has no test hooks.
+#[cfg(not(feature = "test-hooks"))]
+fn hooks_from_env() -> Result<Option<TestHooks>, String> {
+    Ok(None)
 }
 
 /// Terminal width of stdout, as `os.get_terminal_size` reports it.
@@ -110,6 +197,16 @@ fn columns(env: &HashMap<String, String>, stdout_is_tty: bool) -> usize {
 /// Python truthiness of an optional string argument.
 fn given(o: &Option<String>) -> Option<&str> {
     o.as_deref().filter(|s| !s.is_empty())
+}
+
+/// `--dns-outage-budget` as a duration: infinity is no limit; NaN and
+/// negative values keep the default, as the timeout tunables do
+/// (deviation 19).
+fn outage_budget(seconds: f64) -> Option<Duration> {
+    if seconds == f64::INFINITY {
+        return Some(Duration::MAX);
+    }
+    (seconds >= 0.0).then(|| Duration::try_from_secs_f64(seconds).unwrap_or(Duration::MAX))
 }
 
 /// The library options for a parsed command line, with the environment's
@@ -154,6 +251,11 @@ pub fn options_from_args(args: &Args, env: &HashMap<String, String>) -> Options 
     scan.mxcheck = args.mxcheck;
     scan.useragent = args.useragent.clone();
     scan.tunables = Tunables::from_lookup(|name| env.get(name).cloned());
+    scan.strict_parity = args.strict_parity;
+    if let Some(budget) = args.dns_outage_budget.and_then(outage_budget) {
+        scan.dns_outage_budget = budget;
+    }
+    scan.allow_private_targets = args.allow_private_targets;
     o
 }
 
@@ -166,10 +268,47 @@ pub fn run(
     stderr: &mut dyn Write,
     stdout_is_tty: bool,
 ) -> i32 {
-    let result = run_inner(argv0, args, env, stdout, stderr, stdout_is_tty)
-        .and_then(|()| stdout.flush().map_err(Exit::from));
+    let ctx = Context {
+        hooks: None,
+        signals: false,
+    };
+    run_ctx(argv0, args, env, stdout, stderr, stdout_is_tty, ctx)
+}
+
+/// [`run`] with the scanner's test hooks, for in-process tests (fake DNS
+/// servers, a connect map, replacement candidates). The binary never
+/// calls it.
+#[doc(hidden)]
+pub fn run_with_hooks(
+    argv0: &str,
+    args: &[String],
+    env: &HashMap<String, String>,
+    stdout: &mut dyn Write,
+    stderr: &mut dyn Write,
+    stdout_is_tty: bool,
+    hooks: TestHooks,
+) -> i32 {
+    let ctx = Context {
+        hooks: Some(hooks),
+        signals: false,
+    };
+    run_ctx(argv0, args, env, stdout, stderr, stdout_is_tty, ctx)
+}
+
+fn run_ctx(
+    argv0: &str,
+    args: &[String],
+    env: &HashMap<String, String>,
+    stdout: &mut dyn Write,
+    stderr: &mut dyn Write,
+    stdout_is_tty: bool,
+    ctx: Context,
+) -> i32 {
+    let result = run_inner(argv0, args, env, stdout, stderr, stdout_is_tty, ctx)
+        .and_then(|code| stdout.flush().map(|()| code).map_err(Exit::from));
     match result {
-        Ok(()) | Err(Exit::Pipe) => 0,
+        Ok(code) => code,
+        Err(Exit::Pipe) => 0,
         Err(Exit::Usage(msg)) => {
             let prog = argv0.rsplit('/').next().unwrap_or(argv0);
             let _ = writeln!(stderr, "{}{prog}: error: {msg}", args::usage_text(argv0));
@@ -189,7 +328,8 @@ fn run_inner(
     stdout: &mut dyn Write,
     stderr: &mut dyn Write,
     stdout_is_tty: bool,
-) -> Result<(), Exit> {
+    ctx: Context,
+) -> Result<i32, Exit> {
     // Upstream checks the raw sys.argv, argv[0] included.
     let help = |a: &str| a == "-h" || a == "--help";
     if raw.is_empty() || help(argv0) || raw.iter().any(|a| help(a)) {
@@ -209,7 +349,7 @@ fn run_inner(
             "{bold}dnstwist {} by <marcin@ulikowski.pl>{reset}\n\n{text}",
             crate::VERSION
         )?;
-        return Ok(());
+        return Ok(0);
     }
 
     let threads = i64::try_from(default_threads()).unwrap_or(i64::MAX);
@@ -217,11 +357,22 @@ fn run_inner(
         Ok(Parsed::Args(a)) => *a,
         Ok(Parsed::Version) => {
             stdout.write_all(args::version_text(columns(env, stdout_is_tty)).as_bytes())?;
-            return Ok(());
+            return Ok(0);
         }
         Err(msg) => return Err(Exit::Usage(msg)),
     };
+    // Not upstream's options: checked before any of upstream's checks.
+    if args.dns_status && args.strict_parity {
+        return Err(Exit::Usage(
+            "argument --dns-status cannot be used with --strict-parity".to_string(),
+        ));
+    }
     let mut options = options_from_args(&args, env);
+    let mut candidates = None;
+    if let Some(mut hooks) = ctx.hooks {
+        candidates = hooks.candidates.take();
+        options.scan.test_hooks = hooks;
+    }
 
     // Upstream warns about the deprecated flags right after the
     // --registered/--unregistered check, before every other one.
@@ -244,35 +395,54 @@ fn run_inner(
 
     let prepared = validate_pre_output(&options)?;
 
-    let mut output: Option<File> = None;
+    let mut output = Output::Stdout {
+        out: stdout,
+        tty: stdout_is_tty,
+    };
     if let Some(path) = given(&args.output) {
         let opened = if path == DEVNULL {
             File::create(path)
         } else {
             OpenOptions::new().write(true).create_new(true).open(path)
         };
-        output = Some(
+        output = Output::File(
             opened
                 .map_err(|e| Exit::Usage(format!("unable to open {path} ({})", os_reason(&e))))?,
         );
     }
 
     let validated = validate_post_output(&options, prepared)?;
-    let rows = validated.generate()?;
 
-    if args.format == "list" {
-        let text = format!("{}\n", Format::new(&rows).list());
-        match output.as_mut() {
-            Some(file) => file
-                .write_all(text.as_bytes())
-                .map_err(|e| Exit::Fail(format!("error: {}", os_reason(&e))))?,
-            None => stdout.write_all(text.as_bytes())?,
-        }
-        return Ok(());
+    // Upstream installs its SIGINT/SIGTERM handler here (L1450-1452).
+    let interrupt = signals::Interrupt::default();
+    if ctx.signals {
+        signals::install(&interrupt);
     }
 
-    // Task 10 replaces this with the scan.
-    Err(Exit::Fail(
-        "error: scanning is not available yet".to_string(),
-    ))
+    let mut rows = validated.generate()?;
+    if let Some(list) = candidates {
+        rows = list
+            .iter()
+            .map(|(fuzzer, domain)| Permutation::new(fuzzer, domain))
+            .collect();
+    }
+
+    if args.format == "list" {
+        output.write(&format!("{}\n", Format::new(&rows).list()))?;
+        return Ok(0);
+    }
+    if given(&options.lsh).is_some() || options.phash {
+        // Until LSH and pHash are ported (Plan 3).
+        return Err(Exit::from(Error::Unsupported(
+            "LSH and pHash are not available yet".to_string(),
+        )));
+    }
+
+    let run = scan::ScanRun {
+        args: &args,
+        options: &options,
+        debug: env.contains_key("DEBUG"),
+        interrupt: &interrupt,
+    };
+    run.scan(validated, rows, &mut output, stderr)
 }

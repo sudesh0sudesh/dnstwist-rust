@@ -10,7 +10,7 @@
 //! check, in upstream's order, with upstream's `parser.error` text.
 
 use crate::fuzzer::{
-    ALL_FUZZERS, Fuzzer, InputError, Permutation, permutations, read_dictionary,
+    ALL_FUZZERS, DnsStatus, Fuzzer, InputError, Permutation, permutations, read_dictionary,
     read_tld_dictionary, sort_permutations,
 };
 use crate::py::{py_lower, py_repr, read_text_file, strip as py_strip};
@@ -241,6 +241,12 @@ impl Validated {
             .unwrap_or_else(|| SuffixList::embedded())
     }
 
+    /// What a scan needs (the CLI drives the scan itself): the parsed
+    /// domain, the open GeoIP database and `psl_file`'s list.
+    pub(crate) fn into_scan_parts(self) -> (Url, Option<GeoIp>, Option<Arc<SuffixList>>) {
+        (self.url, self.geoip, self.prepared.suffixes)
+    }
+
     /// The candidate rows, in generation order (L1455-1461): an
     /// [`Error::Usage`] when the domain cannot be permuted or the selected
     /// fuzzers give nothing.
@@ -450,8 +456,9 @@ pub fn validate_post_output(o: &Options, p: Prepared) -> Result<Validated, Error
 ///    (L1466-1470);
 /// 4. otherwise scan them with [`Scanner::scan`], keep the rows
 ///    `registered`/`unregistered` select (first records only unless
-///    `all`), fill registration data if `whois`, and return them sorted,
-///    with the scan's [`ScanReport`].
+///    `all`; with DNS health handling on, `unregistered` leaves out the
+///    rows an outage left `NotScanned`), fill registration data if
+///    `whois`, and return them sorted, with the scan's [`ScanReport`].
 ///
 /// # Callbacks
 ///
@@ -486,33 +493,85 @@ pub fn run(o: &Options, cancel: &CancelToken, cb: ScanCallbacks<'_>) -> Result<R
         ));
     }
 
-    let Validated {
-        prepared,
-        url,
-        geoip,
-        ..
-    } = validated;
+    let (url, geoip, suffixes) = validated.into_scan_parts();
     let scanner = Scanner::with_geoip(o.scan.clone(), &url, geoip)?;
     let on_debug = cb.on_debug;
     let report = scanner.scan(&mut rows, cancel, cb);
     if cancel.is_cancelled() {
         return Err(Error::Cancelled);
     }
-    let mut rows = permutations(&rows, o.registered, o.unregistered, o.all, false);
+    let mut rows = select_rows(&rows, o);
 
     if o.whois {
-        let tunables = &o.scan.tunables;
-        let hooks = &o.scan.test_hooks;
-        let reg = match prepared.suffixes {
-            Some(list) => Registration::new_shared(tunables, list, hooks),
-            None => Registration::new(tunables, SuffixList::embedded(), hooks),
-        }
-        .allow_private_targets(o.scan.allow_private_targets);
-        fill_registration_debug(&mut rows, &reg, cancel, o.scan.threads, on_debug);
+        let reg = registration(o, suffixes);
+        fill_registration_debug(&mut rows, &reg, cancel, o.scan.threads, on_debug, None);
         if cancel.is_cancelled() {
             return Err(Error::Cancelled);
         }
     }
     sort_permutations(&mut rows);
     Ok(RunOutput { rows, report })
+}
+
+/// The scanned rows `registered` and `unregistered` keep, with only the
+/// first record of each type unless `all` (upstream's
+/// `fuzz.permutations()`, L1584), sorted. With DNS health handling on,
+/// `unregistered` also leaves out the `NotScanned` rows (deviation 20):
+/// they were never looked up, so they are not known to be unregistered.
+pub(crate) fn select_rows(rows: &[Permutation], o: &Options) -> Vec<Permutation> {
+    let mut rows = permutations(rows, o.registered, o.unregistered, o.all, false);
+    if o.unregistered && !o.registered && !o.scan.strict_parity {
+        rows.retain(|r| r.dns_status != Some(DnsStatus::NotScanned));
+    }
+    rows
+}
+
+/// The registration lookups of a run: over `psl_file`'s list
+/// (`suffixes`) or the embedded one.
+pub(crate) fn registration(o: &Options, suffixes: Option<Arc<SuffixList>>) -> Registration {
+    let tunables = &o.scan.tunables;
+    let hooks = &o.scan.test_hooks;
+    match suffixes {
+        Some(list) => Registration::new_shared(tunables, list, hooks),
+        None => Registration::new(tunables, SuffixList::embedded(), hooks),
+    }
+    .allow_private_targets(o.scan.allow_private_targets)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn unregistered_leaves_out_rows_never_scanned() {
+        let mut timeout = Permutation::new("addition", "slow.test");
+        timeout.dns_status = Some(DnsStatus::Timeout);
+        let mut skipped = Permutation::new("addition", "skipped.test");
+        skipped.dns_status = Some(DnsStatus::NotScanned);
+        let mut found = Permutation::new("addition", "found.test");
+        found.dns_a = Some(vec!["192.0.2.1".to_string()]);
+        found.dns_status = Some(DnsStatus::Resolved);
+        let rows = [timeout, skipped, found];
+        let domains = |o: &Options| -> Vec<String> {
+            select_rows(&rows, o)
+                .into_iter()
+                .map(|r| r.domain)
+                .collect()
+        };
+        let mut o = Options::new("origin.test");
+        assert_eq!(
+            domains(&o),
+            ["found.test", "skipped.test", "slow.test"],
+            "no filter"
+        );
+        o.unregistered = true;
+        // Timeout rows stay, as upstream lists them.
+        assert_eq!(domains(&o), ["slow.test"]);
+        o.scan.strict_parity = true;
+        assert_eq!(domains(&o), ["skipped.test", "slow.test"]);
+        o.scan.strict_parity = false;
+        o.unregistered = false;
+        o.registered = true;
+        assert_eq!(domains(&o), ["found.test"]);
+    }
 }

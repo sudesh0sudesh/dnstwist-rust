@@ -538,25 +538,32 @@ pub fn fill_registration(
     cancel: &CancelToken,
     threads: usize,
 ) {
-    fill_registration_debug(rows, reg, cancel, threads, None);
+    fill_registration_debug(rows, reg, cancel, threads, None, None);
 }
 
 /// [`fill_registration`], also sending each WHOIS error to `on_debug`
-/// (which, unlike [`Registration::with_debug`]'s sink, may borrow).
+/// (which, unlike [`Registration::with_debug`]'s sink, may borrow), and
+/// each row's domain to `on_lookup` as its lookup starts (the CLI's WHOIS
+/// progress), in row order as far as the threads allow.
 pub(crate) fn fill_registration_debug(
     rows: &mut [Permutation],
     reg: &Registration,
     cancel: &CancelToken,
     threads: usize,
     on_debug: Option<&(dyn Fn(&str) + Sync)>,
+    on_lookup: Option<&(dyn Fn(&str) + Sync)>,
 ) {
-    let jobs: Vec<(usize, String)> = rows
+    let jobs: Vec<(usize, String, String)> = rows
         .iter()
         .enumerate()
         .filter(|(_, row)| row.is_registered())
         .map(|(i, row)| {
             let parts = domain_tld_with(reg.suffixes.get(), &row.domain);
-            (i, format!("{}.{}", parts.domain, parts.tld))
+            (
+                i,
+                format!("{}.{}", parts.domain, parts.tld),
+                row.domain.clone(),
+            )
         })
         .collect();
     if jobs.is_empty() {
@@ -574,9 +581,12 @@ pub(crate) fn fill_registration_debug(
                 break;
             }
             let n = next.fetch_add(1, Ordering::SeqCst);
-            let Some((_, name)) = jobs.get(n) else {
+            let Some((_, name, domain)) = jobs.get(n) else {
                 break;
             };
+            if let Some(f) = on_lookup {
+                f(domain);
+            }
             match reg.lookup_inner(name, cancel, on_debug) {
                 Some(found) => *lock(&results[n]) = Some(found),
                 None => break,
@@ -593,7 +603,7 @@ pub(crate) fn fill_registration_debug(
         }
         work();
     });
-    for ((index, _), result) in jobs.iter().zip(results) {
+    for ((index, _, _), result) in jobs.iter().zip(results) {
         let Some((registrar, created)) = result.into_inner().unwrap_or_else(|e| e.into_inner())
         else {
             continue;

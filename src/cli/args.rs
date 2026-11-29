@@ -7,11 +7,11 @@
 //! alternately, left to right, so errors surface in argparse's order.
 
 use crate::VERSION;
-use crate::py::{py_int, py_repr, strip as py_strip};
+use crate::py::{py_float, py_int, py_repr, strip as py_strip};
 use crate::run::lsh_choice_error;
 
-/// Parsed command line. Plan 2 consumes these fields.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// Parsed command line.
+#[derive(Debug, Clone, PartialEq)]
 pub struct Args {
     pub domain: String,
     pub all: bool,
@@ -37,10 +37,19 @@ pub struct Args {
     pub nameservers: Option<String>,
     pub useragent: String,
     pub psl_file: Option<String>,
+    /// Hidden `--strict-parity` (deviation 20).
+    pub strict_parity: bool,
+    /// Hidden `--dns-status` (deviation 20).
+    pub dns_status: bool,
+    /// Hidden `--dns-outage-budget SECONDS` (deviation 20), as Python's
+    /// `float()` parsed it.
+    pub dns_outage_budget: Option<f64>,
+    /// Hidden `--allow-private-targets` (deviation 21).
+    pub allow_private_targets: bool,
 }
 
 /// What a successful parse asks for.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum Parsed {
     Args(Box<Args>),
     /// `--version` was reached; argparse prints it and exits 0.
@@ -73,6 +82,8 @@ enum Kind {
     Value,
     /// `store`, `type=int`.
     Int,
+    /// `store`, `type=float`.
+    Float,
     /// `--lsh`: `nargs='?'`, `const='ssdeep'`, choices.
     Choice,
     /// `action='version'` (`nargs=0`).
@@ -105,6 +116,10 @@ enum Dest {
     Useragent,
     Version,
     PslFile,
+    StrictParity,
+    DnsStatus,
+    DnsOutageBudget,
+    AllowPrivateTargets,
 }
 
 struct Opt {
@@ -115,8 +130,9 @@ struct Opt {
     metavar: Option<&'static str>,
     /// `None` is `argparse.SUPPRESS`. `%(default)s` is substituted.
     help: Option<&'static str>,
-    /// Only `--psl-file` (not upstream's) refuses abbreviations, so every
-    /// upstream command line keeps its meaning (deviation 14).
+    /// The options that are not upstream's (`--psl-file`, deviation 14,
+    /// and the hidden health and SSRF flags, deviations 20 and 21) refuse
+    /// abbreviations, so every upstream command line keeps its meaning.
     abbrev: bool,
 }
 
@@ -139,9 +155,17 @@ const fn opt(
     }
 }
 
-/// Upstream L1259-1286, in order, then `--psl-file`.
+/// Not upstream's: hidden from help, exact match only.
+const fn hidden(dest: Dest, long: &'static str, kind: Kind, metavar: Option<&'static str>) -> Opt {
+    Opt {
+        abbrev: false,
+        ..opt(dest, None, long, kind, metavar, None)
+    }
+}
+
+/// Upstream L1259-1286, in order, then the port's hidden options.
 #[rustfmt::skip]
-const OPTS: [Opt; 24] = [
+const OPTS: [Opt; 28] = [
     opt(Dest::All, Some("-a"), "--all", Kind::Flag, None,
         Some("Print all DNS records instead of the first ones")),
     opt(Dest::Banners, Some("-b"), "--banners", Kind::Flag, None,
@@ -185,7 +209,11 @@ const OPTS: [Opt; 24] = [
     opt(Dest::Useragent, None, "--useragent", Kind::Value, Some("STRING"),
         Some("Set User-Agent STRING (default: %(default)s)")),
     opt(Dest::Version, None, "--version", Kind::Version, None, None),
-    Opt { abbrev: false, ..opt(Dest::PslFile, None, "--psl-file", Kind::Value, Some("FILE"), None) },
+    hidden(Dest::PslFile, "--psl-file", Kind::Value, Some("FILE")),
+    hidden(Dest::StrictParity, "--strict-parity", Kind::Flag, None),
+    hidden(Dest::DnsStatus, "--dns-status", Kind::Flag, None),
+    hidden(Dest::DnsOutageBudget, "--dns-outage-budget", Kind::Float, Some("SECONDS")),
+    hidden(Dest::AllowPrivateTargets, "--allow-private-targets", Kind::Flag, None),
 ];
 
 const DESCRIPTION: &str = "Domain name permutation engine for detecting homograph phishing attacks, \
@@ -357,6 +385,10 @@ pub fn parse(args: &[String], threads: i64, useragent: &str) -> Result<Parsed, S
         nameservers: None,
         useragent: useragent.to_string(),
         psl_file: None,
+        strict_parity: false,
+        dns_status: false,
+        dns_outage_budget: None,
+        allow_private_targets: false,
     };
 
     // Classify: 'O' option, 'A' argument, '-' for the first `--`.
@@ -530,8 +562,8 @@ fn consume_optional(
             let count = match o.kind {
                 Kind::Flag | Kind::Version => 0,
                 Kind::Choice => usize::from(next_is_arg),
-                Kind::Value | Kind::Int if next_is_arg => 1,
-                Kind::Value | Kind::Int => {
+                Kind::Value | Kind::Int | Kind::Float if next_is_arg => 1,
+                Kind::Value | Kind::Int | Kind::Float => {
                     return Err(arg_error(o, "expected one argument"));
                 }
             };
@@ -566,6 +598,9 @@ fn take_action(o: &Opt, values: Vec<String>, ns: &mut Args) -> Result<bool, Stri
                 Dest::Phash => &mut ns.phash,
                 Dest::Ssdeep => &mut ns.ssdeep,
                 Dest::Whois => &mut ns.whois,
+                Dest::StrictParity => &mut ns.strict_parity,
+                Dest::DnsStatus => &mut ns.dns_status,
+                Dest::AllowPrivateTargets => &mut ns.allow_private_targets,
                 d => unreachable!("{d:?} is not a flag"),
             };
             *flag = true;
@@ -574,6 +609,13 @@ fn take_action(o: &Opt, values: Vec<String>, ns: &mut Args) -> Result<bool, Stri
             let v = text();
             ns.threads = py_int(&v)
                 .ok_or_else(|| arg_error(o, &format!("invalid int value: {}", py_repr(&v))))?;
+        }
+        Kind::Float => {
+            let v = text();
+            ns.dns_outage_budget =
+                Some(py_float(&v).ok_or_else(|| {
+                    arg_error(o, &format!("invalid float value: {}", py_repr(&v)))
+                })?);
         }
         Kind::Choice => {
             let v = value.unwrap_or_else(|| "ssdeep".to_string());

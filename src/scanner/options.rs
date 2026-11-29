@@ -206,8 +206,17 @@ fn default_useragent() -> String {
 }
 
 /// Hooks for tests. Not part of the public API.
+///
+/// With the `test-hooks` feature the binary reads them as JSON from
+/// `DNSTWIST_RUST_TEST_HOOKS` (durations in seconds; `health_log` cannot
+/// be set that way).
 #[doc(hidden)]
 #[derive(Clone, Debug, Default)]
+#[cfg_attr(
+    feature = "test-hooks",
+    derive(serde::Deserialize),
+    serde(default, deny_unknown_fields)
+)]
 pub struct TestHooks {
     /// Non-empty: the scanner queries exactly these Do53 servers (UDP, with
     /// TCP fallback, on the given ports) and never reads the system's
@@ -227,10 +236,28 @@ pub struct TestHooks {
     pub shuffle_seed: Option<u64>,
     /// The DNS health layer's backoff unit: a down resolver is re-probed
     /// after 1, 2, 4 ... 30 of these. `None`: one second.
+    #[cfg_attr(feature = "test-hooks", serde(deserialize_with = "seconds_opt"))]
     pub health_backoff_unit: Option<Duration>,
     /// `Some`: the DNS health layer appends each event here (`suspect N`,
     /// `probe N pass`, `down N`, `requeue DOMAIN`, `pause` ...).
+    #[cfg_attr(feature = "test-hooks", serde(skip))]
     pub health_log: Option<Arc<Mutex<Vec<String>>>>,
+    /// CLI only: `Some` replaces the generated candidates with these
+    /// `(fuzzer, domain)` rows, once the options are validated.
+    pub candidates: Option<Vec<(String, String)>>,
+    /// CLI only: wait this long before starting the scan workers (after
+    /// the banner), so that a test can interrupt the run before they
+    /// start.
+    #[cfg_attr(feature = "test-hooks", serde(deserialize_with = "seconds_opt"))]
+    pub scan_start_delay: Option<Duration>,
+}
+
+/// An optional duration given in seconds (`DNSTWIST_RUST_TEST_HOOKS`).
+#[cfg(feature = "test-hooks")]
+fn seconds_opt<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<Duration>, D::Error> {
+    let secs: Option<f64> = serde::Deserialize::deserialize(d)?;
+    secs.map(|s| Duration::try_from_secs_f64(s).map_err(serde::de::Error::custom))
+        .transpose()
 }
 
 #[cfg(test)]

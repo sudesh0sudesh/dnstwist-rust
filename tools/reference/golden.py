@@ -14,6 +14,11 @@ its Unicode decode.
 rewrites only tests/golden/scan/ from tools/reference/scenarios/*.json: each
 scenario runs upstream's Scanner and run() steps against the scripted fakes
 in fakes.py, with every socket operation confined to them on 127.0.0.1.
+
+    ... golden.py --upstream DEST --out tests/golden --signals-only
+
+rewrites only tests/golden/signals.json: upstream's CLI interrupted by
+SIGINT and SIGTERM mid-scan, its DNS on a silent loopback socket.
 """
 
 import argparse
@@ -930,6 +935,80 @@ def gen_scan(M, out, only=None):
     return count
 
 
+# ---------------------------------------------------------------- signals
+
+# Upstream's CLI as a script (``__main__``, so an uncaught KeyboardInterrupt
+# ends the process the way it ends ``dnstwist``), with its Resolver pointed
+# at a loopback UDP socket that never answers and every other socket
+# operation denied by fakes.NetworkGuard.
+SIGNAL_WRAPPER = r"""
+import importlib.util, json, socket, sys
+sys.path.insert(0, %(here)r)
+import fakes
+drop = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+drop.bind((fakes.LOOPBACK, 0))
+port = drop.getsockname()[1]
+class Net:
+    connect_map = {}
+    dns_ports = [port]
+fakes.NetworkGuard(Net()).__enter__()
+spec = importlib.util.spec_from_file_location('pinned_dnstwist', %(script)r)
+M = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(M)
+base = M.Resolver
+class FakeResolver(base):
+    def __init__(self, *args, **kwargs):
+        base.__init__(self, configure=False)
+        self.nameserver_ports = {fakes.LOOPBACK: port}
+        self.nameservers = [fakes.LOOPBACK]
+M.Resolver = FakeResolver
+sys.argv = ['dnstwist'] + json.loads(sys.argv[1])
+try:
+    M.run()
+except BrokenPipeError:
+    pass
+"""
+
+# (name, signal, seconds after start): the workers are running by then,
+# every DNS query is waiting on the silent socket.
+SIGNAL_CASES = [("sigint", "SIGINT", 2.0), ("sigterm", "SIGTERM", 2.0)]
+SIGNAL_ARGS = ["--fuzzers", "addition", "-t", "4", "-f", "json", "example.test"]
+
+
+def gen_signals(script, out):
+    """Record how upstream ends on SIGINT and SIGTERM mid-scan: its
+    streams, its wait status (a negative ``returncode`` is the signal that
+    killed it) and how long it took to die."""
+    import signal
+    cases = []
+    with tempfile.TemporaryDirectory() as td:
+        for name, sig, after in SIGNAL_CASES:
+            env = {
+                "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
+                "PYTHONHASHSEED": "0", "PYTHONIOENCODING": "utf-8",
+                "REQUEST_TIMEOUT_DNS": "30",
+            }
+            proc = subprocess.Popen(
+                [sys.executable, "-c", SIGNAL_WRAPPER % {"here": str(HERE), "script": str(script)},
+                 json.dumps(SIGNAL_ARGS)],
+                env=env, cwd=td, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+            )
+            time.sleep(after)
+            assert proc.poll() is None, "upstream ended before the signal"
+            sent = time.monotonic()
+            proc.send_signal(getattr(signal, sig))
+            stdout, stderr = proc.communicate(timeout=30)
+            died = time.monotonic() - sent
+            cases.append({
+                "name": name, "signal": sig, "args": SIGNAL_ARGS,
+                "stdout": stdout.decode("utf-8"), "stderr": stderr.decode("utf-8"),
+                "returncode": proc.returncode, "died_within_1s": died < 1.0,
+            })
+            print("  %-8s returncode %d after %.2fs" % (name, proc.returncode, died), file=sys.stderr)
+    write_text(out / "signals.json", json.dumps({"cases": cases}, ensure_ascii=False, indent=1) + "\n")
+    return len(cases)
+
+
 def main():
     reexec()
     ap = argparse.ArgumentParser()
@@ -938,6 +1017,7 @@ def main():
     ap.add_argument("--cli-only", action="store_true")
     ap.add_argument("--scan-only", action="store_true", help="only write tests/golden/scan")
     ap.add_argument("--scenario", action="append", help="with --scan-only: just these scenarios")
+    ap.add_argument("--signals-only", action="store_true", help="only write tests/golden/signals.json")
     a = ap.parse_args()
     out = Path(a.out)
     M, script = load_upstream(a.upstream)
@@ -946,6 +1026,9 @@ def main():
         return
     if a.scan_only:
         print("%-12s %d" % ("scan", gen_scan(M, out, a.scenario)))
+        return
+    if a.signals_only:
+        print("%-12s %d" % ("signals", gen_signals(script, out)))
         return
     import tld
     psl_path = Path(tld.__file__).parent / "res" / "effective_tld_names.dat.txt"
@@ -962,6 +1045,7 @@ def main():
     counts["format rows"] = gen_format(M, out)
     counts["cli"] = gen_cli(M, script, out)
     counts["scan"] = gen_scan(M, out)
+    counts["signals"] = gen_signals(script, out)
     for k, v in counts.items():
         print("%-12s %d" % (k, v))
 
