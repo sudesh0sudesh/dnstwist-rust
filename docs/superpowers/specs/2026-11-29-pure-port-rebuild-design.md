@@ -759,9 +759,9 @@ Kept short and listed in the README:
       - **Routing.** When the user's proxy settings have an entry for the
         scheme (`https` for `CONNECT`, `http` for absolute-form), the
         request is chained to that proxy (`CONNECT` through it, or
-        absolute-form to it, with `Proxy-Authorization` from its URL as
-        urllib sends it). Upstream's `--proxy-server` gives Chrome no
-        bypass list, so the guard applies none. Only `http` proxies (or a
+        absolute-form to it). The proxy URL's credentials are never sent
+        (ruling R11; deviation 23). Upstream's `--proxy-server` gives
+        Chrome no bypass list, so the guard applies none. Only `http` proxies (or a
         proxy URL without a scheme) chain, and the guard refuses a request
         whose entry has another scheme (`https://`, `socks5://`); a
         `socks` entry, which Chromium uses as the fallback for every
@@ -774,8 +774,12 @@ Kept short and listed in the README:
         gets its client connection closed with no response (Chrome: a
         navigation error such as `net::ERR_EMPTY_RESPONSE`). Neither
         renders a page, so the row gets no `phash`.
-      - **Bounds.** At most 256 concurrent client connections (more wait),
-        a request head of at most 64 KiB (a response head: 256 KiB, as
+      - **Bounds.** At most `min(256, max(16, soft RLIMIT_NOFILE / 8))`
+        concurrent client connections (more wait; 32 under macOS's
+        default limit of 256, 128 under Linux's 1024). Each holds two
+        descriptors (client and target socket, never duplicated), so the
+        guard uses at most a quarter of the limit, which it reads at start
+        and never changes (it is process-wide). A request head of at most 64 KiB (a response head: 256 KiB, as
         Chrome's own limit), a connect timeout of
         `WEBDRIVER_PAGELOAD_TIMEOUT` (Chrome would wait that long), and
         idle connections closed after 60 s. Each scan call owns its guard;
@@ -797,8 +801,8 @@ Kept short and listed in the README:
     - **Opt-out.** `ScanOptions::allow_private_targets` (hidden CLI flag
       `--allow-private-targets`) lifts it for banners, mxcheck, WHOIS,
       page fetches and Chrome (which then gets upstream's
-      `--proxy-server`, if any, and no guard). It is independent of `--strict-parity`, which does not
-      re-enable private targets.
+      `--proxy-server`, if any, and no guard). It is independent of
+      `--strict-parity`, which does not re-enable private targets.
     - **Not covered.**
       - DNS resolvers, which are user-configured.
       - The reference pages (`url`, `--lsh-url`, `--phash-url`), their
@@ -808,9 +812,11 @@ Kept short and listed in the README:
         macOS system setting), which that proxy resolves. The proxy's own
         address is not checked either.
     - **Known limitation.** While a pHash scan runs, the guard is an
-      unauthenticated proxy on 127.0.0.1, so other local users could use it
-      to reach public addresses, through the user's upstream proxy if one
-      is set. It never reaches private addresses.
+      unauthenticated proxy on 127.0.0.1 that other local users could use.
+      With no upstream proxy it reaches only public addresses, never
+      private ones. With one, it reaches whatever that proxy reaches,
+      private networks included, but unauthenticated: it never sends the
+      user's proxy credentials (ruling R11).
     - **Addresses tried.** Banner, SMTP and WHOIS connections follow
       upstream's `AF_INET` `connect`: only the first IPv4 address the
       system resolver returns is tried. Page fetches follow
@@ -886,6 +892,17 @@ Kept short and listed in the README:
       `IncompleteRead(...)`, a bad status line, `InvalidURL` texts).
       `[Errno N] <strerror>` and getaddrinfo text come from the platform's
       `strerror`/`gai_strerror`, as Python's do.
+
+23. **Browser differences** (Plan 3: pHash's `HeadlessBrowser`; Tasks
+    7-9 add the rest).
+    - **Proxy credentials.** Through the guard proxy (deviation 21), a
+      proxy URL's userinfo (`http://user:pass@proxy`) is never sent: the
+      guard is an unauthenticated local listener and must not lend the
+      user's proxy identity to other local users (ruling R11). A proxy
+      that requires authentication answers `407`: relayed for plain
+      `http`, a `502` for a `CONNECT` tunnel. Either way the page does not
+      render and the row gets no `phash`. Upstream's Chrome does not use
+      `--proxy-server` userinfo either.
 
 **Plan 2 status (scanner): complete.** Deviations 1, 3, 4, 6, 7 (WHOIS
 referral cap), 10, 11 and 16-21 are observable. Only LSH and pHash

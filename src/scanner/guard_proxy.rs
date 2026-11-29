@@ -10,18 +10,23 @@
 //!   `Host` taken from the URL and `Connection: close` towards the target.
 //!
 //! Every request on a kept-alive client connection is parsed, routed and
-//! checked on its own. Request heads are parsed strictly (an ambiguous
-//! body framing is refused); response heads leniently, as Chrome reads
-//! them, and their framing (length, chunked, to the close) decides whether
-//! the client connection stays open.
+//! checked on its own. Request heads are parsed strictly (a malformed
+//! header line or an ambiguous body framing is refused; a bare `\n` line
+//! end is accepted, harmless since heads are re-serialised with `\r\n`);
+//! response heads leniently, as Chrome reads them, and their framing
+//! (length, chunked, to the close) decides whether the client connection
+//! stays open.
 //!
 //! **Routing.** When [`Proxies::for_scheme_no_bypass`] names an upstream
 //! proxy (`https` for `CONNECT`, `http` for absolute-form), the request is
 //! chained to it: `CONNECT` through it, or forwarded to it in absolute
-//! form, with `Proxy-Authorization` from its URL's userinfo as urllib
-//! sends it. Upstream's Chrome applies no bypass list, so neither does the
+//! form. Upstream's Chrome applies no bypass list, so neither does the
 //! guard, and the upstream proxy resolves the target (deviation 21: not
-//! covered). Only `http` proxies chain (a URL with no scheme is one); any
+//! covered). The proxy URL's credentials are never sent (ruling R11):
+//! the guard is an unauthenticated local listener and must not lend the
+//! user's proxy identity to other local users; upstream's Chrome does not
+//! use them either. A `407` from the upstream proxy is relayed for
+//! absolute-form and becomes `502` for `CONNECT`. Only `http` proxies chain (a URL with no scheme is one); any
 //! other upstream scheme is refused. Otherwise the host is resolved
 //! (`net::connect_host`: the system resolver, or the test hooks), the
 //! non-public addresses are dropped and the rest are tried in order.
@@ -32,8 +37,12 @@
 //! error such as `net::ERR_EMPTY_RESPONSE`). A connect failure is refused
 //! the same way.
 //!
-//! **Bounds.** At most 256 client connections are served at once (more
-//! wait in the listen backlog); a request head may have 64 KiB, a
+//! **Bounds.** At most `min(256, max(16, soft RLIMIT_NOFILE / 8))` client
+//! connections are served at once (more wait in the listen backlog); each
+//! holds two descriptors (client and target socket, never duplicated), so
+//! the guard stays within a quarter of the descriptor limit and leaves
+//! the rest to DNS, WHOIS, banners and Chrome. The limit is read when the
+//! guard starts and never changed (it is process-wide); a request head may have 64 KiB, a
 //! response head 256 KiB (Chrome's own limit); connecting gives up after
 //! the `timeout` given to [`GuardProxy::start`] (the scanner's
 //! `pageload_timeout`, as long as Chrome would wait); a connection with no
@@ -41,8 +50,10 @@
 //!
 //! **Shutdown.** Every wait is sliced (at most 100 ms) and checks a stop
 //! token. Dropping the [`GuardProxy`] cancels it, shuts every open socket
-//! down and joins its threads; a connect in progress is abandoned to its
-//! helper thread, which its own timeout bounds, as in `net::run_sliced`.
+//! down and joins its threads. A connect in progress is abandoned to its
+//! helper thread, as in `net::run_sliced`: the TCP connect is bounded by
+//! `timeout`, but a resolution in progress (`getaddrinfo`) only by the
+//! system resolver's own timeout.
 
 use super::CancelToken;
 use super::http::{ProxyEndpoint, get_hostport, proxy_endpoint};
@@ -87,6 +98,32 @@ impl Limits {
     };
 }
 
+/// The concurrent-connection cap for a soft `RLIMIT_NOFILE` of `soft`
+/// (`None`: unlimited): `min(256, max(16, soft / 8))`. Each connection
+/// holds two descriptors, so the guard uses at most a quarter of them.
+pub(crate) fn connection_cap(soft: Option<u64>) -> usize {
+    let Some(soft) = soft else {
+        return Limits::DEFAULT.connections;
+    };
+    let cap = (soft / 8).clamp(16, 256);
+    usize::try_from(cap).unwrap_or(Limits::DEFAULT.connections)
+}
+
+/// The soft `RLIMIT_NOFILE`; `None` when unlimited or unreadable.
+fn soft_nofile() -> Option<u64> {
+    // SAFETY: an all-zero rlimit is a valid out value.
+    let mut limit: libc::rlimit = unsafe { std::mem::zeroed() };
+    // SAFETY: a valid resource and out pointer.
+    if unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &mut limit) } != 0 {
+        return None;
+    }
+    if limit.rlim_cur == libc::RLIM_INFINITY {
+        return None;
+    }
+    #[allow(clippy::useless_conversion)] // rlim_t is u64 on the targets built
+    u64::try_from(limit.rlim_cur).ok()
+}
+
 /// The in-process SSRF guard proxy (see the module docs). It belongs to
 /// one scan call; dropping it stops it.
 pub struct GuardProxy {
@@ -110,8 +147,8 @@ struct Shared {
     timeout: Duration,
     limits: Limits,
     stop: CancelToken,
-    /// A clone of every open socket, shut down on drop.
-    sockets: Mutex<HashMap<u64, TcpStream>>,
+    /// Every open socket (shared, not duplicated), shut down on drop.
+    sockets: Mutex<HashMap<u64, Arc<TcpStream>>>,
     next_socket: AtomicU64,
 }
 
@@ -124,7 +161,11 @@ impl GuardProxy {
         hooks: TestHooks,
         timeout: Duration,
     ) -> io::Result<GuardProxy> {
-        GuardProxy::start_with(proxies, hooks, timeout, Limits::DEFAULT)
+        let limits = Limits {
+            connections: connection_cap(soft_nofile()),
+            ..Limits::DEFAULT
+        };
+        GuardProxy::start_with(proxies, hooks, timeout, limits)
     }
 
     pub(crate) fn start_with(
@@ -175,21 +216,21 @@ impl Drop for GuardProxy {
 }
 
 impl Shared {
-    fn sockets(&self) -> MutexGuard<'_, HashMap<u64, TcpStream>> {
+    fn sockets(&self) -> MutexGuard<'_, HashMap<u64, Arc<TcpStream>>> {
         self.sockets.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    /// Records a clone of `stream` so that dropping the guard shuts it
-    /// down; the record goes when the returned value is dropped. A socket
-    /// registered after the stop is shut down at once.
-    fn register(&self, stream: &TcpStream) -> Result<Registered<'_>, Closed> {
-        let clone = stream.try_clone().map_err(|_| Closed)?;
+    /// Records `stream` (another reference, no new descriptor) so that
+    /// dropping the guard shuts it down; the record goes when the returned
+    /// value is dropped. A socket registered after the stop is shut down
+    /// at once.
+    fn register(&self, stream: &Arc<TcpStream>) -> Registered<'_> {
         let key = self.next_socket.fetch_add(1, Ordering::Relaxed);
-        self.sockets().insert(key, clone);
+        self.sockets().insert(key, stream.clone());
         if self.stop.is_cancelled() {
             let _ = stream.shutdown(Shutdown::Both);
         }
-        Ok(Registered { shared: self, key })
+        Registered { shared: self, key }
     }
 }
 
@@ -265,7 +306,7 @@ impl Ctx<'_> {
     }
 
     /// One read, in slices; `Ok(0)` at EOF.
-    fn read(&self, stream: &mut TcpStream, buf: &mut [u8]) -> Result<usize, Closed> {
+    fn read(&self, mut stream: &TcpStream, buf: &mut [u8]) -> Result<usize, Closed> {
         loop {
             if !self.alive() {
                 return Err(Closed);
@@ -283,7 +324,7 @@ impl Ctx<'_> {
         }
     }
 
-    fn write(&self, stream: &mut TcpStream, mut data: &[u8]) -> Result<(), Closed> {
+    fn write(&self, mut stream: &TcpStream, mut data: &[u8]) -> Result<(), Closed> {
         while !data.is_empty() {
             if !self.alive() {
                 return Err(Closed);
@@ -302,7 +343,7 @@ impl Ctx<'_> {
     }
 
     /// `net::connect_host` with the guard's timeout and stop token.
-    fn connect(&self, host: &str, port: i64, guarded: bool) -> Result<TcpStream, Closed> {
+    fn connect(&self, host: &str, port: i64, guarded: bool) -> Result<Arc<TcpStream>, Closed> {
         let timeout = self.shared.timeout;
         let ceiling = deadline_after(Instant::now(), timeout);
         let stream = connect_host(
@@ -317,7 +358,7 @@ impl Ctx<'_> {
         .map_err(|_| Closed)?;
         prepare(&stream)?;
         self.touch();
-        Ok(stream)
+        Ok(Arc::new(stream))
     }
 }
 
@@ -339,12 +380,12 @@ fn prepare(stream: &TcpStream) -> Result<(), Closed> {
 
 /// A socket and the bytes read from it but not used yet.
 struct Peer {
-    stream: TcpStream,
+    stream: Arc<TcpStream>,
     buf: Vec<u8>,
 }
 
 impl Peer {
-    fn new(stream: TcpStream) -> Peer {
+    fn new(stream: Arc<TcpStream>) -> Peer {
         Peer {
             stream,
             buf: Vec::new(),
@@ -354,7 +395,7 @@ impl Peer {
     /// Reads more into `buf`; false at EOF.
     fn fill(&mut self, cx: &Ctx<'_>) -> Result<bool, Closed> {
         let mut chunk = [0u8; COPY];
-        let n = cx.read(&mut self.stream, &mut chunk)?;
+        let n = cx.read(&self.stream, &mut chunk)?;
         self.buf.extend_from_slice(&chunk[..n]);
         Ok(n > 0)
     }
@@ -406,7 +447,7 @@ impl Peer {
     }
 
     /// Relays exactly `n` bytes to `dst`.
-    fn copy_exact(&mut self, cx: &Ctx<'_>, mut n: u64, dst: &mut TcpStream) -> Result<(), Closed> {
+    fn copy_exact(&mut self, cx: &Ctx<'_>, mut n: u64, dst: &TcpStream) -> Result<(), Closed> {
         while n > 0 {
             if self.buf.is_empty() && !self.fill(cx)? {
                 return Err(Closed);
@@ -420,7 +461,7 @@ impl Peer {
     }
 
     /// Relays everything up to EOF to `dst`.
-    fn copy_to_end(&mut self, cx: &Ctx<'_>, dst: &mut TcpStream) -> Result<(), Closed> {
+    fn copy_to_end(&mut self, cx: &Ctx<'_>, dst: &TcpStream) -> Result<(), Closed> {
         loop {
             if !self.buf.is_empty() {
                 cx.write(dst, &self.buf)?;
@@ -433,7 +474,7 @@ impl Peer {
     }
 
     /// Relays a chunked body, verbatim, through its trailer section.
-    fn copy_chunked(&mut self, cx: &Ctx<'_>, dst: &mut TcpStream) -> Result<(), Closed> {
+    fn copy_chunked(&mut self, cx: &Ctx<'_>, dst: &TcpStream) -> Result<(), Closed> {
         let max = cx.shared.limits.head;
         loop {
             let line = self.line(cx, max)?;
@@ -457,7 +498,7 @@ impl Peer {
         }
     }
 
-    fn copy_body(&mut self, cx: &Ctx<'_>, body: Body, dst: &mut TcpStream) -> Result<(), Closed> {
+    fn copy_body(&mut self, cx: &Ctx<'_>, body: Body, dst: &TcpStream) -> Result<(), Closed> {
         match body {
             Body::Length(n) => self.copy_exact(cx, n, dst),
             Body::Chunked => self.copy_chunked(cx, dst),
@@ -770,12 +811,14 @@ fn http_url(target: &str) -> Option<HttpUrl<'_>> {
 }
 
 /// Where a request goes.
+#[derive(Debug, PartialEq, Eq)]
 enum Route {
     Direct,
+    /// An upstream `http` proxy's host and port; its URL's credentials are
+    /// deliberately not kept (ruling R11).
     Upstream {
         host: String,
         port: i64,
-        authorization: Option<String>,
     },
 }
 
@@ -786,19 +829,13 @@ fn route(proxies: &Proxies, scheme: &str) -> Option<Route> {
         return Some(Route::Direct);
     };
     let ProxyEndpoint {
-        scheme,
-        hostport,
-        authorization,
+        scheme, hostport, ..
     } = proxy_endpoint(proxy).ok()?;
     if !scheme.is_none_or(|s| s.eq_ignore_ascii_case("http")) {
         return None;
     }
     let (host, port) = get_hostport(&hostport, 80).ok()?;
-    Some(Route::Upstream {
-        host,
-        port,
-        authorization,
-    })
+    Some(Route::Upstream { host, port })
 }
 
 /// Whether the client asked to close after this exchange.
@@ -819,9 +856,8 @@ fn serve(shared: &Shared, stream: TcpStream) {
     if prepare(&stream).is_err() {
         return;
     }
-    let Ok(_registered) = shared.register(&stream) else {
-        return;
-    };
+    let stream = Arc::new(stream);
+    let _registered = shared.register(&stream);
     let mut client = Peer::new(stream);
     loop {
         let Ok(Some(raw)) = client.head(&cx, shared.limits.head) else {
@@ -845,28 +881,21 @@ fn serve(shared: &Shared, stream: TcpStream) {
 }
 
 /// `CONNECT target`: `200` and a tunnel, or `502`.
-fn tunnel_request(cx: &Ctx<'_>, mut client: Peer, target: &str) {
+fn tunnel_request(cx: &Ctx<'_>, client: Peer, target: &str) {
     let shared = cx.shared;
     let opened = (|| {
         let (host, port) = authority(target, None).ok_or(Closed)?;
         let route = route(&shared.proxies, "https").ok_or(Closed)?;
-        let (stream, connect) = match route {
-            Route::Direct => (cx.connect(&host, i64::from(port), true)?, None),
-            Route::Upstream {
-                host,
-                port,
-                authorization,
-            } => (cx.connect(&host, port, false)?, Some(authorization)),
+        let (stream, chained) = match route {
+            Route::Direct => (cx.connect(&host, i64::from(port), true)?, false),
+            Route::Upstream { host, port } => (cx.connect(&host, port, false)?, true),
         };
-        let registered = shared.register(&stream)?;
+        let registered = shared.register(&stream);
         let mut server = Peer::new(stream);
-        if let Some(authorization) = connect {
-            let mut msg = format!("CONNECT {target} HTTP/1.1\r\nHost: {target}\r\n");
-            if let Some(value) = authorization {
-                msg.push_str(&format!("Proxy-Authorization: {value}\r\n"));
-            }
-            msg.push_str("\r\n");
-            cx.write(&mut server.stream, msg.as_bytes())?;
+        if chained {
+            // No `Proxy-Authorization` (ruling R11): a 407 becomes 502.
+            let msg = format!("CONNECT {target} HTTP/1.1\r\nHost: {target}\r\n\r\n");
+            cx.write(&server.stream, msg.as_bytes())?;
             let raw = server.head(cx, MAX_RESPONSE_HEAD)?.ok_or(Closed)?;
             let (_, _, code) = Head::response(&raw).ok_or(Closed)?;
             if !(200..300).contains(&code) {
@@ -878,43 +907,39 @@ fn tunnel_request(cx: &Ctx<'_>, mut client: Peer, target: &str) {
     match opened {
         Ok((server, _registered)) => tunnel(cx, client, server),
         Err(Closed) => {
-            let _ = cx.write(&mut client.stream, BAD_GATEWAY);
+            let _ = cx.write(&client.stream, BAD_GATEWAY);
         }
     }
 }
 
 /// Answers `200`, then relays both ways until both sides are done; an
-/// EOF on one side half-closes the other, an error closes both.
-fn tunnel(cx: &Ctx<'_>, mut client: Peer, mut server: Peer) {
+/// EOF on one side half-closes the other, an error closes both. Both
+/// directions share the two sockets (`&TcpStream` reads and writes), so a
+/// tunnel holds two descriptors.
+fn tunnel(cx: &Ctx<'_>, client: Peer, server: Peer) {
     let opened = (|| {
-        cx.write(&mut client.stream, CONNECT_OK)?;
-        let early = std::mem::take(&mut client.buf);
-        cx.write(&mut server.stream, &early)?;
-        let early = std::mem::take(&mut server.buf);
-        cx.write(&mut client.stream, &early)?;
-        Ok::<_, Closed>((
-            client.stream.try_clone().map_err(|_| Closed)?,
-            server.stream.try_clone().map_err(|_| Closed)?,
-        ))
+        cx.write(&client.stream, CONNECT_OK)?;
+        cx.write(&server.stream, &client.buf)?;
+        cx.write(&client.stream, &server.buf)
     })();
-    let Ok((mut client_w, mut server_r)) = opened else {
+    if opened.is_err() {
         return;
-    };
-    let (mut client_r, mut server_w) = (client.stream, server.stream);
+    }
+    let (client, server) = (&*client.stream, &*server.stream);
     thread::scope(|scope| {
         let down = thread::Builder::new()
             .name("dnstwist-guard-tunnel".into())
-            .spawn_scoped(scope, || pump(cx, &mut server_r, &mut client_w));
+            .spawn_scoped(scope, || pump(cx, server, client));
         if down.is_err() {
             return;
         }
-        pump(cx, &mut client_r, &mut server_w);
+        pump(cx, client, server);
     });
 }
 
 /// Relays `src` to `dst` until EOF (then half-closes `dst`), or closes
 /// both on an error.
-fn pump(cx: &Ctx<'_>, src: &mut TcpStream, dst: &mut TcpStream) {
+fn pump(cx: &Ctx<'_>, src: &TcpStream, dst: &TcpStream) {
     let mut buf = [0u8; COPY];
     let result = loop {
         match cx.read(src, &mut buf) {
@@ -951,19 +976,16 @@ fn forward(
     let url = http_url(target).ok_or(Closed)?;
     let body = request_body(head).ok_or(Closed)?;
     let route = route(&cx.shared.proxies, "http").ok_or(Closed)?;
-    let (stream, request_target, authorization) = match route {
+    // Chained: absolute form, without `Proxy-Authorization` (ruling R11);
+    // the upstream's 407, if any, is relayed like any response.
+    let (stream, request_target) = match route {
         Route::Direct => (
             cx.connect(&url.host, i64::from(url.port), true)?,
             url.path.as_str(),
-            None,
         ),
-        Route::Upstream {
-            host,
-            port,
-            authorization,
-        } => (cx.connect(&host, port, false)?, target, authorization),
+        Route::Upstream { host, port } => (cx.connect(&host, port, false)?, target),
     };
-    let _registered = cx.shared.register(&stream)?;
+    let _registered = cx.shared.register(&stream);
     let mut server = Peer::new(stream);
 
     let mut msg = format!("{method} {request_target} HTTP/1.1\r\n").into_bytes();
@@ -974,20 +996,17 @@ fn forward(
         msg.extend_from_slice(v);
         msg.extend_from_slice(b"\r\n");
     }
-    if let Some(value) = authorization {
-        msg.extend_from_slice(format!("Proxy-Authorization: {value}\r\n").as_bytes());
-    }
     msg.extend_from_slice(b"Connection: close\r\n\r\n");
-    cx.write(&mut server.stream, &msg)?;
+    cx.write(&server.stream, &msg)?;
     if body != Body::Length(0) {
-        client.copy_body(cx, body, &mut server.stream)?;
+        client.copy_body(cx, body, &server.stream)?;
     }
 
     loop {
         let raw = server.head(cx, MAX_RESPONSE_HEAD)?.ok_or(Closed)?;
         let (reply, reply_old, code) = Head::response(&raw).ok_or(Closed)?;
         if (100..200).contains(&code) && code != 101 {
-            cx.write(&mut client.stream, &raw)?;
+            cx.write(&client.stream, &raw)?;
             continue;
         }
         let body = response_body(&reply, code, method.eq_ignore_ascii_case("HEAD"));
@@ -1013,8 +1032,8 @@ fn forward(
             out.extend_from_slice(b"Connection: close\r\n");
         }
         out.extend_from_slice(b"\r\n");
-        cx.write(&mut client.stream, &out)?;
-        server.copy_body(cx, body, &mut client.stream)?;
+        cx.write(&client.stream, &out)?;
+        server.copy_body(cx, body, &client.stream)?;
         return Ok(!close);
     }
 }
@@ -1257,28 +1276,35 @@ mod tests {
             })
         };
         let p = proxies(&[("http", "http://u:p@h:1"), ("https", "h2"), ("no", "*")]);
-        match route(&p, "http") {
+        // The credentials are dropped (ruling R11); no bypass applies.
+        let upstream = |host: &str, port| {
             Some(Route::Upstream {
-                host,
+                host: host.to_string(),
                 port,
-                authorization,
-            }) => assert_eq!(
-                (host.as_str(), port, authorization.as_deref()),
-                ("h", 1, Some("Basic dTpw"))
-            ),
-            _ => panic!("http chains"),
-        }
-        match route(&p, "https") {
-            Some(Route::Upstream {
-                host,
-                port,
-                authorization,
-            }) => assert_eq!((host.as_str(), port, authorization), ("h2", 80, None)),
-            _ => panic!("https chains"),
-        }
+            })
+        };
+        assert_eq!(route(&p, "http"), upstream("h", 1));
+        assert_eq!(route(&p, "https"), upstream("h2", 80));
         assert!(matches!(route(&proxies(&[]), "http"), Some(Route::Direct)));
         assert!(route(&proxies(&[("https", "socks5://h:1")]), "https").is_none());
         assert!(route(&proxies(&[("https", "https://h:1")]), "https").is_none());
+    }
+
+    #[test]
+    fn connection_cap_follows_the_descriptor_limit() {
+        assert_eq!(connection_cap(None), 256);
+        assert_eq!(connection_cap(Some(u64::MAX)), 256);
+        assert_eq!(connection_cap(Some(1_048_576)), 256);
+        assert_eq!(connection_cap(Some(4096)), 256);
+        assert_eq!(connection_cap(Some(2048)), 256);
+        assert_eq!(connection_cap(Some(1024)), 128); // Linux default
+        assert_eq!(connection_cap(Some(256)), 32); // macOS default
+        assert_eq!(connection_cap(Some(128)), 16);
+        assert_eq!(connection_cap(Some(64)), 16);
+        assert_eq!(connection_cap(Some(0)), 16);
+        // `start` uses it with the process's own limit.
+        let cap = connection_cap(soft_nofile());
+        assert!((16..=256).contains(&cap), "{cap}");
     }
 
     /// A one-shot HTTP target: answers every request with `hi`.

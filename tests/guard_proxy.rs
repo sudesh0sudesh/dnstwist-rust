@@ -353,9 +353,21 @@ fn keepalive_requests_routed_each() {
     assert!(head.starts_with("HTTP/1.1 502 "), "{head}");
     assert_eq!(read_to_close(&mut s), b"");
 
+    // A pipelined pair in one write: the first answered, the second
+    // refused on its own.
+    let mut s = client(&g);
+    write!(
+        s,
+        "GET http://public.test/four HTTP/1.1\r\n\r\nGET http://private.test:{port}/five HTTP/1.1\r\n\r\n"
+    )
+    .unwrap();
+    let (_, body) = read_response(&mut s);
+    assert_eq!(body, b"hello GET /four");
+    assert_eq!(read_to_close(&mut s), b"");
+
     private.assert_untouched();
     let targets: Vec<String> = web.requests().into_iter().map(|r| r.target).collect();
-    assert_eq!(targets, ["/one", "/three"]);
+    assert_eq!(targets, ["/one", "/three", "/four"]);
 }
 
 #[test]
@@ -384,9 +396,18 @@ fn private_target_refused_and_no_connection() {
     assert!(connect_status(&g, "metadata.test:80").starts_with("HTTP/1.1 502 "));
     assert_get_closed(&g, "http://metadata.test/latest/meta-data/");
 
-    // Literal addresses through the system resolver (no DNS query).
+    // Literal addresses through the system resolver (no DNS query: these
+    // are all numeric to getaddrinfo, the inet_aton forms included).
     let g = guard(TestHooks::default());
-    for host in ["127.0.0.1", "0.0.0.0", "10.1.2.3", "169.254.169.254"] {
+    for host in [
+        "127.0.0.1",
+        "0.0.0.0",
+        "10.1.2.3",
+        "169.254.169.254",
+        "2130706433",
+        "127.1",
+        "0x7f000001",
+    ] {
         let status = connect_status(&g, &format!("{host}:{port}"));
         assert!(status.starts_with("HTTP/1.1 502 "), "{host}: {status}");
         assert_get_closed(&g, &format!("http://{host}:{port}/"));
@@ -471,6 +492,11 @@ fn upstream_proxy(seen: Arc<Mutex<Vec<String>>>) -> ScriptedTcp {
                     Err(_) => return,
                 }
             }
+        } else if req.target.contains("denied") {
+            let _ = conn.write_all(
+                b"HTTP/1.1 407 Proxy Authentication Required\r\n\
+                  Proxy-Authenticate: Basic realm=\"p\"\r\nContent-Length: 4\r\n\r\nauth",
+            );
         } else {
             let body = format!("via proxy {}", req.target);
             let _ = conn.write_all(&http_response(200, "OK", "text/html", body.as_bytes()));
@@ -488,7 +514,10 @@ fn chains_to_upstream_proxy_without_bypass() {
                 "http".to_string(),
                 "http://us%65r:p%40ss@proxy.test:3128".to_string(),
             ),
-            ("https".to_string(), "proxy.test:3128".to_string()),
+            (
+                "https".to_string(),
+                "http://user:secret@proxy.test:3128".to_string(),
+            ),
             // Upstream's Chrome has no bypass, so neither does the guard.
             ("no".to_string(), "*".to_string()),
         ]),
@@ -522,31 +551,120 @@ fn chains_to_upstream_proxy_without_bypass() {
     assert!(head.starts_with("HTTP/1.1 200 "), "{head}");
     exchange_tunnel(&mut t, b"through the upstream");
 
-    // The upstream refuses: 502.
+    // The upstream wants credentials (ruling R11: never sent). For
+    // absolute-form its 407 is relayed; for CONNECT it becomes 502.
+    let mut s = client(&g);
+    s.write_all(b"GET http://denied.test/ HTTP/1.1\r\n\r\n")
+        .unwrap();
+    let (head, body) = read_response(&mut s);
+    assert!(head.starts_with("HTTP/1.1 407 "), "{head}");
+    assert!(head.contains("Proxy-Authenticate: Basic"), "{head}");
+    assert_eq!(body, b"auth");
     assert!(connect_status(&g, "denied.test:443").starts_with("HTTP/1.1 502 "));
 
     let seen = seen.lock().unwrap().clone();
-    assert_eq!(seen.len(), 3, "{seen:#?}");
+    assert_eq!(seen.len(), 4, "{seen:#?}");
+    // No request carries credentials: neither the URL's nor the client's.
+    for request in &seen {
+        assert!(
+            !request.contains("proxy-authorization"),
+            "credentials sent: {request}"
+        );
+    }
     let get: Vec<&str> = seen[0].lines().collect();
     assert_eq!(get[0], "GET http://private.test/x?y");
-    // `user:p@ss`, unquoted, as urllib's ProxyHandler sends it.
-    assert!(
-        get.contains(&"proxy-authorization: Basic dXNlcjpwQHNz"),
-        "{get:?}"
-    );
     assert!(get.contains(&"host: private.test"), "{get:?}");
     assert!(get.contains(&"connection: close"), "{get:?}");
     assert!(!get.contains(&"proxy-connection: keep-alive"), "{get:?}");
     let connect: Vec<&str> = seen[1].lines().collect();
     assert_eq!(connect[0], "CONNECT private.test:443");
     assert!(connect.contains(&"host: private.test:443"), "{connect:?}");
-    assert!(
-        connect
-            .iter()
-            .all(|l| !l.starts_with("proxy-authorization")),
-        "no credentials in the https entry: {connect:?}"
-    );
-    assert!(seen[2].starts_with("CONNECT denied.test:443"));
+    assert!(seen[2].starts_with("GET http://denied.test/"));
+    assert!(seen[3].starts_with("CONNECT denied.test:443"));
+}
+
+/// The sockets of this process bound to `local` (with a peer, so not a
+/// listener), or connected to `peer`.
+fn sockets(local: Option<SocketAddr>, peer: Option<SocketAddr>) -> usize {
+    let addr_of = |fd: i32, remote: bool| -> Option<SocketAddr> {
+        // SAFETY: a zeroed sockaddr_storage with its true length is a
+        // valid out buffer; a bad fd just fails.
+        let mut ss: libc::sockaddr_storage = unsafe { std::mem::zeroed() };
+        let mut len = std::mem::size_of::<libc::sockaddr_storage>() as libc::socklen_t;
+        let p = std::ptr::addr_of_mut!(ss).cast::<libc::sockaddr>();
+        let rc = unsafe {
+            if remote {
+                libc::getpeername(fd, p, &mut len)
+            } else {
+                libc::getsockname(fd, p, &mut len)
+            }
+        };
+        if rc != 0 || i32::from(ss.ss_family) != libc::AF_INET {
+            return None;
+        }
+        // SAFETY: an AF_INET address is a sockaddr_in.
+        let sin = unsafe { &*p.cast::<libc::sockaddr_in>() };
+        Some(SocketAddr::from((
+            Ipv4Addr::from(u32::from_be(sin.sin_addr.s_addr)),
+            u16::from_be(sin.sin_port),
+        )))
+    };
+    (0..4096)
+        .filter(|&fd| {
+            let (mine, theirs) = (addr_of(fd, false), addr_of(fd, true));
+            theirs.is_some()
+                && local.is_none_or(|l| mine == Some(l))
+                && peer.is_none_or(|p| theirs == Some(p))
+        })
+        .count()
+}
+
+/// Waits (up to 2 s) until `f` gives `want`; returns the last value.
+fn settle(want: usize, f: impl Fn() -> usize) -> usize {
+    let end = Instant::now() + Duration::from_secs(2);
+    loop {
+        let got = f();
+        if got == want || Instant::now() > end {
+            return got;
+        }
+        thread::sleep(Duration::from_millis(20));
+    }
+}
+
+#[test]
+fn connections_hold_two_descriptors() {
+    let echo = echo_server();
+    let silent = FakeHttp::start(|_| HttpReply::Silent);
+    let g = guard(TestHooks {
+        connect_map: mapped(&[
+            ("tunnel.test", 443, echo.addr),
+            ("silent.test", 80, silent.addr),
+        ]),
+        ..TestHooks::default()
+    });
+    let at_guard = || sockets(Some(g.addr()), None);
+
+    // A tunnel: one socket from the client, one to the target.
+    let mut tunnel = client(&g);
+    tunnel
+        .write_all(b"CONNECT tunnel.test:443 HTTP/1.1\r\n\r\n")
+        .unwrap();
+    let (head, _) = read_head(&mut tunnel);
+    assert!(head.starts_with("HTTP/1.1 200 "));
+    exchange_tunnel(&mut tunnel, b"counted");
+    assert_eq!(at_guard(), 1);
+    assert_eq!(sockets(None, Some(echo.addr)), 1);
+    drop(tunnel);
+    assert_eq!(settle(0, at_guard), 0);
+    assert_eq!(settle(0, || sockets(None, Some(echo.addr))), 0);
+
+    // A forwarded request waiting for its response: the same.
+    let mut waiting = client(&g);
+    waiting
+        .write_all(b"GET http://silent.test/ HTTP/1.1\r\n\r\n")
+        .unwrap();
+    assert_eq!(settle(1, || sockets(None, Some(silent.addr))), 1);
+    assert_eq!(at_guard(), 1);
 }
 
 #[test]
