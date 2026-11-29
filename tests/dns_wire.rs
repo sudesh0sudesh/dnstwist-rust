@@ -722,11 +722,11 @@ fn connect_map_is_default_deny() {
         ..TestHooks::default()
     };
     let cancel = CancelToken::new();
-    let stream: TcpStream = net_connect("mx.example.test", 25, T, &hooks, &cancel).unwrap();
+    let stream: TcpStream = net_connect("mx.example.test", 25, T, &hooks, false, &cancel).unwrap();
     assert_eq!(stream.peer_addr().unwrap(), target);
-    let denied = net_connect("other.example.test", 25, T, &hooks, &cancel).unwrap_err();
+    let denied = net_connect("other.example.test", 25, T, &hooks, false, &cancel).unwrap_err();
     assert_eq!(denied.kind(), std::io::ErrorKind::ConnectionRefused);
-    let denied = net_connect("mx.example.test", 587, T, &hooks, &cancel).unwrap_err();
+    let denied = net_connect("mx.example.test", 587, T, &hooks, false, &cancel).unwrap_err();
     assert_eq!(denied.kind(), std::io::ErrorKind::ConnectionRefused);
     // Without a map, literal addresses connect directly.
     let direct = net_connect(
@@ -734,6 +734,7 @@ fn connect_map_is_default_deny() {
         target.port(),
         T,
         &TestHooks::default(),
+        true,
         &cancel,
     )
     .unwrap();
@@ -751,16 +752,18 @@ fn connect_honours_cancel_token() {
         target.port(),
         T,
         &TestHooks::default(),
+        true,
         &cancel,
     )
     .unwrap_err();
-    assert_eq!(err.kind(), std::io::ErrorKind::Interrupted);
+    assert_eq!(err.to_string(), "cancelled");
     // A zero timeout never connects.
     let err = net_connect(
         "127.0.0.1",
         target.port(),
         Duration::ZERO,
         &TestHooks::default(),
+        true,
         &CancelToken::new(),
     )
     .unwrap_err();

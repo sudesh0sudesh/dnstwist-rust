@@ -8,7 +8,7 @@
 use super::CancelToken;
 use super::options::TestHooks;
 use std::io;
-use std::net::{SocketAddr, TcpStream, ToSocketAddrs};
+use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpStream, ToSocketAddrs};
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -112,44 +112,98 @@ pub(crate) fn connect_addr(
     }
 }
 
-/// Python `socket.connect((host, port))` with a timeout: tries each
-/// resolved IPv4 address in order with `timeout` each, and returns the
-/// first that connects or the last error. Cancelling `cancel` ends it with
-/// `Interrupted`, the ceiling with `TimedOut`.
+/// Python `socket.connect((host, port))` with a timeout: resolves `host`
+/// (IPv4, as an `AF_INET` socket does) and makes ONE attempt, at the first
+/// address getaddrinfo returns, as CPython's `setipaddr` does.
+///
+/// Cancelling `cancel` fails with an error whose message is
+/// [`CANCELLED`] (kind `Other`, so a sliced retry loop cannot mistake it
+/// for an interrupted call); passing the 4x ceiling fails with `TimedOut`.
+/// Unless `allow_private`, a non-public target is refused with
+/// `PermissionDenied` before any connection is attempted (deviation 21).
 ///
 /// With `hooks.connect_map` set, `(host, port)` is looked up literally in
-/// the map instead and anything unmapped is refused (default deny), so
-/// tests never reach a real host.
+/// the map instead (the guard is bypassed) and anything unmapped is
+/// refused (default deny), so tests never reach a real host.
 pub fn connect(
     host: &str,
     port: u16,
     timeout: Duration,
     hooks: &TestHooks,
+    allow_private: bool,
     cancel: &CancelToken,
 ) -> io::Result<TcpStream> {
-    connect_cancellable(host, port, timeout, hooks, cancel).map_err(|e| match e {
+    connect_cancellable(host, port, timeout, hooks, allow_private, cancel).map_err(|e| match e {
         WaitError::Timeout => io::ErrorKind::TimedOut.into(),
-        WaitError::Cancelled => io::Error::new(io::ErrorKind::Interrupted, "cancelled"),
+        WaitError::Cancelled => io::Error::other(CANCELLED),
         WaitError::Io(e) => e,
     })
 }
 
-/// [`connect`] with the failure kept apart: IPv4 only (upstream's
-/// `AF_INET` sockets), every resolved address tried in order with at most
-/// `timeout` each, the resolution and all attempts together never
-/// outlasting `4 x timeout` (deviation 4), and the token checked at least
-/// every 100 ms.
+/// The message of the error [`connect`] returns for a cancel.
+pub const CANCELLED: &str = "cancelled";
+
+/// Whether `ip` is a global unicast address worth connecting to for a
+/// candidate domain (deviation 21). Refuses unspecified, loopback,
+/// private, CGNAT, link-local, unique-local, multicast, broadcast,
+/// "this network", documentation, benchmarking and reserved ranges, and
+/// the IPv4-mapped and IPv4-compatible IPv6 forms of the IPv4 ones.
+pub(crate) fn is_public_target(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(v4) => is_public_v4(v4),
+        IpAddr::V6(v6) => {
+            let seg = v6.segments();
+            // ::a.b.c.d (compatible) and ::ffff:a.b.c.d (mapped).
+            let embedded = |s: &[u16; 8]| {
+                Ipv4Addr::new((s[6] >> 8) as u8, s[6] as u8, (s[7] >> 8) as u8, s[7] as u8)
+            };
+            if seg[..5] == [0; 5] && (seg[5] == 0xffff || seg[5] == 0) {
+                // `::` and `::1` fall out here too: 0.0.0.0 and 0.0.0.1.
+                return is_public_v4(embedded(&seg));
+            }
+            // 64:ff9b::/96 (NAT64) carries an IPv4 address the same way.
+            if seg[..6] == [0x64, 0xff9b, 0, 0, 0, 0] {
+                return is_public_v4(embedded(&seg));
+            }
+            !(seg[0] & 0xffc0 == 0xfe80 // link-local fe80::/10
+                || seg[0] & 0xfe00 == 0xfc00 // unique local fc00::/7
+                || seg[0] & 0xff00 == 0xff00 // multicast ff00::/8
+                || seg[0] == 0x2001 && seg[1] == 0x0db8) // documentation
+        }
+    }
+}
+
+fn is_public_v4(ip: Ipv4Addr) -> bool {
+    let [a, b, c, _] = ip.octets();
+    !(a == 0 // "this network" incl. unspecified
+        || a == 10
+        || a == 127
+        || (a == 100 && (64..=127).contains(&b)) // CGNAT
+        || (a == 169 && b == 254)
+        || (a == 172 && (16..=31).contains(&b))
+        || (a == 192 && b == 168)
+        || (a == 192 && b == 0 && c == 2)
+        || (a == 198 && b == 51 && c == 100)
+        || (a == 203 && b == 0 && c == 113)
+        || (a == 198 && (18..=19).contains(&b)) // benchmarking
+        || a >= 224) // multicast, reserved, broadcast
+}
+
+/// [`connect`] with the failure kept apart, the resolution and the attempt
+/// together never outlasting `4 x timeout` (deviation 4), and the token
+/// checked at least every 100 ms.
 pub(crate) fn connect_cancellable(
     host: &str,
     port: u16,
     timeout: Duration,
     hooks: &TestHooks,
+    allow_private: bool,
     cancel: &CancelToken,
 ) -> Result<TcpStream, WaitError> {
     let ceiling = deadline_after(Instant::now(), timeout.saturating_mul(4));
-    let addrs: Vec<SocketAddr> = match &hooks.connect_map {
+    let addr: SocketAddr = match &hooks.connect_map {
         Some(map) => match map.iter().find(|((h, p), _)| h == host && *p == port) {
-            Some((_, addr)) => vec![*addr],
+            Some((_, addr)) => *addr,
             None => {
                 return Err(WaitError::Io(io::Error::new(
                     io::ErrorKind::ConnectionRefused,
@@ -159,28 +213,138 @@ pub(crate) fn connect_cancellable(
         },
         None => {
             let owned = host.to_string();
-            run_sliced(ceiling, cancel, move || {
+            let first = run_sliced(ceiling, cancel, move || {
                 (owned.as_str(), port)
                     .to_socket_addrs()
-                    .map(|it| it.filter(SocketAddr::is_ipv4).collect::<Vec<_>>())
+                    .map(|mut it| it.find(SocketAddr::is_ipv4))
             })?
-            .map_err(WaitError::Io)?
+            .map_err(WaitError::Io)?;
+            let addr = first.ok_or_else(|| {
+                WaitError::Io(io::Error::other("getaddrinfo returns an empty list"))
+            })?;
+            if !allow_private && !is_public_target(addr.ip()) {
+                return Err(WaitError::Io(io::Error::new(
+                    io::ErrorKind::PermissionDenied,
+                    format!("{host} resolves to {}, not a public address", addr.ip()),
+                )));
+            }
+            addr
         }
     };
     if timeout.is_zero() {
         return Err(WaitError::Timeout);
     }
-    let mut last = WaitError::Io(io::Error::other("getaddrinfo returns an empty list"));
-    for addr in addrs {
-        let deadline = deadline_after(Instant::now(), timeout).min(ceiling);
-        match connect_addr(addr, deadline, cancel) {
-            Ok(stream) => return Ok(stream),
-            Err(WaitError::Cancelled) => return Err(WaitError::Cancelled),
-            Err(e) => last = e,
+    let deadline = deadline_after(Instant::now(), timeout).min(ceiling);
+    connect_addr(addr, deadline, cancel)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn public(s: &str) -> bool {
+        is_public_target(s.parse().unwrap())
+    }
+
+    #[test]
+    fn classifier_table() {
+        for ip in [
+            "8.8.8.8",
+            "1.1.1.1",
+            "93.184.216.34",
+            "172.15.255.255",
+            "172.32.0.0",
+            "100.63.255.255",
+            "100.128.0.0",
+            "192.0.3.1",
+            "198.17.255.255",
+            "198.20.0.0",
+            "223.255.255.255",
+            "2606:4700:4700::1111",
+            "2a00:1450:4001::1",
+            "::ffff:8.8.8.8",
+            "2001:db9::1",
+            "fec0::1",
+            "64:ff9b::808:808",
+        ] {
+            assert!(public(ip), "{ip} should be public");
         }
-        if Instant::now() >= ceiling {
-            return Err(WaitError::Timeout);
+        for ip in [
+            "0.0.0.0",
+            "0.1.2.3",
+            "127.0.0.1",
+            "127.255.255.254",
+            "10.0.0.1",
+            "10.255.255.255",
+            "172.16.0.1",
+            "172.31.255.255",
+            "192.168.0.1",
+            "100.64.0.1",
+            "100.127.255.255",
+            "169.254.0.1",
+            "169.254.169.254",
+            "224.0.0.1",
+            "239.255.255.255",
+            "255.255.255.255",
+            "240.0.0.1",
+            "192.0.2.1",
+            "198.51.100.7",
+            "203.0.113.9",
+            "198.18.0.1",
+            "198.19.255.255",
+            "::",
+            "::1",
+            "fe80::1",
+            "febf::1",
+            "fc00::1",
+            "fdff::1",
+            "ff02::1",
+            "2001:db8::1",
+            "2001:db8:ffff::1",
+            "::ffff:127.0.0.1",
+            "::ffff:10.0.0.1",
+            "::ffff:169.254.169.254",
+            "::ffff:192.168.1.1",
+            "::127.0.0.1",
+            "::10.1.2.3",
+            "64:ff9b::7f00:1",
+            "64:ff9b::a00:1",
+        ] {
+            assert!(!public(ip), "{ip} should be refused");
         }
     }
-    Err(last)
+
+    #[test]
+    fn private_targets_are_refused_without_connecting() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let (hooks, cancel) = (TestHooks::default(), CancelToken::new());
+        let t = Duration::from_secs(1);
+        for host in ["127.0.0.1", "10.0.0.1", "169.254.169.254", "0.0.0.0"] {
+            let err = connect(host, port, t, &hooks, false, &cancel).unwrap_err();
+            assert_eq!(err.kind(), io::ErrorKind::PermissionDenied, "{host}");
+        }
+        // No connection reached the listener.
+        assert!(listener.accept().is_err());
+        // The opt-out connects.
+        listener.set_nonblocking(false).unwrap();
+        let stream = connect("127.0.0.1", port, t, &hooks, true, &cancel).unwrap();
+        assert_eq!(stream.peer_addr().unwrap().port(), port);
+        assert!(listener.accept().is_ok());
+    }
+
+    #[test]
+    fn connect_map_bypasses_the_guard() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let hooks = TestHooks {
+            connect_map: Some(vec![(
+                ("mx.test".to_string(), 25),
+                listener.local_addr().unwrap(),
+            )]),
+            ..TestHooks::default()
+        };
+        let t = Duration::from_secs(1);
+        assert!(connect("mx.test", 25, t, &hooks, false, &CancelToken::new()).is_ok());
+    }
 }

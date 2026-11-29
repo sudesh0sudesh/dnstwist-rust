@@ -776,9 +776,12 @@ impl Scanner {
             && dns_mx
             && domain != self.origin_domain
             && let Some(mx) = row.dns_mx.as_ref().and_then(|v| v.first())
-            && self.mxcheck(mx, &self.origin_domain, &domain, cancel)
         {
-            row.mx_spy = Some(true);
+            if self.mxcheck(mx, &self.origin_domain, &domain, cancel) {
+                row.mx_spy = Some(true);
+            } else if cancel.is_cancelled() {
+                return Err(Cancelled); // cut short by the cancel
+            }
         }
 
         if let Some(geo) = &self.geoip
@@ -796,24 +799,20 @@ impl Scanner {
         }
 
         if self.options.banners {
-            if dns_a
-                && let Some(ip) = row.dns_a.as_ref().and_then(|v| v.first())
-                && let Some(banner) = self.banner_http(ip, &domain, cancel)
-            {
-                row.banner_http = Some(banner);
+            if dns_a && let Some(ip) = row.dns_a.as_ref().and_then(|v| v.first()) {
+                match self.banner_http(ip, &domain, cancel) {
+                    Some(banner) => row.banner_http = Some(banner),
+                    None if cancel.is_cancelled() => return Err(Cancelled),
+                    None => {}
+                }
             }
-            if dns_mx
-                && let Some(mx) = row.dns_mx.as_ref().and_then(|v| v.first())
-                && let Some(banner) = self.banner_smtp(mx, cancel)
-            {
-                row.banner_smtp = Some(banner);
+            if dns_mx && let Some(mx) = row.dns_mx.as_ref().and_then(|v| v.first()) {
+                match self.banner_smtp(mx, cancel) {
+                    Some(banner) => row.banner_smtp = Some(banner),
+                    None if cancel.is_cancelled() => return Err(Cancelled),
+                    None => {}
+                }
             }
-        }
-
-        // A cancel that cut a banner or mxcheck short leaves the row as it
-        // was, like one cancelled during DNS.
-        if cancel.is_cancelled() {
-            return Err(Cancelled);
         }
 
         Ok(outcome)
@@ -847,6 +846,7 @@ impl Scanner {
             tunables: &self.options.tunables,
             hooks: &self.options.test_hooks,
             cancel,
+            allow_private: self.options.allow_private_targets,
         }
     }
 

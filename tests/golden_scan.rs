@@ -99,7 +99,8 @@ fn banner_and_mxcheck_scenarios_match_upstream() {
     });
 }
 
-/// `Scanner` over the `mxcheck_accept` scenario with its connect fakes.
+/// The DNS fakes, connect fakes, rows and scanner of a scenario, with
+/// mxcheck on and its connect map routed to the fakes.
 fn mx_scenario(
     name: &str,
 ) -> (

@@ -669,6 +669,8 @@ Kept short and listed in the README:
     - **Cancel.** Rows that had finished but still awaited a verdict are
       kept and reported with what they found.
 
+21. **SSRF guard** (like deviation 17, it also stops the scanner reporting its own host's services as the candidate's). A candidate's A and MX records are attacker-controlled and can point at loopback, private or metadata addresses, so the HTTP banner, SMTP banner and mxcheck connections (and, in Plan 3, page fetches) refuse any non-public target address after resolution and before connecting: unspecified, loopback (127/8, ::1), RFC 1918 (10/8, 172.16/12, 192.168/16), CGNAT 100.64/10, link-local (169.254/16 including 169.254.169.254, fe80::/10), unique-local fc00::/7, multicast (224/4, ff00::/8), broadcast, "this network" 0/8, documentation (192.0.2/24, 198.51.100/24, 203.0.113/24, 2001:db8::/32), benchmarking 198.18/15, reserved 240/4, and the IPv4-mapped and IPv4-compatible IPv6 forms of those. A refused connection behaves like an unreachable host: the field is left absent. Opt out with `ScanOptions::allow_private_targets` (hidden CLI flag `--allow-private-targets`). It is independent of `--strict-parity`, which does not re-enable private targets. DNS resolvers are user-configured and not subject to it. Connections also follow upstream's `AF_INET` `connect`: only the first IPv4 address the system resolver returns is tried.
+
 ### Improvements beyond upstream (agreed 2026-11-29)
 
 Three rules. Speed work must not change output. Bug fixes change output

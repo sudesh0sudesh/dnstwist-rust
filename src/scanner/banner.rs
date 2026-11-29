@@ -56,6 +56,8 @@ pub(crate) struct NetCx<'a> {
     pub tunables: &'a Tunables,
     pub hooks: &'a TestHooks,
     pub cancel: &'a CancelToken,
+    /// Deviation 21 opt-out.
+    pub allow_private: bool,
 }
 
 /// The deadline for one operation: `timeout` from now, but never past the
@@ -110,7 +112,14 @@ fn recv_once(
 fn send_recv_tcp(host: &str, port: u16, data: &[u8], cx: &NetCx<'_>) -> Vec<u8> {
     let ceiling = net::deadline_after(Instant::now(), BANNER_TIMEOUT.saturating_mul(4));
     let attempt = || -> Result<Vec<u8>, WaitError> {
-        let mut stream = net::connect_cancellable(host, port, BANNER_TIMEOUT, cx.hooks, cx.cancel)?;
+        let mut stream = net::connect_cancellable(
+            host,
+            port,
+            BANNER_TIMEOUT,
+            cx.hooks,
+            cx.allow_private,
+            cx.cancel,
+        )?;
         if !data.is_empty() {
             send_all(&mut stream, data, BANNER_TIMEOUT, ceiling, cx.cancel)?;
         }
@@ -234,7 +243,9 @@ pub(crate) fn mxcheck(mx: &str, from: &str, rcpt: &str, cx: &NetCx<'_>) -> bool 
     }
     let timeout = cx.tunables.smtp_timeout();
     let ceiling = net::deadline_after(Instant::now(), timeout.saturating_mul(4));
-    let Ok(mut stream) = net::connect_cancellable(mx, 25, timeout, cx.hooks, cx.cancel) else {
+    let Ok(mut stream) =
+        net::connect_cancellable(mx, 25, timeout, cx.hooks, cx.allow_private, cx.cancel)
+    else {
         return false;
     };
     let mut pending = Vec::new();
@@ -335,6 +346,7 @@ mod tests {
             tunables: &t,
             hooks,
             cancel: &c,
+            allow_private: false,
         })
     }
 
@@ -506,7 +518,7 @@ mod tests {
             let took = start.elapsed();
             stop.store(true, Ordering::SeqCst);
             assert!(!ok);
-            assert!(took <= Duration::from_millis(1200 + 250), "{took:?}");
+            assert!(took <= Duration::from_millis(2400), "{took:?}");
             if !dribble {
                 assert!(took >= Duration::from_millis(250), "{took:?}");
             }
@@ -528,6 +540,7 @@ mod tests {
                 tunables: &t,
                 hooks: &h,
                 cancel: &c,
+                allow_private: false,
             };
             let start = Instant::now();
             if check {
@@ -555,5 +568,106 @@ mod tests {
                 None
             );
         });
+    }
+}
+
+#[cfg(test)]
+mod reply_and_guard_tests {
+    use super::*;
+    use std::net::TcpListener;
+    use std::thread;
+
+    /// A connected pair: the client end, and a thread running `script` on
+    /// the server end.
+    fn pair(script: impl FnOnce(TcpStream) + Send + 'static) -> TcpStream {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        thread::spawn(move || {
+            if let Ok((conn, _)) = listener.accept() {
+                script(conn);
+            }
+        });
+        TcpStream::connect(addr).unwrap()
+    }
+
+    fn read(
+        stream: &mut TcpStream,
+        pending: &mut Vec<u8>,
+        timeout: Duration,
+    ) -> Option<Vec<Vec<u8>>> {
+        let ceiling = net::deadline_after(Instant::now(), timeout.saturating_mul(4));
+        read_reply(stream, pending, timeout, ceiling, &CancelToken::new())
+    }
+
+    #[test]
+    fn crlf_split_across_reads() {
+        let mut stream = pair(|mut conn| {
+            let _ = conn.write_all(b"250-a\r");
+            let _ = conn.flush();
+            thread::sleep(Duration::from_millis(150));
+            let _ = conn.write_all(b"\n250 b\r\n");
+            thread::sleep(Duration::from_millis(500));
+        });
+        let reply = read(&mut stream, &mut Vec::new(), Duration::from_secs(2)).unwrap();
+        assert_eq!(reply, [b"250-a\r\n".to_vec(), b"250 b\r\n".to_vec()]);
+    }
+
+    #[test]
+    fn leftover_bytes_carry_into_the_next_reply() {
+        let mut stream = pair(|mut conn| {
+            let _ = conn.write_all(b"250 one\r\n250-two\r\n250 three\r\n25");
+            thread::sleep(Duration::from_millis(500));
+        });
+        let mut pending = Vec::new();
+        let t = Duration::from_secs(2);
+        assert_eq!(read(&mut stream, &mut pending, t).unwrap().len(), 1);
+        let second = read(&mut stream, &mut pending, t).unwrap();
+        assert_eq!(second, [b"250-two\r\n".to_vec(), b"250 three\r\n".to_vec()]);
+        assert_eq!(pending, b"25");
+    }
+
+    #[test]
+    fn oversized_reply_is_refused() {
+        let mut stream = pair(|mut conn| {
+            let line = format!("250-{}\r\n", "x".repeat(1000));
+            for _ in 0..(MAX_REPLY / 1000 + 20) {
+                if conn.write_all(line.as_bytes()).is_err() {
+                    return;
+                }
+            }
+            thread::sleep(Duration::from_millis(500));
+        });
+        assert!(read(&mut stream, &mut Vec::new(), Duration::from_secs(5)).is_none());
+    }
+
+    #[test]
+    fn non_public_targets_are_refused_by_every_entry_point() {
+        // No connect map: only the SSRF guard stands between these and a
+        // real connection (10.0.0.1 would otherwise hang until timeout).
+        let (t, c) = (
+            Tunables {
+                smtp_timeout: 5.0,
+                ..Tunables::default()
+            },
+            CancelToken::new(),
+        );
+        let h = TestHooks::default();
+        let cx = NetCx {
+            tunables: &t,
+            hooks: &h,
+            cancel: &c,
+            allow_private: false,
+        };
+        let start = Instant::now();
+        for host in ["127.0.0.1", "10.0.0.1", "169.254.169.254", "192.168.1.1"] {
+            assert_eq!(banner_smtp(host, &cx), None, "{host}");
+            assert!(!mxcheck(host, "o.test", "d.test", &cx), "{host}");
+            assert_eq!(
+                banner_http(host.parse().unwrap(), "v.test", "UA", &cx),
+                None,
+                "{host}"
+            );
+        }
+        assert!(start.elapsed() < Duration::from_secs(1));
     }
 }

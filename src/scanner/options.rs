@@ -112,6 +112,13 @@ pub struct ScanOptions {
     /// Check whether mail servers accept any recipient (upstream
     /// `--mxcheck`).
     pub mxcheck: bool,
+    /// Allow banners and mxcheck to connect to non-public addresses
+    /// (loopback, private, link-local, CGNAT, multicast, documentation,
+    /// reserved ...). Off by default (deviation 21): a candidate domain's
+    /// A and MX records are attacker-controlled and would otherwise point
+    /// the scanner at the operator's own network. Independent of
+    /// `strict_parity`.
+    pub allow_private_targets: bool,
     /// The HTTP `User-Agent` (upstream `--useragent`).
     pub useragent: String,
     /// The network timeouts.
@@ -141,6 +148,7 @@ impl Default for ScanOptions {
             geoip: None,
             banners: false,
             mxcheck: false,
+            allow_private_targets: false,
             useragent: default_useragent(),
             tunables: Tunables::default(),
             strict_parity: false,
