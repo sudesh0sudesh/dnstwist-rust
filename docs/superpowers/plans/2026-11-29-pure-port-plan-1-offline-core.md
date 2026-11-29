@@ -19,8 +19,9 @@ byte, with no network use.
 
 **Tech Stack:**
 - Rust 1.89, edition 2024.
-- Crates: `idna` (punycode only), `unicode-normalization` (NFC check)
-  and `memchr`, if useful.
+- Crates: `unicode-normalization` (NFC check) and `libc`. Punycode is a
+  port of CPython's `Lib/encodings/punycode.py` codec, not the `idna`
+  crate (ruling R7).
 - No CLI-parser crate: argparse fidelity requires a hand-written parser.
 - Python 3.12 with the pinned venv, for fixture generation only.
 
@@ -404,7 +405,9 @@ dictionaries/                    upstream files unchanged + phishing.dict, abuse
     `check_initial_combiner`, `valid_contextj`, `valid_contexto` and
     `check_bidi`.
 
-  Punycode comes from `idna::punycode::{encode_str, decode_to_string}`.
+  Punycode comes from `src/idna/punycode.rs`, a port of CPython's
+  `Lib/encodings/punycode.py` (ruling R7; originally planned as
+  `idna::punycode::{encode_str, decode_to_string}`).
 
   ASCII fast path in `alabel`: if the label is ASCII and not `xn--`,
   return it **unchanged**, in its original case, when it passes exactly

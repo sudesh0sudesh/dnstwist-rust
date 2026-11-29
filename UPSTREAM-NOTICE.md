@@ -24,17 +24,20 @@ retrieval date.
 
 ## Python `tld` 0.13.2
 
-`src/tld.rs` ports the `tld` package by Artur Barseghyan, which is
-licensed `MPL-1.1 OR GPL-2.0-only OR LGPL-2.1-or-later`. This project
-uses it under the MPL-1.1 option. Source: https://github.com/barseghyanartur/tld
+`src/tld.rs` ports the `tld` package by Artur Barseghyan (Copyright (C)
+2013-2026 Artur Barseghyan), which is licensed
+`MPL-1.1 OR GPL-2.0-only OR LGPL-2.1-or-later`. This project uses it under
+the MPL-1.1 option, so **`src/tld.rs` is licensed under the Mozilla Public
+License 1.1**, not Apache-2.0. Its header carries the MPL-1.1 Exhibit A
+notice. Source: https://github.com/barseghyanartur/tld
 The MPL-1.1 text is at https://www.mozilla.org/en-US/MPL/1.1/.
 
 ## Public Suffix List
 
 `src/tld/effective_tld_names.dat.txt` is the Public Suffix List from
-https://publicsuffix.org/, distributed under the Mozilla Public License 2.0
-(https://mozilla.org/MPL/2.0/). The file keeps its original header and is
-otherwise unmodified.
+https://publicsuffix.org/. **It is licensed under the Mozilla Public
+License 2.0** (https://mozilla.org/MPL/2.0/), not Apache-2.0. The file
+keeps its original header and is otherwise unmodified.
 
 ## Python `idna` 3.20
 
@@ -75,8 +78,121 @@ SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 ## CPython
 
-`src/idna/punycode.rs` ports `Lib/encodings/punycode.py`, and `py_lower`
-in `src/idna/mod.rs` follows the final-sigma handling of `str.lower()`, both
-from CPython 3.12. CPython is licensed under the Python Software Foundation
-License Version 2 (https://docs.python.org/3/license.html):
-Copyright (c) 2001-2024 Python Software Foundation; All Rights Reserved.
+Parts of this project are derived from CPython 3.12, which is licensed
+under the Python Software Foundation License Version 2, reproduced below
+as shipped with CPython 3.12 (`LICENSE.txt`). Copyright notice:
+
+Copyright (c) 2001, 2002, 2003, 2004, 2005, 2006, 2007, 2008, 2009, 2010,
+2011, 2012, 2013, 2014, 2015, 2016, 2017, 2018, 2019, 2020, 2021, 2022,
+2023 Python Software Foundation; All Rights Reserved
+
+Summary of changes (PSF License clause 3):
+
+- `src/idna/punycode.rs` ports CPython's `Lib/encodings/punycode.py` to
+  Rust.
+- `py_lower` in `src/idna/mod.rs` reproduces `str.lower()`, including its
+  final-sigma handling; its case tables in `src/idna/tables.rs` derive from
+  CPython's `unicodedata` 15.0.0.
+- `src/py.rs` reimplements the `str.strip()`, `str.splitlines()` and
+  `OSError.strerror` behaviour the port depends on.
+
+```
+PYTHON SOFTWARE FOUNDATION LICENSE VERSION 2
+--------------------------------------------
+
+1. This LICENSE AGREEMENT is between the Python Software Foundation
+("PSF"), and the Individual or Organization ("Licensee") accessing and
+otherwise using this software ("Python") in source or binary form and
+its associated documentation.
+
+2. Subject to the terms and conditions of this License Agreement, PSF hereby
+grants Licensee a nonexclusive, royalty-free, world-wide license to reproduce,
+analyze, test, perform and/or display publicly, prepare derivative works,
+distribute, and otherwise use Python alone or in any derivative version,
+provided, however, that PSF's License Agreement and PSF's notice of copyright,
+i.e., "Copyright (c) 2001, 2002, 2003, 2004, 2005, 2006, 2007, 2008, 2009, 2010,
+2011, 2012, 2013, 2014, 2015, 2016, 2017, 2018, 2019, 2020, 2021, 2022, 2023 Python Software Foundation;
+All Rights Reserved" are retained in Python alone or in any derivative version
+prepared by Licensee.
+
+3. In the event Licensee prepares a derivative work that is based on
+or incorporates Python or any part thereof, and wants to make
+the derivative work available to others as provided herein, then
+Licensee hereby agrees to include in any such work a brief summary of
+the changes made to Python.
+
+4. PSF is making Python available to Licensee on an "AS IS"
+basis.  PSF MAKES NO REPRESENTATIONS OR WARRANTIES, EXPRESS OR
+IMPLIED.  BY WAY OF EXAMPLE, BUT NOT LIMITATION, PSF MAKES NO AND
+DISCLAIMS ANY REPRESENTATION OR WARRANTY OF MERCHANTABILITY OR FITNESS
+FOR ANY PARTICULAR PURPOSE OR THAT THE USE OF PYTHON WILL NOT
+INFRINGE ANY THIRD PARTY RIGHTS.
+
+5. PSF SHALL NOT BE LIABLE TO LICENSEE OR ANY OTHER USERS OF PYTHON
+FOR ANY INCIDENTAL, SPECIAL, OR CONSEQUENTIAL DAMAGES OR LOSS AS
+A RESULT OF MODIFYING, DISTRIBUTING, OR OTHERWISE USING PYTHON,
+OR ANY DERIVATIVE THEREOF, EVEN IF ADVISED OF THE POSSIBILITY THEREOF.
+
+6. This License Agreement will automatically terminate upon a material
+breach of its terms and conditions.
+
+7. Nothing in this License Agreement shall be deemed to create any
+relationship of agency, partnership, or joint venture between PSF and
+Licensee.  This License Agreement does not grant permission to use PSF
+trademarks or trade name in a trademark sense to endorse or promote
+products or services of Licensee, or any third party.
+
+8. By copying, installing or otherwise using Python, Licensee
+agrees to be bound by the terms and conditions of this License
+Agreement.
+```
+
+## Unicode Character Database
+
+The data tables in `src/idna/tables.rs` (generated by
+`tools/gen_idna_tables.py`) derive from the Unicode Character Database, via
+Python `idna` 3.20 (Unicode 18.0.0) and CPython's `unicodedata` 15.0.0.
+The UCD is distributed under the Unicode License v3
+(https://www.unicode.org/license.txt):
+
+```
+UNICODE LICENSE V3
+
+COPYRIGHT AND PERMISSION NOTICE
+
+Copyright © 1991-2026 Unicode, Inc.
+
+NOTICE TO USER: Carefully read the following legal agreement. BY
+DOWNLOADING, INSTALLING, COPYING OR OTHERWISE USING DATA FILES, AND/OR
+SOFTWARE, YOU UNEQUIVOCALLY ACCEPT, AND AGREE TO BE BOUND BY, ALL OF THE
+TERMS AND CONDITIONS OF THIS AGREEMENT. IF YOU DO NOT AGREE, DO NOT
+DOWNLOAD, INSTALL, COPY, DISTRIBUTE OR USE THE DATA FILES OR SOFTWARE.
+
+Permission is hereby granted, free of charge, to any person obtaining a
+copy of data files and any associated documentation (the "Data Files") or
+software and any associated documentation (the "Software") to deal in the
+Data Files or Software without restriction, including without limitation
+the rights to use, copy, modify, merge, publish, distribute, and/or sell
+copies of the Data Files or Software, and to permit persons to whom the
+Data Files or Software are furnished to do so, provided that either (a)
+this copyright and permission notice appear with all copies of the Data
+Files or Software, or (b) this copyright and permission notice appear in
+associated Documentation.
+
+THE DATA FILES AND SOFTWARE ARE PROVIDED "AS IS", WITHOUT WARRANTY OF ANY
+KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
+MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT OF
+THIRD PARTY RIGHTS.
+
+IN NO EVENT SHALL THE COPYRIGHT HOLDER OR HOLDERS INCLUDED IN THIS NOTICE
+BE LIABLE FOR ANY CLAIM, OR ANY SPECIAL INDIRECT OR CONSEQUENTIAL DAMAGES,
+OR ANY DAMAGES WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS,
+WHETHER IN AN ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION,
+ARISING OUT OF OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THE DATA
+FILES OR SOFTWARE.
+
+Except as contained in this notice, the name of a copyright holder shall
+not be used in advertising or otherwise to promote the sale, use or other
+dealings in these Data Files or Software without prior written
+authorization of the copyright holder.
+```

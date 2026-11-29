@@ -13,6 +13,11 @@ listed deviations below.
   `list` and `cli` formatters, plus an argparse-compatible command line.
   `-f list` prints the generated domain names. The other formats need
   scan results, so they print `error: scanning is not available yet`.
+  Plan 1 does not yet run the dependency and probe checks behind `-g`,
+  `-p`, `--screenshots` and `--lsh` (GeoIP database, headless browser,
+  screenshot directory access, ssdeep/tlsh availability). These options
+  are accepted, so for example `-f list -p x.com` succeeds where upstream
+  may exit with status 2 if its optional modules are missing.
 - **Plan 2: scanner.** DNS, GeoIP, WHOIS, banners and `mx_spy`, plus the
   one-call library `run(Options)`.
 - **Plan 3: LSH and pHash.** `--lsh` (ssdeep, tlsh) and `--phash`
@@ -63,19 +68,24 @@ pass them):
 ## Library
 
 ```rust
-use dnstwist::fuzzer::{Fuzzer, parse_dictionary};
-use dnstwist::format::Format;
+use dnstwist::{Format, Fuzzer, Url, parse_dictionary};
 
+let url = Url::parse("https://Example.com/login").unwrap();
 let words = parse_dictionary(b"login\nsecure\n").unwrap();
-let mut fuzzer = Fuzzer::new("example.com", &words, &[]).unwrap();
+// `Fuzzer` takes a bare host, such as `Url::domain`.
+let mut fuzzer = Fuzzer::new(&url.domain, &words, &[]).unwrap();
 fuzzer.generate(&[]); // empty list: all fuzzers
 let rows = fuzzer.permutations(false, false, false, false);
 let list = Format::new(&rows).list();
 print!("{list}");
 ```
 
-`Format` also has `json()`, `csv()` and `cli(&CliStyle)`. The one-call
-`run(Options)` arrives with the scanner in Plan 2.
+`Format` also has `json()`, `csv()` and `cli(&CliStyle)`. Unknown fuzzer
+names passed to `generate` are ignored, as upstream does; validate
+user-supplied names against `ALL_FUZZERS`. The public API is what
+`dnstwist` re-exports at the crate root (the `dnstwist::cli` module backs
+the binary and is not covered by semver). The one-call `run(Options)`
+arrives with the scanner in Plan 2.
 
 ## Deviations from upstream
 
@@ -107,7 +117,11 @@ print!("{list}");
     reply, so servers that reject the recipient are reported as spying.
 12. CSV values containing `"`, CR or LF are quoted, with inner quotes
     doubled (RFC 4180). Upstream leaves them unquoted or unescaped, which
-    corrupts those rows. Values starting with `=`, `+`, `-` or `@` are
+    corrupts those rows. The `;`-joined values of list fields (`dns_a`,
+    `dns_aaaa`, `dns_ns`, `dns_mx`) are quoted under the same rule, and
+    also when they contain `,` (wrapped in quotes, as upstream does for
+    other values with `,`); upstream never quotes list values. Values
+    starting with `=`, `+`, `-` or `@` are
     **not** altered: that would change legitimate data. Spreadsheet
     formula-injection protection is the consumer's responsibility when
     opening CSV in spreadsheet software.
@@ -123,8 +137,17 @@ print!("{list}");
     already escapes them, and CSV keeps the raw value (quoted per
     deviation 12).
 
-Several of these (1, 3, 4, 6, 7, 10, 11, 13) only take effect once the
-scanner and the remaining options land in Plan 2.
+In Plan 1, deviations 2, 5, 8, 13 and 14 are in effect (13 at option
+validation; the nameservers themselves are used from Plan 2). The rest are
+not observable yet:
+
+- 1, 3, 4, 6, 10 and 11 need the scanner or the library `run()`, which
+  arrive in Plan 2. The meta-refresh cap in 7 comes with LSH page fetching
+  in Plan 3; the WHOIS referral cap with Plan 2.
+- 9 applies to the `cli` format only, which the command line prints from
+  Plan 2.
+- 12 and 15 already apply in the library's `Format::csv` and
+  `Format::cli`; the command line prints those formats from Plan 2.
 
 ## Reference harness
 
@@ -151,4 +174,14 @@ cargo test --release -- --ignored   # timing test
 
 ## Licence
 
-Apache-2.0, see `LICENSE`. Third-party notices are in `UPSTREAM-NOTICE.md`.
+Apache-2.0, see `LICENSE`, with two exceptions:
+
+- `src/tld.rs` is a port of the Python `tld` package and is licensed under
+  the Mozilla Public License 1.1 (one of `tld`'s license options); its
+  header carries the MPL-1.1 notice.
+- `src/tld/effective_tld_names.dat.txt`, the embedded Public Suffix List,
+  is under the Mozilla Public License 2.0.
+
+Third-party notices, including the Python Software Foundation License for
+the CPython-derived code and the Unicode License for the Unicode-derived
+tables, are in `UPSTREAM-NOTICE.md`.

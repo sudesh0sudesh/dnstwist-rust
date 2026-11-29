@@ -231,6 +231,10 @@ src/
 The API is versioned with semver from the first release; anything not
 re-exported from `lib.rs` is private.
 
+Deferred to Plan 2: serde Serialize for Permutation (optional feature,
+Format::json stays authoritative for byte parity) and moving CLI option
+validation into the library so run(Options) can share it.
+
 Runtime shape (my call, builder-check follow-up; consuming tools are not
 yet known in detail, so the API must suit both sync and async callers):
 
@@ -370,8 +374,10 @@ decisions where the Rust side needs a choice.
   - **Tables.** A script in `tools/` generates them from
     `idna/idnadata.py` in the pinned venv (Unicode 18.0.0): codepoint
     classes, scripts, joining types and virama combining classes.
-  - **Punycode.** Use the `idna` crate's punycode encoder and decoder
-    only.
+  - **Punycode.** A Rust port of CPython 3.12's
+    `Lib/encodings/punycode.py` codec (`src/idna/punycode.rs`), not the
+    `idna` crate (ruling R7: that crate pulls in about 20 ICU4X crates;
+    exactness is checked against the golden fixtures).
   - **What is not salvaged.** The existing Rust UTS46-based path and
     `src/name/idna2008.rs` (Unicode 15.1) are not reused. They serve as a
     reference only.
@@ -571,7 +577,10 @@ Kept short and listed in the README:
     spying.
 12. CSV values containing `"`, CR or LF are quoted, with inner quotes
     doubled (RFC 4180). Upstream leaves them unquoted or unescaped,
-    which corrupts those rows. Values starting with `=`, `+`, `-` or
+    which corrupts those rows. `;`-joined list values are quoted under
+    the same rule, and also when they contain `,` (wrapped in quotes,
+    as upstream does for other values with `,`); upstream never quotes
+    list values. Values starting with `=`, `+`, `-` or
     `@` are **not** altered: that would change legitimate data.
     Spreadsheet formula-injection protection is left to consumers that
     open CSV in spreadsheet software, and the README says so.
