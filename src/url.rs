@@ -557,6 +557,16 @@ mod tests {
     // Every expected value below is CPython 3.12.16's (`urllib.parse`),
     // printed by the reference venv.
 
+    /// Bracketed IPv6 hosts now pass `urlsplit` and are still refused by
+    /// `UrlParser` (values from upstream's `UrlParser`: `invalid scheme`,
+    /// `invalid domain name`).
+    #[test]
+    fn bracketed_ipv6_hosts_are_refused_like_upstream() {
+        assert_eq!(Url::parse("ftp://[::1]/"), Err(UrlError::InvalidScheme));
+        assert_eq!(Url::parse("http://[::1]/"), Err(UrlError::InvalidDomain));
+        assert_eq!(Url::parse("[::1]"), Err(UrlError::InvalidDomain));
+    }
+
     #[test]
     fn urljoin_like_cpython() {
         let rfc = "http://a/b/c/d;p?q";

@@ -570,6 +570,11 @@ Kept short and listed in the README:
    4× its upstream timeout (my call; e.g. 10 s for a 2.5 s DNS try, 20 s
    for HTTP). Upstream has none, so a byte-dripping server can stall it
    indefinitely; only such pathological servers see a different result.
+   A page fetch (`fetch_page`: every redirect and meta refresh of one
+   `UrlOpener` call) also ends at 12× `REQUEST_TIMEOUT_HTTP` in all (60 s
+   at the default 5 s, ruling R10); past it the current hop fails as a
+   socket timeout would at that point (`<urlopen error timed out>` while
+   connecting, `timed out` after) and the error goes to the caller.
    Upstream also has no size caps; the port adds them: a WHOIS reply is
    read up to 1 MiB (the first 1 MiB is parsed, the rest dropped), an
    RDAP body up to 512 KiB (a larger one falls back to WHOIS), the RDAP
@@ -846,10 +851,15 @@ Kept short and listed in the README:
     - **Proxies:** one proxy per hop, the one `ProxyHandler` picks for the
       URL. An `http` URL whose proxy URL is `https://` goes to that proxy
       over TLS, as upstream; upstream's handler would then also look up
-      an `https` proxy for the proxy itself, which the port does not. A
-      proxy URL that does not parse fails only the hops it is used for;
-      upstream's `ProxyHandler` parses it before the bypass check, so a
-      bypassed host fails too.
+      an `https` proxy for the proxy itself, which the port does not.
+    - **Proxy credentials stay with the proxy** (ruling R9). CPython's
+      `ProxyHandler` adds `Proxy-authorization` to the request itself, so
+      `HTTPRedirectHandler` copies it to the redirected request, which
+      sends it even when that request bypasses the proxy (`no_proxy`): a
+      candidate's server could redirect to a bypassed host and collect the
+      user's proxy credentials. The port does not copy it; each hop that
+      goes through a proxy gets it from its own proxy step. Only that
+      header differs, never page content.
     - **`ftp:`** redirects fail with `<urlopen error ftp not supported>`.
       Upstream's `FTPHandler` (or an `ftp` proxy) would fetch them. Meta
       refreshes are `http(s)` only, by upstream's pattern.
@@ -870,8 +880,8 @@ Kept short and listed in the README:
       quoted and joined as CPython does; `max_repeats` 4 and
       `max_redirections` 10 with its infinite-loop text; the
       not-allowed-scheme text; the redirect body read before following,
-      an error's body never read; a `Proxy-authorization` copied to the
-      next request), and raw `http.client` errors
+      an error's body never read; the proxy URL parsed before the bypass
+      check), and raw `http.client` errors
       (`Remote end closed connection without response`, `timed out`,
       `IncompleteRead(...)`, a bad status line, `InvalidURL` texts).
       `[Errno N] <strerror>` and getaddrinfo text come from the platform's

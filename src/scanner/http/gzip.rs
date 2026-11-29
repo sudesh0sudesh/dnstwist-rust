@@ -7,6 +7,7 @@
 //! One difference (deviation 22): the output is capped; past the cap the
 //! result is `TooLarge`, even where Python would go on to fail.
 
+use super::super::CancelToken;
 use super::client::FetchError;
 use crate::py::py_bytes_repr;
 use flate2::{Crc, Decompress, FlushDecompress, Status};
@@ -26,16 +27,28 @@ fn raw(text: impl Into<String>) -> FetchError {
     FetchError::Raw(text.into())
 }
 
-/// `gzip.decompress(data)`, with at most `cap` bytes of output.
-pub(crate) fn decompress(data: &[u8], cap: usize) -> Result<Vec<u8>, FetchError> {
+/// `gzip.decompress(data)`, with at most `cap` bytes of output; cancel is
+/// checked between members.
+pub(crate) fn decompress(
+    data: &[u8],
+    cap: usize,
+    cancel: &CancelToken,
+) -> Result<Vec<u8>, FetchError> {
     let mut out = Vec::new();
     let mut data = data;
+    let mut stream = Decompress::new(false);
+    let mut buf = vec![0u8; CHUNK];
     loop {
+        if cancel.is_cancelled() {
+            return Err(FetchError::Cancelled);
+        }
         let Some(start) = read_header(data)? else {
             return Ok(out);
         };
         let member_start = out.len();
-        let consumed = inflate(&data[start..], &mut out, cap)?;
+        // a fresh `decompressobj` per member
+        stream.reset(false);
+        let consumed = inflate(&mut stream, &mut buf, &data[start..], &mut out, cap)?;
         let unused = &data[start + consumed..];
         let Some((trailer, rest)) = unused.split_first_chunk::<8>() else {
             return Err(raw(ENDED));
@@ -109,14 +122,18 @@ fn read_header(data: &[u8]) -> Result<Option<usize>, FetchError> {
 /// the input bytes the stream used, once it ended. A stream that does not
 /// end is `EOFError`; corrupt data is `zlib.error`; output past `cap` is
 /// `TooLarge`.
-fn inflate(input: &[u8], out: &mut Vec<u8>, cap: usize) -> Result<usize, FetchError> {
-    let mut stream = Decompress::new(false);
-    let mut buf = vec![0u8; CHUNK];
+fn inflate(
+    stream: &mut Decompress,
+    buf: &mut [u8],
+    input: &[u8],
+    out: &mut Vec<u8>,
+    cap: usize,
+) -> Result<usize, FetchError> {
     loop {
         let used = stream.total_in() as usize;
         let before = stream.total_out();
         let status = stream
-            .decompress(&input[used..], &mut buf, FlushDecompress::None)
+            .decompress(&input[used..], buf, FlushDecompress::None)
             .map_err(|e| {
                 raw(format!(
                     "Error -3 while decompressing data: {}",

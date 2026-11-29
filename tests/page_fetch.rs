@@ -1054,116 +1054,294 @@ fn scripted(replies: &[&str]) -> (u16, thread::JoinHandle<Vec<Vec<u8>>>) {
     (port, handle)
 }
 
+/// The request head `UrlOpener` sends for `UA`, with `extra` header lines
+/// before `Connection`.
+fn ua_head(target: &str, host: &str, extra: &str) -> String {
+    format!(
+        "GET {target} HTTP/1.1\r\nHost: {host}\r\nAccept: text/html,application/xhtml+xml,application/xml;q=0.9\r\n\
+         Accept-Encoding: gzip,identity\r\nAccept-Language: en-GB,en-US;q=0.9,en;q=0.8\r\n\
+         User-Agent: UA\r\n{extra}Connection: close\r\n\r\n"
+    )
+}
+
+fn heads_text(server: thread::JoinHandle<Vec<Vec<u8>>>) -> Vec<String> {
+    server
+        .join()
+        .unwrap()
+        .iter()
+        .map(|h| String::from_utf8_lossy(h).into_owned())
+        .collect()
+}
+
+/// A default-deny `connect_map` that routes each `(host, port)` to a
+/// local server port.
+fn route(entries: &[(&str, u16, u16)]) -> TestHooks {
+    TestHooks {
+        connect_map: Some(
+            entries
+                .iter()
+                .map(|&(host, port, to)| {
+                    ((host.to_string(), port), (Ipv4Addr::LOCALHOST, to).into())
+                })
+                .collect(),
+        ),
+        ..TestHooks::default()
+    }
+}
+
 /// Redirect handling recorded from upstream's `UrlOpener` on CPython
 /// 3.12.16 against the same scripted replies: a followed redirect's body
 /// is read (so a broken one fails), an error's is not; 300 is not
-/// followed; `Location` wins over `URI`; and a `Proxy-authorization` that
-/// `ProxyHandler` added is copied to the redirected request even when that
-/// one goes direct.
+/// followed; `Location` wins over `URI`.
 #[test]
 fn redirect_handling_matches_cpython() {
-    let head = |target: &str, host: &str, extra: &str| {
-        format!(
-            "GET {target} HTTP/1.1\r\nHost: {host}\r\nAccept: text/html,application/xhtml+xml,application/xml;q=0.9\r\n\
-             Accept-Encoding: gzip,identity\r\nAccept-Language: en-GB,en-US;q=0.9,en;q=0.8\r\n\
-             User-Agent: UA\r\n{extra}Connection: close\r\n\r\n"
-        )
-    };
-    let run = |replies: &[&str], url: &str, proxies: Option<Vec<(&str, &str)>>| {
+    let run = |replies: &[&str]| {
         let (port, server) = scripted(replies);
-        let p = port.to_string();
-        let proxies = proxies.map(|entries| {
-            entries
-                .iter()
-                .map(|(k, v)| (k.to_string(), v.replace("{p}", &p)))
-                .collect()
-        });
         let opts = fetch_options(
             Duration::from_secs(2),
             "UA",
             false,
-            false,
-            Proxies::system(&TestHooks {
-                proxies: Some(proxies.unwrap_or_default()),
-                ..TestHooks::default()
-            }),
-            TestHooks::default(),
+            true,
+            Proxies::default(),
+            route(&[("www.example.test", 80, port)]),
         );
-        let got = fetch_page(&url.replace("{p}", &p), &opts, &CancelToken::new())
+        let got = fetch_page("http://www.example.test/", &opts, &CancelToken::new())
             .map(|page| (page.url, page.content))
             .map_err(|e| e.to_string());
-        let heads: Vec<String> = server
-            .join()
-            .unwrap()
-            .iter()
-            .map(|h| String::from_utf8_lossy(h).into_owned())
-            .collect();
-        (got, heads, p)
+        (got, heads_text(server))
     };
+    let host = "www.example.test";
 
-    let (got, heads, p) = run(
-        &["HTTP/1.1 302 Found\r\nLocation: /next\r\nContent-Length: 100\r\n\r\n0123456789"],
-        "http://127.0.0.1:{p}/",
-        None,
-    );
+    let (got, heads) =
+        run(&["HTTP/1.1 302 Found\r\nLocation: /next\r\nContent-Length: 100\r\n\r\n0123456789"]);
     assert_eq!(
         got,
         Err("IncompleteRead(10 bytes read, 90 more expected)".to_string())
     );
-    assert_eq!(heads, [head("/", &format!("127.0.0.1:{p}"), "")]);
+    assert_eq!(heads, [ua_head("/", host, "")]);
 
-    let (got, heads, p) = run(
-        &["HTTP/1.1 404 Not Found\r\nContent-Length: 100\r\n\r\n0123456789"],
-        "http://127.0.0.1:{p}/",
-        None,
-    );
+    let (got, heads) = run(&["HTTP/1.1 404 Not Found\r\nContent-Length: 100\r\n\r\n0123456789"]);
     assert_eq!(got, Err("HTTP Error 404: Not Found".to_string()));
-    assert_eq!(heads, [head("/", &format!("127.0.0.1:{p}"), "")]);
+    assert_eq!(heads, [ua_head("/", host, "")]);
 
-    let (got, heads, p) = run(
-        &[
-            "HTTP/1.1 302 Found\r\nLocation: http://127.0.0.1:{p}/next\r\nContent-Length: 0\r\n\r\n",
-            "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok",
-        ],
-        "http://www.example.test/",
-        Some(vec![
-            ("http", "http://us%65r:p%40ss@127.0.0.1:{p}"),
-            ("no", "127.0.0.1"),
-        ]),
-    );
+    let (got, heads) =
+        run(&["HTTP/1.1 300 Multiple\r\nLocation: /next\r\nContent-Length: 0\r\n\r\n"]);
+    assert_eq!(got, Err("HTTP Error 300: Multiple".to_string()));
+    assert_eq!(heads, [ua_head("/", host, "")]);
+
+    let (got, heads) = run(&[
+        "HTTP/1.1 307 Temp  Redirect \r\nURI: /uri\r\nLocation: /loc\r\nContent-Length: 0\r\n\r\n",
+        "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok",
+    ]);
     assert_eq!(
         got,
-        Ok((format!("http://127.0.0.1:{p}/next"), b"ok".to_vec()))
+        Ok(("http://www.example.test/loc".to_string(), b"ok".to_vec()))
     );
+    assert_eq!(heads, [ua_head("/", host, ""), ua_head("/loc", host, "")]);
+}
+
+/// Ruling R9 (deviation 22): a redirect does not carry the
+/// `Proxy-Authorization` of a proxied request. CPython copies it, so a
+/// redirect to a `no_proxy` host would hand the user's proxy credentials
+/// to that server; here only requests that go through the proxy carry
+/// them.
+#[test]
+fn proxy_credentials_stay_with_the_proxy() {
     let auth = "Proxy-Authorization: Basic dXNlcjpwQHNz\r\n";
+    let entries = |direct: &str| {
+        Proxies::system(&TestHooks {
+            proxies: Some(vec![
+                (
+                    "http".to_string(),
+                    "http://us%65r:p%40ss@proxy.test:3128".to_string(),
+                ),
+                ("no".to_string(), direct.to_string()),
+            ]),
+            ..TestHooks::default()
+        })
+    };
+
+    // proxied, then a bypassed host: the origin gets no credentials
+    let (proxy, proxy_heads) = scripted(&[
+        "HTTP/1.1 302 Found\r\nLocation: http://direct.test/next\r\nContent-Length: 0\r\n\r\n",
+    ]);
+    let (origin, origin_heads) = scripted(&["HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok"]);
+    let opts = fetch_options(
+        Duration::from_secs(2),
+        "UA",
+        false,
+        true,
+        entries("direct.test"),
+        route(&[("proxy.test", 3128, proxy), ("direct.test", 80, origin)]),
+    );
+    let page = fetch_page("http://www.example.test/", &opts, &CancelToken::new()).unwrap();
     assert_eq!(
-        heads,
+        (page.url.as_str(), page.content.as_slice()),
+        ("http://direct.test/next", b"ok".as_slice())
+    );
+    assert_eq!(
+        heads_text(proxy_heads),
+        [ua_head(
+            "http://www.example.test/",
+            "www.example.test",
+            auth
+        )]
+    );
+    assert_eq!(
+        heads_text(origin_heads),
+        [ua_head("/next", "direct.test", "")]
+    );
+
+    // proxied, then proxied again: the proxy gets them both times
+    let (proxy, proxy_heads) = scripted(&[
+        "HTTP/1.1 302 Found\r\nLocation: http://other.test/next\r\nContent-Length: 0\r\n\r\n",
+        "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok",
+    ]);
+    let opts = fetch_options(
+        Duration::from_secs(2),
+        "UA",
+        false,
+        true,
+        entries("direct.test"),
+        route(&[("proxy.test", 3128, proxy)]),
+    );
+    let page = fetch_page("http://www.example.test/", &opts, &CancelToken::new()).unwrap();
+    assert_eq!(page.url, "http://other.test/next");
+    assert_eq!(
+        heads_text(proxy_heads),
         [
-            head("http://www.example.test/", "www.example.test", auth),
-            head("/next", &format!("127.0.0.1:{p}"), auth),
+            ua_head("http://www.example.test/", "www.example.test", auth),
+            ua_head("http://other.test/next", "other.test", auth),
         ]
     );
+}
 
-    let (got, heads, p) = run(
-        &["HTTP/1.1 300 Multiple\r\nLocation: /next\r\nContent-Length: 0\r\n\r\n"],
-        "http://127.0.0.1:{p}/",
-        None,
+/// `ProxyHandler.proxy_open` parses the scheme's proxy URL before its
+/// bypass check, so a malformed one fails a bypassed host too; a URL with
+/// no host fails on `do_request_` first (texts from CPython 3.12.16).
+#[test]
+fn malformed_proxy_fails_bypassed_hosts() {
+    let (listener, port) = idle_listener();
+    let proxies = Proxies::system(&TestHooks {
+        proxies: Some(vec![
+            ("http".to_string(), "http:/x".to_string()),
+            ("no".to_string(), "www.example.test".to_string()),
+        ]),
+        ..TestHooks::default()
+    });
+    let opts = fetch_options(
+        Duration::from_secs(1),
+        "UA",
+        false,
+        true,
+        proxies,
+        route(&[("www.example.test", 80, port)]),
     );
-    assert_eq!(got, Err("HTTP Error 300: Multiple".to_string()));
-    assert_eq!(heads, [head("/", &format!("127.0.0.1:{p}"), "")]);
-
-    let (got, heads, p) = run(
-        &[
-            "HTTP/1.1 307 Temp  Redirect \r\nURI: /uri\r\nLocation: /loc\r\nContent-Length: 0\r\n\r\n",
-            "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok",
-        ],
-        "http://127.0.0.1:{p}/",
-        None,
-    );
+    let err = fetch_page("http://www.example.test/", &opts, &CancelToken::new()).unwrap_err();
+    assert_eq!(err.to_string(), "proxy URL with no authority: 'http:/x'");
+    let err = fetch_page("http:///path", &opts, &CancelToken::new()).unwrap_err();
+    assert_eq!(err.to_string(), "<urlopen error no host given>");
     assert_eq!(
-        got,
-        Ok((format!("http://127.0.0.1:{p}/loc"), b"ok".to_vec()))
+        listener.accept().map(|_| ()).unwrap_err().kind(),
+        ErrorKind::WouldBlock
     );
-    let host = format!("127.0.0.1:{p}");
-    assert_eq!(heads, [head("/", &host, ""), head("/loc", &host, "")]);
+}
+
+/// Serves `302 Location: /r<n+1>` with a 4-byte body sent one byte per
+/// `every`, on every connection, until dropped.
+fn dripping_redirects(every: Duration) -> (u16, Arc<AtomicBool>) {
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let stop = Arc::new(AtomicBool::new(false));
+    let s = stop.clone();
+    thread::spawn(move || {
+        let mut n = 0;
+        while !s.load(Ordering::Relaxed) {
+            let Ok((mut tcp, _)) = listener.accept() else {
+                thread::sleep(Duration::from_millis(10));
+                continue;
+            };
+            tcp.set_nonblocking(false).unwrap();
+            read_head(&mut tcp);
+            n += 1;
+            let head =
+                format!("HTTP/1.1 302 Found\r\nLocation: /r{n}\r\nContent-Length: 4\r\n\r\n");
+            if tcp.write_all(head.as_bytes()).is_err() {
+                continue;
+            }
+            for _ in 0..4 {
+                thread::sleep(every);
+                if s.load(Ordering::Relaxed) || tcp.write_all(b"x").is_err() {
+                    break;
+                }
+            }
+        }
+    });
+    (port, stop)
+}
+
+/// Ruling R10 (deviation 4): one fetch ends at 12 x `timeout`, every
+/// redirect included. Each hop here takes about 4 x 250 ms, under the
+/// 300 ms socket timeout per read and the 1.2 s hop ceiling, so only the
+/// 3.6 s fetch ceiling stops the chain, mid-body: `timed out`.
+#[test]
+fn whole_fetch_ceiling() {
+    let timeout = Duration::from_millis(300);
+    let (port, stop) = dripping_redirects(Duration::from_millis(250));
+    let opts = fetch_options(
+        timeout,
+        "UA",
+        false,
+        true,
+        Proxies::default(),
+        route(&[("www.example.test", 80, port)]),
+    );
+    let start = Instant::now();
+    let err = fetch_page("http://www.example.test/r0", &opts, &CancelToken::new()).unwrap_err();
+    let elapsed = start.elapsed();
+    stop.store(true, Ordering::Relaxed);
+    let ceiling = timeout * 12;
+    assert_eq!(err, FetchError::Raw("timed out".to_string()));
+    assert!(
+        elapsed >= ceiling - Duration::from_millis(50),
+        "{elapsed:?}"
+    );
+    assert!(
+        elapsed <= ceiling + Duration::from_millis(200),
+        "{elapsed:?}"
+    );
+}
+
+#[test]
+fn fetch_options_debug_hides_proxy_credentials() {
+    let proxies = Proxies::system(&TestHooks {
+        proxies: Some(vec![(
+            "https".to_string(),
+            "http://user:s3cret@proxy.test:3128".to_string(),
+        )]),
+        ..TestHooks::default()
+    });
+    let opts = fetch_options(
+        Duration::from_secs(1),
+        "UA",
+        false,
+        true,
+        proxies,
+        TestHooks::default(),
+    );
+    let text = format!("{opts:?}");
+    assert!(
+        !text.contains("s3cret") && !text.contains("user:"),
+        "{text}"
+    );
+    assert!(text.contains("http://***@proxy.test:3128"), "{text}");
+    let hop = Hop {
+        url: "http://www.example.test/".to_string(),
+        headers: Vec::new(),
+        verify: false,
+        guarded: true,
+        proxy: Some("http://user:s3cret@proxy.test:3128".to_string()),
+    };
+    assert!(!format!("{hop:?}").contains("s3cret"));
 }

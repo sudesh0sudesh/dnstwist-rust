@@ -11,6 +11,7 @@
 use super::super::CancelToken;
 use super::super::net::{ConnectError, connect_host, deadline_after};
 use super::super::options::TestHooks;
+use super::super::proxy::redact_userinfo;
 use super::response::{self, BODY_CAP, Framing, ReadFail};
 use super::wire::{IoFail, Wire};
 use crate::py::{encode_error, os_error_text, py_bytes_repr, py_int, py_lower, py_repr, strip};
@@ -55,8 +56,9 @@ impl fmt::Display for FetchError {
 
 impl std::error::Error for FetchError {}
 
-/// One request of a page fetch.
-#[derive(Clone, Debug)]
+/// One request of a page fetch. `Debug` hides the proxy URL's user and
+/// password.
+#[derive(Clone)]
 pub struct Hop {
     /// The URL, as given to `urllib.request.Request`.
     pub url: String,
@@ -70,6 +72,18 @@ pub struct Hop {
     /// The proxy URL `ProxyHandler` picked for this URL (its bypass
     /// already applied), if any.
     pub proxy: Option<String>,
+}
+
+impl fmt::Debug for Hop {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Hop")
+            .field("url", &self.url)
+            .field("headers", &self.headers)
+            .field("verify", &self.verify)
+            .field("guarded", &self.guarded)
+            .field("proxy", &self.proxy.as_deref().map(redact_userinfo))
+            .finish()
+    }
 }
 
 /// A response whose body has been read.
@@ -106,7 +120,8 @@ pub struct OpenResponse {
     pub(crate) url: String,
     /// `req.headers` after `ProxyHandler` (capitalised names, a
     /// `Proxy-authorization` it added included): what
-    /// `HTTPRedirectHandler.redirect_request` copies to the next request.
+    /// `HTTPRedirectHandler.redirect_request` copies to the next request
+    /// (`fetch_page` drops that `Proxy-authorization`, deviation 22).
     pub(crate) request_headers: Vec<(String, String)>,
     wire: Wire,
     framing: Framing,
@@ -163,7 +178,20 @@ pub fn http_open(
     hooks: &TestHooks,
     cancel: &CancelToken,
 ) -> Result<OpenResponse, FetchError> {
+    http_open_until(hop, timeout, None, hooks, cancel)
+}
+
+/// [`http_open`], also ending at `deadline` when that comes before the
+/// hop's own 4 x `timeout` ceiling (`fetch_page`'s whole-fetch ceiling).
+pub(crate) fn http_open_until(
+    hop: &Hop,
+    timeout: Duration,
+    deadline: Option<Instant>,
+    hooks: &TestHooks,
+    cancel: &CancelToken,
+) -> Result<OpenResponse, FetchError> {
     let ceiling = deadline_after(Instant::now(), timeout.saturating_mul(4));
+    let ceiling = deadline.map_or(ceiling, |d| d.min(ceiling));
     let mut req = Request::new(&hop.url)?;
     if req.host.as_deref().is_some_and(|h| !h.is_ascii()) {
         return Err(FetchError::Url("non-ASCII host not supported".to_string()));

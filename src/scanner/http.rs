@@ -21,6 +21,7 @@ mod response;
 mod wire;
 
 use super::CancelToken;
+use super::net::deadline_after;
 use super::options::TestHooks;
 use super::proxy::Proxies;
 use super::py_word::{caseless_eq, is_word};
@@ -30,11 +31,12 @@ pub use client::{FetchError, Hop, OpenResponse, Response, http_get, http_open};
 pub(crate) use client::{ProxyEndpoint, get_hostport, proxy_endpoint};
 use response::BODY_CAP;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// The options of one page fetch: upstream's `UrlOpener` arguments.
+/// `Debug` hides the proxy URLs' user and password.
 #[non_exhaustive]
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct FetchOptions {
     /// Each socket operation's timeout, as Python's socket timeout
     /// (`REQUEST_TIMEOUT_HTTP`); each hop also ends at 4 x this
@@ -52,6 +54,18 @@ pub struct FetchOptions {
     /// `getproxies()` and `proxy_bypass()`.
     pub(crate) proxies: Arc<Proxies>,
     pub(crate) hooks: TestHooks,
+}
+
+impl std::fmt::Debug for FetchOptions {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("FetchOptions")
+            .field("timeout", &self.timeout)
+            .field("useragent", &self.useragent)
+            .field("verify", &self.verify)
+            .field("guarded", &self.guarded)
+            .field("proxies", &self.proxies)
+            .finish_non_exhaustive()
+    }
 }
 
 impl FetchOptions {
@@ -109,6 +123,10 @@ pub struct Page {
     pub normalized_content: Vec<u8>,
 }
 
+/// The whole fetch (every redirect and meta refresh) ends at this many
+/// times `timeout` (deviation 4): 60 s at the default 5 s.
+const FETCH_CEILING_TIMEOUTS: u32 = 12;
+
 /// Upstream follows meta refreshes without limit; the port follows at
 /// most 8 (deviation 7), so a page fetches at most 9 URLs.
 const MAX_META_REFRESHES: usize = 8;
@@ -129,18 +147,27 @@ const INF_MSG: &str = "The HTTP server returned a redirect error that would lead
 /// opts.useragent}, verify=opts.verify)`: the page at `url`, after urllib's
 /// redirects, gzip and meta refreshes. `Display` of the error is the
 /// `str(e)` upstream logs.
+///
+/// Each hop ends at 4 x `timeout`, and the whole fetch at 12 x `timeout`
+/// (deviation 4); past either, the hop fails as a socket timeout does at
+/// that point (`<urlopen error timed out>` while connecting, `timed out`
+/// after).
 pub fn fetch_page(
     url: &str,
     opts: &FetchOptions,
     cancel: &CancelToken,
 ) -> Result<Page, FetchError> {
+    let deadline = deadline_after(
+        Instant::now(),
+        opts.timeout.saturating_mul(FETCH_CEILING_TIMEOUTS),
+    );
     let headers = opener_headers(&opts.useragent);
     let mut url = url.to_string();
     let mut refreshes = 0;
     loop {
-        let (final_url, code, body) = urlopen(&url, &headers, opts, cancel)?;
+        let (final_url, code, body) = urlopen(&url, &headers, opts, deadline, cancel)?;
         let content = if body.starts_with(GZIP_MAGIC) {
-            gzip::decompress(&body, BODY_CAP)?
+            gzip::decompress(&body, BODY_CAP, cancel)?
         } else {
             body
         };
@@ -166,7 +193,7 @@ pub fn fetch_page(
 
 /// `gzip.decompress(data)` within the 16 MiB cap (tests only).
 pub fn gzip_decompress(data: &[u8]) -> Result<Vec<u8>, FetchError> {
-    gzip::decompress(data, BODY_CAP)
+    gzip::decompress(data, BODY_CAP, &CancelToken::new())
 }
 
 /// `http_headers` (L276-283) for `headers={'user-agent': useragent}`.
@@ -191,6 +218,7 @@ fn urlopen(
     url: &str,
     headers: &[(String, String)],
     opts: &FetchOptions,
+    deadline: Instant,
     cancel: &CancelToken,
 ) -> Result<(String, u16, Vec<u8>), FetchError> {
     let mut url = url.to_string();
@@ -201,7 +229,7 @@ fn urlopen(
         if cancel.is_cancelled() {
             return Err(FetchError::Cancelled);
         }
-        let open = open_hop(&url, headers, opts, cancel)?;
+        let open = open_hop(&url, headers, opts, deadline, cancel)?;
         // `HTTPErrorProcessor`: anything but 2xx goes to the error handlers
         if (200..300).contains(&open.code) {
             let (r_url, code) = (open.url.clone(), open.code);
@@ -227,11 +255,24 @@ fn open_hop(
     url: &str,
     headers: Vec<(String, String)>,
     opts: &FetchOptions,
+    deadline: Instant,
     cancel: &CancelToken,
 ) -> Result<OpenResponse, FetchError> {
     let (scheme, host) = client::scheme_and_host(url)?;
     if scheme == "ftp" {
         return Err(FetchError::Url("ftp not supported".to_string()));
+    }
+    // `proxy_open` parses the scheme's proxy URL before its bypass check,
+    // so a malformed one fails a bypassed host too. `do_request_` runs
+    // before it (`no host given` comes first), and a non-ASCII host is
+    // refused first (deviation 22); `http_open` raises both.
+    if let Some(proxy) = opts.proxies.for_scheme_no_bypass(&scheme)
+        && matches!(scheme.as_str(), "http" | "https")
+        && host
+            .as_deref()
+            .is_some_and(|h| !h.is_empty() && h.is_ascii())
+    {
+        proxy_endpoint(proxy)?;
     }
     let proxy = opts
         .proxies
@@ -244,7 +285,7 @@ fn open_hop(
         guarded: opts.guarded,
         proxy,
     };
-    http_open(&hop, opts.timeout, &opts.hooks, cancel)
+    client::http_open_until(&hop, opts.timeout, Some(deadline), &opts.hooks, cancel)
 }
 
 /// The request a redirect leads to.
@@ -281,12 +322,20 @@ fn redirect(
     let newurl = quote_latin1(&urlunparse(&parts), PUNCTUATION).map_err(FetchError::Raw)?;
     let newurl = urljoin(&open.url, &newurl).map_err(FetchError::Raw)?;
 
-    // `redirect_request`
+    // `redirect_request`. Unlike CPython, the `Proxy-authorization` that
+    // `ProxyHandler` added to this request is not copied (deviation 22):
+    // the next hop's own proxy step adds it when that hop goes through a
+    // proxy, so a bypassed host never sees the credentials.
     let target = newurl.replace(' ', "%20");
     let headers = open
         .request_headers
         .iter()
-        .filter(|(k, _)| !matches!(py_lower(k).as_str(), "content-length" | "content-type"))
+        .filter(|(k, _)| {
+            !matches!(
+                py_lower(k).as_str(),
+                "content-length" | "content-type" | "proxy-authorization"
+            )
+        })
         .cloned()
         .collect();
     // `Request(newurl, ...)` raises here when the URL has no type

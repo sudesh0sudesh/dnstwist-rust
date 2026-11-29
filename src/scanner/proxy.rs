@@ -21,12 +21,40 @@ use crate::py::{py_lower, strip};
 const SCUTIL_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(2);
 
 /// What `urllib.request.getproxies()` returned, and where `proxy_bypass()`
-/// looks.
-#[derive(Clone, Debug, Default)]
+/// looks. `Debug` hides the user and password of the proxy URLs.
+#[derive(Clone, Default)]
 pub struct Proxies {
     /// Scheme → proxy URL, in Python dict order.
     entries: Vec<(String, String)>,
     bypass: Bypass,
+}
+
+impl std::fmt::Debug for Proxies {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let entries: Vec<(&str, String)> = self
+            .entries
+            .iter()
+            .map(|(k, v)| (k.as_str(), redact_userinfo(v)))
+            .collect();
+        f.debug_struct("Proxies")
+            .field("entries", &entries)
+            .field("bypass", &self.bypass)
+            .finish()
+    }
+}
+
+/// `url` with the userinfo of its authority (everything before the last
+/// `@`) replaced by `***`, for `Debug` output: proxy URLs can carry
+/// credentials.
+pub(crate) fn redact_userinfo(url: &str) -> String {
+    let start = url.find("://").map_or(0, |i| i + 3);
+    let end = url[start..]
+        .find(['/', '?', '#'])
+        .map_or(url.len(), |i| start + i);
+    match url[start..end].rfind('@') {
+        Some(at) => format!("{}***{}", &url[..start], &url[start + at..]),
+        None => url.to_string(),
+    }
 }
 
 /// Where `proxy_bypass(host)` looks: the `no` entry when the environment
@@ -778,5 +806,28 @@ mod tests {
         let text = "<dictionary> {\n  ExceptionsList : <array> {\n    0 :\n  }\n}\n";
         let (_, settings) = parse_scutil(text).unwrap();
         assert_eq!(settings.exceptions, [""]);
+    }
+
+    #[test]
+    fn debug_hides_proxy_credentials() {
+        assert_eq!(
+            redact_userinfo("http://us%65r:s3cret@proxy.test:3128/p@th"),
+            "http://***@proxy.test:3128/p@th"
+        );
+        assert_eq!(redact_userinfo("user:pw@proxy.test:1"), "***@proxy.test:1");
+        assert_eq!(
+            redact_userinfo("http://proxy.test:1"),
+            "http://proxy.test:1"
+        );
+        let proxies = Proxies::from_parts(
+            &[(
+                "http_proxy".to_string(),
+                "http://user:s3cret@proxy.test:3128".to_string(),
+            )],
+            None,
+        );
+        let text = format!("{proxies:?}");
+        assert!(!text.contains("s3cret") && !text.contains("user"), "{text}");
+        assert!(text.contains("http://***@proxy.test:3128"), "{text}");
     }
 }
