@@ -32,12 +32,12 @@ It comes as a cancellable, streaming library `Scanner` plus `run(Options)`. The 
 
 ## Global Constraints
 
-- Upstream reference: dnstwist `341395377f40761fe4152f43fd18eea757b6069a`, Scanner L899-1168, `run()` L1250-1626, `Whois` L193-271, `_debug` L48-53, tunables L143-153. The full-install venv pins dnspython 2.9.2, geoip2 5.4.0 and maxminddb 3.3.0, under Python 3.12.16, **without** `httpx`.
+- Upstream reference: dnstwist `341395377f40761fe4152f43fd18eea757b6069a`, Scanner L899-1168, `run()` L1250-1626, `Whois` L193-271, `_debug` L48-53, tunables L143-153. The full-install venv pins dnspython 2.9.2, geoip2 5.4.0 and maxminddb 3.3.0, under Python 3.12.16, **without** the `doh` extra (`httpx2`, `h2`).
 - No async runtime inside the library. The API is blocking and owns its threads. It is cancellable and re-entrant, with no global mutable state: the WHOIS cache, the RDAP bootstrap and the GeoIP reader are per run.
 - Library code never prints. Only `src/main.rs` and `src/cli/` write to stdout and stderr. Debug messages reach the CLI through a callback.
 - **Tunables** are parsed as L143-153 does: Python `float()`/`int()` semantics, with fallback to the default on a parse error. Defaults are `REQUEST_TIMEOUT_DNS`=2.5, `REQUEST_RETRIES_DNS`=2, `REQUEST_TIMEOUT_HTTP`=5, `REQUEST_TIMEOUT_SMTP`=5 and `WEBDRIVER_PAGELOAD_TIMEOUT`=12.0. Library callers can override them per call.
 - **Deviations used here** (spec numbering): 1, 4, 6, 7, 9, 11, 13, 15, plus these new ones, added to the spec in Task 2 (16), Task 5 (20) and Task 12 (17-19):
-  - **16.** DoH nameservers work as in dnspython 2.9.2 *with* `httpx` installed (POST `application/dns-message`, ID 0). Error mapping follows `_Resolution.query_result`: `FormError`, `EOFError`, `OSError` and `NotImplementedError` remove the server, while other errors (e.g. a non-200 HTTP status, which raises `ValueError`) keep it. The pinned full install lacks `httpx`, so upstream DoH never answers.
+  - **16.** DoH nameservers work as in dnspython 2.9.2 *with* its `doh` extra (`httpx2`, `h2`) installed: POST `application/dns-message` carrying the attempt's random query ID (only dnspython's HTTP/3 and QUIC paths reset it to 0). Error mapping follows `_Resolution.query_result`: `FormError`, `EOFError`, `OSError` and `NotImplementedError` remove the server, while other errors keep it; in particular a non-2xx HTTP status (which raises `ValueError`) keeps the server. The ureq client's inherent request-shape differences: HTTP/1.1 only (no h2), its own User-Agent, no Accept-Encoding, the DoH URL host resolved via the system resolver (getaddrinfo) rather than a fresh dnspython Resolver, and a 65535-byte response body cap (larger → `FormError`). The pinned full install lacks `httpx2`/`h2`, so upstream DoH never answers.
   - **17.** When `dns_mx[0]` is `''` (null MX `0 .`), the SMTP banner and mxcheck are skipped. Upstream's `connect(('', 25))` reaches the *local* host and reports the local mail server as the candidate's.
   - **18.** When no nameservers are configured (empty or missing `/etc/resolv.conf` and no `--nameservers`), the scan fails with an error. Upstream workers die with `NoResolverConfiguration` and the main loop spins forever.
   - **19.** `DEBUG` output text differs. Upstream prints `<file>:<line> <msg>`; the port prints `dnstwist-rust: <msg>`. Non-finite or negative timeout tunables fall back to the defaults instead of crashing later.
@@ -179,7 +179,7 @@ Do **not** salvage `src/lookup/banner.rs`.
   - `merge_rrsets` on two A RRsets for `X.test.`/`x.test.` with a repeated `1.2.3.4` gives one rrset `[1.2.3.4, 5.6.7.8]`;
   - **UDP:** a closed port (ICMP unreachable) gives `Timeout`, **not** `Os`. A datagram from the wrong source, a malformed packet, or a mismatched ID or question is ignored until the matching reply. A matching reply with TC gives `Truncated`.
   - **TCP:** framing round-trips. A mismatched ID gives `FormError`.
-  - **DoH:** a POST to a local HTTP fake has `content-type: application/dns-message` and ID 0, matching the request shape in dnspython's `https()`. Non-200 gives `Http(code)`.
+  - **DoH:** a POST to a local HTTP fake has `content-type: application/dns-message` and the attempt's random ID (echoed by the accepted reply), matching the request shape in dnspython's `https()`. Non-2xx gives `Http(code)`.
   - cancel during a 2 s silent wait returns `Cancelled` within 200 ms;
   - a byte-dripping TCP server is cut off at 4× the timeout.
 - [ ] **Step 2: Run** `cargo test --test dns_wire`. Expected: FAIL.

@@ -10,13 +10,17 @@
 //! - **TCP** is `dns.query.tcp`: 2-byte length framing, EOF is `Eof`, a
 //!   reply that does not parse or does not answer the query is
 //!   `FormError` (`BadResponse`). There is no truncation check over TCP.
-//! - **DoH** is `dns.query.https` with `httpx` installed (deviation 16):
-//!   POST `application/dns-message`, ID 0, any status outside 200-299 is
-//!   `Http(status)`.
+//! - **DoH** is `dns.query.https` as dnspython 2.9.2 runs it with its
+//!   `doh` extra (`httpx2`, `h2`) installed (deviation 16): POST
+//!   `application/dns-message` carrying the attempt's random ID (only
+//!   dnspython's HTTP/3 and QUIC paths reset it to 0), and any status
+//!   outside 200-299 is `Http(status)`. The ureq client differs in shape:
+//!   HTTP/1.1 only, its own User-Agent, no Accept-Encoding, the URL host
+//!   resolved by the system resolver, and a 65535-byte body cap.
 //!
 //! UDP and TCP use one absolute expiration, `timeout` after the start, as
 //! dnspython does, so a byte-dripping server is cut off at `timeout`. DoH
-//! applies `timeout` per connect, read and write like httpx, under the
+//! applies `timeout` per connect, read and write like httpx2, under the
 //! deviation-4 ceiling of 4x `timeout` for the whole request. No transport
 //! falls back to another: retrying over TCP is the resolver's decision.
 
@@ -59,7 +63,7 @@ pub enum TransportError {
     NotImplemented,
     /// A DoH reply outside 200-299 (`ValueError` in dnspython), or `0`
     /// when the request failed without an HTTP status (connect, TLS or
-    /// protocol error). httpx raises neither as `OSError`, so the
+    /// protocol error). httpx2 raises neither as `OSError`, so the
     /// resolver keeps the server.
     Http(u16),
     /// The cancel token fired.
@@ -68,8 +72,8 @@ pub enum TransportError {
 
 /// Sends `query` to `ns` and returns the reply that answers it.
 ///
-/// The query is sent with a fresh random ID from `getrandom` (dnspython's
-/// `set_random_id()` before each attempt), or ID 0 over DoH. `tcp` picks
+/// The query is sent with a fresh random ID from `getrandom`, over every
+/// transport (dnspython's `set_random_id()` before each attempt). `tcp` picks
 /// TCP for a Do53 server and is ignored for DoH. `timeout` is the
 /// per-attempt timeout; `cancel` is checked at least every 100 ms.
 pub fn exchange(
@@ -125,7 +129,7 @@ fn exchange_with(
             if !scheme_ok {
                 return Err(TransportError::NotImplemented);
             }
-            query.metadata.id = 0;
+            query.metadata.id = random_id()?;
             let bytes = query.to_vec().map_err(|_| TransportError::FormError)?;
             let ceiling = net::deadline_after(start, timeout.saturating_mul(4));
             doh_exchange(url, bytes, &query, timeout, ceiling, cancel, allow_http)
@@ -194,7 +198,8 @@ fn udp_exchange(
             }
         })
         .map_err(waited)?;
-        // `_matches_destination(..., ignore_unexpected=True)`.
+        // `_matches_destination(..., ignore_unexpected=True)`; its multicast
+        // destination exemption is not ported (no multicast nameservers).
         if from != addr {
             continue;
         }
@@ -310,7 +315,7 @@ fn doh_exchange(
 
 /// One blocking POST, shaped like dnspython's `https()` request: headers
 /// `accept` and `content-type: application/dns-message` plus the length;
-/// no redirects and no proxy from the environment (httpx ignores both with
+/// no redirects and no proxy from the environment (httpx2 ignores both with
 /// dnspython's custom transport).
 fn doh_request(
     url: &str,

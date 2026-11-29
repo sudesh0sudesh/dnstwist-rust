@@ -372,7 +372,8 @@ pub fn dns_reply(table: &DnsTable, data: &[u8], tcp: bool) -> DnsReply {
         // to_wire() then renders up to the request payload (TooBig = no reply).
         enc.buf
             .extend_from_slice(&[0, 0, 41, 0x20, 0, 0, 0, 0, 0, 0, 0]);
-        max_size = usize::from(edns.max_payload());
+        // Message.to_wire clamps the size to 512..=65535.
+        max_size = usize::from(edns.max_payload()).clamp(512, 65535);
     }
     if enc.buf.len() <= max_size {
         reply.wire = Some(enc.buf);

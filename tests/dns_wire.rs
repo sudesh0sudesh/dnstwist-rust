@@ -518,36 +518,53 @@ fn doh_table() -> DnsTable {
 }
 
 #[test]
-fn doh_posts_dns_message_with_id_zero() {
+fn doh_posts_dns_message_with_the_attempts_random_id() {
     let table = doh_table();
     let http = FakeHttp::start(move |req| {
         let wire = dns_reply(&table, &req.body, true).wire.unwrap();
         HttpReply::Bytes(http_response(200, "OK", "application/dns-message", &wire))
     });
     let url = format!("http://{}/dns-query", http.addr);
-    let got = exchange_allow_http(
-        &NsAddr::Doh(url),
-        &query("a.test.", RecordType::A),
-        false,
-        Duration::from_secs(2),
-        &CancelToken::new(),
-    )
-    .unwrap();
-    assert_eq!(a_values(&got), ["192.0.2.9"]);
+    // The caller's query has ID 0; each attempt gets its own random ID
+    // (dnspython's set_random_id(); https() never resets it to 0).
+    let q = query("a.test.", RecordType::A);
+    assert_eq!(q.metadata.id, 0);
+    let mut reply_ids = Vec::new();
+    for _ in 0..3 {
+        let got = exchange_allow_http(
+            &NsAddr::Doh(url.clone()),
+            &q,
+            false,
+            Duration::from_secs(2),
+            &CancelToken::new(),
+        )
+        .unwrap();
+        assert_eq!(a_values(&got), ["192.0.2.9"]);
+        reply_ids.push(got.metadata.id);
+    }
     let reqs = http.requests();
-    assert_eq!(reqs.len(), 1);
-    let req = &reqs[0];
-    assert_eq!(req.method, "POST");
-    assert_eq!(req.target, "/dns-query");
-    assert_eq!(req.header("content-type"), Some("application/dns-message"));
-    assert_eq!(req.header("accept"), Some("application/dns-message"));
-    assert_eq!(
-        req.header("content-length"),
-        Some(req.body.len().to_string().as_str())
+    assert_eq!(reqs.len(), 3);
+    let mut sent_ids = Vec::new();
+    for req in &reqs {
+        assert_eq!(req.method, "POST");
+        assert_eq!(req.target, "/dns-query");
+        assert_eq!(req.header("content-type"), Some("application/dns-message"));
+        assert_eq!(req.header("accept"), Some("application/dns-message"));
+        assert_eq!(
+            req.header("content-length"),
+            Some(req.body.len().to_string().as_str())
+        );
+        let sent = Message::from_vec(&req.body).unwrap();
+        assert_eq!(sent.queries, q.queries);
+        sent_ids.push(sent.metadata.id);
+    }
+    // The reply that was accepted echoes the ID each request carried.
+    assert_eq!(reply_ids, sent_ids);
+    // Three fresh 16-bit IDs are all equal with probability 2^-32.
+    assert!(
+        sent_ids.iter().any(|&id| id != sent_ids[0]),
+        "IDs are not random: {sent_ids:?}"
     );
-    let sent = Message::from_vec(&req.body).unwrap();
-    assert_eq!(sent.metadata.id, 0);
-    assert_eq!(sent.queries, query("a.test.", RecordType::A).queries);
 }
 
 #[test]

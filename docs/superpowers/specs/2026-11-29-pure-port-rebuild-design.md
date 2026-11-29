@@ -595,21 +595,29 @@ Kept short and listed in the README:
     with "invalid nameserver".
 14. `--psl-file FILE` (opt-in) replaces the embedded suffix list for the
     run. Without it, behaviour is unchanged.
-16. DoH nameservers work as in dnspython 2.9.2 *with* `httpx` installed
-    (POST `application/dns-message`, ID 0). Error mapping follows
-    `_Resolution.query_result`: `FormError`, `EOFError`, `OSError` and
-    `NotImplementedError` remove the server, while other errors (e.g. a
-    non-200 HTTP status, which raises `ValueError`) keep it. The pinned
-    full install lacks `httpx`, so upstream DoH never answers.
+16. DoH nameservers work as in dnspython 2.9.2 *with* its `doh` extra
+    (`httpx2`, `h2`) installed: POST `application/dns-message` carrying
+    the attempt's random query ID (dnspython sets a fresh ID before every
+    attempt and its HTTP/1.1 and HTTP/2 path never resets it to 0). Error
+    mapping follows `_Resolution.query_result`: `FormError`, `EOFError`,
+    `OSError` and `NotImplementedError` remove the server, while other
+    errors keep it; in particular a non-2xx HTTP status (which raises
+    `ValueError`) keeps the server. The pinned full install lacks
+    `httpx2`/`h2`, so upstream DoH never answers.
     - Any status outside 200-299 is an HTTP error, as `https()` checks.
     - Connect, TLS and protocol failures and timeouts keep the server too:
-      httpx raises them as its own exceptions, not as `OSError`.
+      httpx2 raises them as its own exceptions, not as `OSError`.
     - A reply that does not parse or does not answer the query is a
       `FormError` (dnspython's `BadResponse`), which removes the server.
-    - `timeout` applies per connect, read and write, as httpx applies it;
+    - `timeout` applies per connect, read and write, as httpx2 applies it;
       the whole request is capped at 4× `timeout` (deviation 4).
-    - Redirects and proxy environment variables are ignored, as httpx
+    - Redirects and proxy environment variables are ignored, as httpx2
       ignores them under dnspython's own transport.
+    - The port's HTTP client (ureq) differs from httpx2 in request shape:
+      HTTP/1.1 only (no h2); its own User-Agent; no Accept-Encoding; the
+      DoH URL's host is resolved by the system resolver (getaddrinfo)
+      rather than a fresh dnspython `Resolver`; and the response body is
+      capped at 65535 bytes (a larger body is a `FormError`).
 
 ### Improvements beyond upstream (agreed 2026-11-29)
 
