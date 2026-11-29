@@ -47,7 +47,7 @@ fn first_difference(a: &str, b: &str) -> String {
 fn cli_matches_python() {
     let ph = Placeholders::new("golden");
     let cases = fixtures();
-    assert_eq!(cases.len(), 69);
+    assert_eq!(cases.len(), 72);
     let mut failures = Vec::new();
     for (name, case) in &cases {
         assert_eq!(case["argv0"], "dnstwist");
@@ -61,7 +61,7 @@ fn cli_matches_python() {
             .as_object()
             .unwrap()
             .iter()
-            .map(|(k, v)| (k.clone(), v.as_str().unwrap().to_string()))
+            .map(|(k, v)| (k.clone(), ph.subst(v.as_str().unwrap())))
             .collect();
         // `-o {EXISTING}` must find the file there on every run.
         fs::write(ph.subst("{EXISTING}"), b"").unwrap();
@@ -239,4 +239,45 @@ fn other_formats_are_not_available_yet() {
         (got.exit, got.stdout.as_str(), got.stderr.as_str()),
         (1, "", "error: scanning is not available yet\n")
     );
+}
+
+#[test]
+fn nameservers_accept_ipv6_and_doh_only_as_upstream_regex() {
+    // Deviation 13: IPv6 literals are accepted (upstream rejects them).
+    let run_ns = |ns: &str| {
+        let args: Vec<String> = ["--nameservers", ns, "-f", "list", "x.com"]
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+        invoke(&args, &HashMap::new(), false)
+    };
+    let got = run_ns("1.2.3.4,::1");
+    assert_eq!((got.exit, got.stderr.as_str()), (0, ""));
+    assert!(got.stdout.starts_with("x.com\n"), "{}", got.stdout);
+    let got = run_ns("https://dns.google/dns-query");
+    assert_eq!((got.exit, got.stderr.as_str()), (0, ""));
+    for (given, bad) in [
+        ("https://bad/dns-query", "https://bad/dns-query"),
+        ("dns.google", "dns.google"),
+        ("1.2.3.4,bad", "bad"),
+    ] {
+        let got = run_ns(given);
+        assert_eq!(got.exit, 2, "{bad}");
+        assert!(
+            got.stderr
+                .ends_with(&format!("error: invalid nameserver: {bad}\n")),
+            "{}",
+            got.stderr
+        );
+    }
+}
+
+#[test]
+fn cli_uses_the_library_defaults() {
+    let o = dnstwist::ScanOptions::default();
+    assert_eq!(
+        dnstwist::cli::default_useragent(python_platform()),
+        o.useragent
+    );
+    assert_eq!(default_threads(), o.threads);
 }

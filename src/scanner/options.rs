@@ -297,13 +297,7 @@ mod tests {
     }
 
     #[test]
-    fn cli_uses_the_library_defaults() {
-        let o = ScanOptions::default();
-        assert_eq!(
-            crate::cli::default_useragent(crate::cli::python_platform()),
-            o.useragent
-        );
-        assert_eq!(crate::cli::default_threads(), o.threads);
+    fn default_useragent_uses_the_platform_name() {
         #[cfg(target_pointer_width = "64")]
         assert_eq!(
             useragent_for("darwin"),

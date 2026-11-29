@@ -1,0 +1,20 @@
+{
+ "argv0": "dnstwist",
+ "args": [
+  "-g",
+  "-f",
+  "list",
+  "x.com"
+ ],
+ "env": {
+  "COLUMNS": "80",
+  "GEOLITE2_MMDB": "{MISSING}"
+ },
+ "stdout": "",
+ "stderr": "usage: dnstwist [OPTION]... DOMAIN\ndnstwist: error: missing geoip2 library or database file (check $GEOLITE2_MMDB environment variable)\n",
+ "exit": 2,
+ "machine": {
+  "platform": "darwin",
+  "threads": 16
+ }
+}

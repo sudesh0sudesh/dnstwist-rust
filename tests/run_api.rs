@@ -34,6 +34,16 @@ fn fixture_args(case: &Value, ph: &Placeholders) -> Vec<String> {
         .collect()
 }
 
+/// A fixture's environment with the placeholder paths filled in.
+fn fixture_env(case: &Value, ph: &Placeholders) -> HashMap<String, String> {
+    case["env"]
+        .as_object()
+        .unwrap()
+        .iter()
+        .map(|(k, v)| (k.clone(), ph.subst(v.as_str().unwrap())))
+        .collect()
+}
+
 fn parse(args: &[String]) -> Result<args::Args, String> {
     match args::parse(args, 4, "ua")? {
         Parsed::Args(a) => Ok(*a),
@@ -44,7 +54,6 @@ fn parse(args: &[String]) -> Result<args::Args, String> {
 #[test]
 fn validation_gives_the_cli_usage_errors() {
     let ph = Placeholders::new("run-api");
-    let env = HashMap::new();
     let (mut validated, mut argparse) = (0, 0);
     for (name, case) in fixtures() {
         if case["exit"] != 2 {
@@ -66,7 +75,7 @@ fn validation_gives_the_cli_usage_errors() {
             }
         };
         fs::write(ph.subst("{EXISTING}"), b"").unwrap();
-        let o = options_from_args(&parsed, &env);
+        let o = options_from_args(&parsed, &fixture_env(&case, &ph));
         let got = match validate_pre_output(&o) {
             Err(e) => e.to_string(),
             Ok(prepared) => {
@@ -80,6 +89,11 @@ fn validation_gives_the_cli_usage_errors() {
                     continue;
                 }
                 match validate_post_output(&o, prepared) {
+                    // The CLI words this library error as argparse's.
+                    Err(Error::Scan(ScanError::GeoipDatabase(_))) => {
+                        assert!(parsed.geoip, "{name}");
+                        want.to_string()
+                    }
                     Err(e) => e.to_string(),
                     Ok(_) => panic!("{name}: both steps passed, want {want:?}"),
                 }
@@ -88,13 +102,12 @@ fn validation_gives_the_cli_usage_errors() {
         assert_eq!(got, want, "{name}");
         validated += 1;
     }
-    assert_eq!((validated, argparse), (21, 3));
+    assert_eq!((validated, argparse), (23, 3));
 }
 
 #[test]
 fn run_list_matches_the_cli_list_fixtures() {
     let ph = Placeholders::new("run-list");
-    let env = HashMap::new();
     let mut checked = 0;
     for (name, case) in fixtures() {
         let args = fixture_args(&case, &ph);
@@ -105,7 +118,7 @@ fn run_list_matches_the_cli_list_fixtures() {
         if parsed.output.is_some() {
             continue; // the list went to the `-o` file
         }
-        let o = options_from_args(&parsed, &env);
+        let o = options_from_args(&parsed, &fixture_env(&case, &ph));
         assert_eq!(o.format.as_deref(), Some("list"), "{name}");
         let out = run(&o, &CancelToken::new(), ScanCallbacks::default()).unwrap();
         assert_eq!(out.report, ScanReport::default(), "{name}: no scan");
@@ -117,7 +130,7 @@ fn run_list_matches_the_cli_list_fixtures() {
         assert_eq!(format!("{}\n", Format::new(&rows).list()), stdout, "{name}");
         checked += 1;
     }
-    assert_eq!(checked, 33);
+    assert_eq!(checked, 34);
 }
 
 #[test]

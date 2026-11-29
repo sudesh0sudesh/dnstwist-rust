@@ -1,0 +1,20 @@
+{
+ "argv0": "dnstwist",
+ "args": [
+  "--nameservers",
+  "https://bad/dns-query",
+  "-f",
+  "list",
+  "x.com"
+ ],
+ "env": {
+  "COLUMNS": "80"
+ },
+ "stdout": "",
+ "stderr": "usage: dnstwist [OPTION]... DOMAIN\ndnstwist: error: invalid nameserver: https://bad/dns-query\n",
+ "exit": 2,
+ "machine": {
+  "platform": "darwin",
+  "threads": 16
+ }
+}

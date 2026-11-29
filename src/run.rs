@@ -9,12 +9,11 @@
 //! calling [`validate_post_output`]. Each step stops at the first failed
 //! check, in upstream's order, with upstream's `parser.error` text.
 
-use crate::cli::args::lsh_choice_error;
 use crate::fuzzer::{
     ALL_FUZZERS, Fuzzer, InputError, Permutation, permutations, read_dictionary,
     read_tld_dictionary, sort_permutations,
 };
-use crate::py::{py_lower, read_text_file, strip as py_strip};
+use crate::py::{py_lower, py_repr, read_text_file, strip as py_strip};
 use crate::scanner::ScanReport;
 use crate::scanner::geoip::GeoIp;
 use crate::scanner::{
@@ -26,6 +25,21 @@ use crate::url::Url;
 use std::fmt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+
+const LSH_CHOICES: [&str; 2] = ["ssdeep", "tlsh"];
+
+/// argparse's error for an `--lsh` value outside `choices`, or `None` for
+/// a valid one. The library's validation uses it too: upstream's library
+/// mode turns its keyword arguments into an argv for this parser.
+pub(crate) fn lsh_choice_error(value: &str) -> Option<String> {
+    (!LSH_CHOICES.contains(&value)).then(|| {
+        format!(
+            "argument --lsh: invalid choice: {} (choose from {})",
+            py_repr(value),
+            LSH_CHOICES.join(", ")
+        )
+    })
+}
 
 /// The output formats upstream accepts (`--format`).
 const FORMATS: [&str; 4] = ["cli", "csv", "json", "list"];

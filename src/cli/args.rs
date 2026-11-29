@@ -7,7 +7,8 @@
 //! alternately, left to right, so errors surface in argparse's order.
 
 use crate::VERSION;
-use crate::py::{py_int, strip as py_strip};
+use crate::py::{py_int, py_repr, strip as py_strip};
+use crate::run::lsh_choice_error;
 
 /// Parsed command line. Plan 2 consumes these fields.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -189,7 +190,6 @@ const OPTS: [Opt; 24] = [
 
 const DESCRIPTION: &str = "Domain name permutation engine for detecting homograph phishing attacks, \
                            typosquatting, fraud and brand impersonation.";
-const LSH_CHOICES: [&str; 2] = ["ssdeep", "tlsh"];
 
 /// `_option_string_actions` in insertion order: each option's strings,
 /// short first.
@@ -324,87 +324,9 @@ fn option_tuples(arg: &str) -> Vec<OptTuple> {
     out
 }
 
-/// Python `str.isprintable` for one character, as far as it can be told
-/// without the Unicode database: unassigned code points other than the
-/// noncharacters count as printable.
-fn py_printable(c: char) -> bool {
-    if c == ' ' {
-        return true;
-    }
-    let cp = c as u32;
-    let format = matches!(
-        cp,
-        0xad | 0x600..=0x605
-            | 0x61c
-            | 0x6dd
-            | 0x70f
-            | 0x890..=0x891
-            | 0x8e2
-            | 0x180e
-            | 0x200b..=0x200f
-            | 0x202a..=0x202e
-            | 0x2060..=0x2064
-            | 0x2066..=0x206f
-            | 0xfeff
-            | 0xfff9..=0xfffb
-            | 0x110bd
-            | 0x110cd
-            | 0x13430..=0x1343f
-            | 0x1bca0..=0x1bca3
-            | 0x1d173..=0x1d17a
-            | 0xe0001
-            | 0xe0020..=0xe007f
-    );
-    let private = matches!(cp, 0xe000..=0xf8ff | 0xf0000..=0xffffd | 0x100000..=0x10fffd);
-    let nonchar = (0xfdd0..=0xfdef).contains(&cp) || cp & 0xfffe == 0xfffe;
-    !(c.is_control() || c.is_whitespace() || format || private || nonchar)
-}
-
-/// Python `repr(str)`.
-pub(crate) fn py_repr(s: &str) -> String {
-    let quote = if s.contains('\'') && !s.contains('"') {
-        '"'
-    } else {
-        '\''
-    };
-    let mut out = String::with_capacity(s.len() + 2);
-    out.push(quote);
-    for c in s.chars() {
-        match c {
-            '\\' => out.push_str("\\\\"),
-            '\t' => out.push_str("\\t"),
-            '\n' => out.push_str("\\n"),
-            '\r' => out.push_str("\\r"),
-            c if c == quote => {
-                out.push('\\');
-                out.push(c);
-            }
-            c if py_printable(c) => out.push(c),
-            c if (c as u32) < 0x100 => out.push_str(&format!("\\x{:02x}", c as u32)),
-            c if (c as u32) < 0x10000 => out.push_str(&format!("\\u{:04x}", c as u32)),
-            c => out.push_str(&format!("\\U{:08x}", c as u32)),
-        }
-    }
-    out.push(quote);
-    out
-}
-
 /// `ArgumentError` text for an option.
 fn arg_error(o: &Opt, msg: &str) -> String {
     format!("argument {}: {msg}", action_name(o))
-}
-
-/// argparse's error for an `--lsh` value outside `choices`, or `None` for
-/// a valid one. The library's validation uses it too: upstream's library
-/// mode turns its keyword arguments into an argv for this parser.
-pub(crate) fn lsh_choice_error(value: &str) -> Option<String> {
-    (!LSH_CHOICES.contains(&value)).then(|| {
-        format!(
-            "argument --lsh: invalid choice: {} (choose from {})",
-            py_repr(value),
-            LSH_CHOICES.join(", ")
-        )
-    })
 }
 
 /// Parse `args` (without `argv[0]`). `Err` is the message for

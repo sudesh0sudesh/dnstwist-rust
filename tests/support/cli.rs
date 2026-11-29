@@ -31,6 +31,14 @@ impl Placeholders {
             }
             tokens.push((token, path.to_str().unwrap().to_string()));
         }
+        tokens.push((
+            "{GEOIP_COUNTRY}",
+            Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("tests/data/GeoIP2-Country-Test.mmdb")
+                .to_str()
+                .unwrap()
+                .to_string(),
+        ));
         Placeholders { dir, tokens }
     }
 

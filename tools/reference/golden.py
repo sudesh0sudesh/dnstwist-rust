@@ -578,6 +578,9 @@ def cli_cases(domains):
     add("list-ideographic-dot", ["-f", "list", "example。com"])
     add("list-uppercase", ["-f", "list", "Example.COM"])
     add("fuzzers-names-stripped", ["--fuzzers", "Addition, omission", "-f", "list", "x.com"])
+    add("geoip-missing-db", ["-g", "-f", "list", "x.com"], GEOLITE2_MMDB="{MISSING}")
+    add("geoip-test-db", ["-g", "-f", "list", "x.com"], GEOLITE2_MMDB="{GEOIP_COUNTRY}")
+    add("nameservers-doh-bad-host", ["--nameservers", "https://bad/dns-query", "-f", "list", "x.com"])
     for d in domains:
         add("list-" + slug(d), ["-f", "list", d])
     return c
@@ -595,6 +598,7 @@ def gen_cli(M, script, out):
             "{INVALIDUTF8}": (td / "invalid-utf8", b"ab\xffcd\n"),
             "{DICT}": (td / "dict", b"foo\nbar\n"),
             "{TLDS}": (td / "tlds", b"net\norg\n"),
+            "{GEOIP_COUNTRY}": (REPO / "tests" / "data" / "GeoIP2-Country-Test.mmdb", None),
         }
         for _, (p, data) in files.items():
             if data is not None:
@@ -615,6 +619,10 @@ def gen_cli(M, script, out):
                 "PYTHONHASHSEED": "0", "PYTHONIOENCODING": "utf-8", "COLUMNS": "80",
             }
             env.update(env_extra)
+            for k, v in env.items():
+                for tok, (p, _) in files.items():
+                    v = v.replace(tok, str(p))
+                env[k] = v
             # -I would make Python ignore the PYTHON* variables above, so run
             # from an empty directory instead of isolating the interpreter.
             proc = subprocess.run(
@@ -630,7 +638,7 @@ def gen_cli(M, script, out):
 
             record = {
                 "argv0": "dnstwist", "args": args,
-                "env": {"COLUMNS": env["COLUMNS"]},
+                "env": dict({"COLUMNS": env["COLUMNS"]}, **env_extra),
                 "stdout": back(proc.stdout), "stderr": back(proc.stderr),
                 "exit": proc.returncode, "machine": machine,
             }
@@ -927,11 +935,15 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--upstream", required=True)
     ap.add_argument("--out", required=True)
+    ap.add_argument("--cli-only", action="store_true")
     ap.add_argument("--scan-only", action="store_true", help="only write tests/golden/scan")
     ap.add_argument("--scenario", action="append", help="with --scan-only: just these scenarios")
     a = ap.parse_args()
     out = Path(a.out)
     M, script = load_upstream(a.upstream)
+    if a.cli_only:
+        print("%-12s %d" % ("cli", gen_cli(M, script, out)))
+        return
     if a.scan_only:
         print("%-12s %d" % ("scan", gen_scan(M, out, a.scenario)))
         return
