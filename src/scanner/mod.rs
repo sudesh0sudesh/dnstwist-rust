@@ -597,7 +597,7 @@ impl Sink<'_, '_, '_> {
             if done.not_scanned
                 && let Some(page) = self.page
             {
-                page.not_scanned(done.index);
+                page.discard_screenshot(done.index);
             }
         }
         self.completed += 1;
@@ -913,12 +913,20 @@ impl Scanner {
             match result {
                 Ok(Ok(outcome)) => ctx.finish(index, attempt, row, outcome),
                 Ok(Err(Cancelled)) => {
+                    // The row stays as it was: no screenshot either.
+                    if let Some(page) = ctx.page {
+                        page.discard_screenshot(index);
+                    }
                     ctx.abandon();
                     break;
                 }
                 Err(payload) => {
-                    // The browser may be mid-command: throw it away.
+                    // The browser may be mid-command: throw it away. The
+                    // row stays as it was: no screenshot either.
                     browser.discard();
+                    if let Some(page) = ctx.page {
+                        page.discard_screenshot(index);
+                    }
                     let msg = panic_message(payload.as_ref());
                     // The user's callback may panic too: that must not
                     // take the worker down with the row (deviation 1).

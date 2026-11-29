@@ -261,6 +261,10 @@ impl PageRun {
 
     /// The pHash and LSH steps for row `index` (L1124-1166). `resolved`:
     /// its A or AAAA lookup answered.
+    ///
+    /// A screenshot an earlier attempt of this row wrote is deleted first:
+    /// each attempt starts from the snapshot, so only this attempt's render
+    /// may leave one.
     pub(crate) fn process(
         &self,
         index: usize,
@@ -270,12 +274,15 @@ impl PageRun {
         cancel: &CancelToken,
         on_debug: Debug<'_>,
     ) -> Result<(), Cancelled> {
+        self.discard_screenshot(index);
         if !resolved {
             return Ok(());
         }
         let url = self.origin.full_uri(Some(&row.domain));
-        if let Some(render) = &self.render {
-            self.render_row(index, row, &url, render, worker, cancel, on_debug)?;
+        if let Some(render) = &self.render
+            && let Some(path) = self.render_row(row, &url, render, worker, cancel, on_debug)?
+        {
+            self.lock_written().insert(index, path);
         }
         if let (Some(opts), Some((algorithm, reference))) = (&self.fetch, &self.refs.lsh)
             && let Some(digest) = &reference.digest
@@ -302,18 +309,17 @@ impl PageRun {
         Ok(())
     }
 
-    /// The pHash step: render, score, write the screenshot.
-    #[allow(clippy::too_many_arguments)]
+    /// The pHash step: render, score, write the screenshot. Returns the
+    /// screenshot's path when one was written.
     fn render_row(
         &self,
-        index: usize,
         row: &mut Permutation,
         url: &str,
         render: &Render,
         worker: &mut WorkerBrowser,
         cancel: &CancelToken,
         on_debug: Debug<'_>,
-    ) -> Result<(), Cancelled> {
+    ) -> Result<Option<PathBuf>, Cancelled> {
         let domain = row.domain.clone();
         let Some(browser) = worker.browser(render, cancel, |e| {
             debug(on_debug, || {
@@ -321,7 +327,7 @@ impl PageRun {
             });
         })?
         else {
-            return Ok(());
+            return Ok(None);
         };
         let shot = browser
             .get(url, cancel)
@@ -331,11 +337,14 @@ impl PageRun {
             Err(_) if cancel.is_cancelled() => return Err(Cancelled),
             Err(e) => {
                 debug(on_debug, || format!("{domain} pHash: {e}"));
-                if !browser.is_alive() {
+                if !browser.is_alive_unless(cancel) {
+                    if cancel.is_cancelled() {
+                        return Err(Cancelled);
+                    }
                     // crashed: the next row launches another
                     worker.discard();
                 }
-                return Ok(());
+                return Ok(None);
             }
         };
         if let Some(reference) = &self.refs.phash {
@@ -347,24 +356,23 @@ impl PageRun {
         if let Some(dir) = &self.refs.screenshot_dir {
             let path = dir.join(format!("{:08x}_{domain}.png", self.run_id));
             match std::fs::write(&path, &png) {
-                Ok(()) => {
-                    self.lock_written().insert(index, path);
-                }
+                Ok(()) => return Ok(Some(path)),
                 Err(e) => debug(on_debug, || {
                     format!("{domain} screenshot: {}: {e}", path.display())
                 }),
             }
         }
-        Ok(())
+        Ok(None)
     }
 
     fn lock_written(&self) -> std::sync::MutexGuard<'_, HashMap<usize, PathBuf>> {
         self.written.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    /// Row `index` ended `NotScanned`: delete the screenshot this call
-    /// wrote for it (deviation 23).
-    pub(crate) fn not_scanned(&self, index: usize) {
+    /// Deletes the screenshot this call wrote for row `index`, if any: the
+    /// row ended `NotScanned` (deviation 23), was interrupted (cancel,
+    /// panic) and stays as it was, or starts another attempt.
+    pub(crate) fn discard_screenshot(&self, index: usize) {
         if let Some(path) = self.lock_written().remove(&index) {
             let _ = std::fs::remove_file(path);
         }

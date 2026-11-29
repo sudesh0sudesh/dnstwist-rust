@@ -170,7 +170,18 @@ fn scan(
     registry: Option<&BrowserRegistry>,
     rows: &mut [Permutation],
 ) -> Vec<String> {
-    let mut scanner = Scanner::new(options, &origin())
+    scan_at(&origin(), options, refs, registry, rows)
+}
+
+/// [`scan`] with another origin URL (the candidates' scheme, port, path).
+fn scan_at(
+    origin: &Url,
+    options: ScanOptions,
+    refs: PageReferences,
+    registry: Option<&BrowserRegistry>,
+    rows: &mut [Permutation],
+) -> Vec<String> {
+    let mut scanner = Scanner::new(options, origin)
         .unwrap()
         .with_page_references(refs);
     if let Some(r) = registry {
@@ -350,8 +361,9 @@ fn not_scanned_rows_lose_screenshots() {
     let mut table = DnsTable::default();
     zone(&mut table, "lost.test", true, false);
     // NS, A and AAAA are answered, then the only server goes down: MX
-    // times out after the page was rendered, the row is re-queued, and
-    // the outage budget leaves it NotScanned.
+    // times out, the page steps still run (A answered) and write the
+    // screenshot, the row is re-queued for the failed resolver, and the
+    // outage budget leaves it NotScanned.
     let dns = FakeDns::start_with(
         table,
         DnsControls {
@@ -530,6 +542,82 @@ fn cancel_returns_within_200ms_with_browsers_open() {
 }
 
 #[test]
+fn private_target_is_not_rendered() {
+    // A candidate resolving to 127.0.0.1 (where a page listens): the guard
+    // refuses it, so Chrome shows an error and the row gets no phash.
+    let Some(_lock) = chrome() else { return };
+    let private = FakeHttp::start(|_| html(LEFT));
+    let mut table = DnsTable::default();
+    zone(&mut table, "evil.test", true, false);
+    let dns = FakeDns::start(table);
+    let mut o = options(&dns, 1, &[]);
+    o.test_hooks.resolve_map = Some(vec![("evil.test".to_string(), vec![private.addr.ip()])]);
+    let origin = Url::parse(&format!("http://ref.test:{}/", private.addr.port())).unwrap();
+    let mut rows = perms(&["evil.test"]);
+    let messages = scan_at(
+        &origin,
+        o,
+        phash_refs(phash_from_bits(0), None),
+        None,
+        &mut rows,
+    );
+    assert!(rows[0].phash.is_none(), "{rows:?}");
+    assert_eq!(private.connections(), 0, "{messages:?}");
+    assert!(
+        messages
+            .iter()
+            .any(|m| m.starts_with("evil.test pHash: net::ERR_")),
+        "{messages:?}"
+    );
+}
+
+#[test]
+fn interrupted_rows_lose_screenshots() {
+    // a.test is rendered and its screenshot written; then its LSH fetch
+    // fails (404 to urllib's Accept-Encoding) and on_debug panics on that
+    // line: the row stays as it was, and so does the directory.
+    let Some(_lock) = chrome() else { return };
+    let web = FakeHttp::start(|r| {
+        if r.header("accept-encoding") == Some("gzip,identity") {
+            HttpReply::Bytes(http_response(404, "Not Found", "text/html", b"no"))
+        } else {
+            html(LEFT)
+        }
+    });
+    let dir = Scratch::new("interrupted");
+    let mut table = DnsTable::default();
+    zone(&mut table, "a.test", true, false);
+    let dns = FakeDns::start(table);
+    let mut refs = phash_refs(phash_from_bits(0), Some(&dir.0));
+    refs.lsh = Some((LshAlgorithm::Ssdeep, text_reference()));
+    let scanner = Scanner::new(options(&dns, 1, &[("a.test", web.addr)]), &origin())
+        .unwrap()
+        .with_page_references(refs);
+    let mut rows = perms(&["a.test"]);
+    let on_debug = |m: &str| {
+        if m.starts_with("a.test LSH: ") {
+            panic!("on_debug panics for the LSH line");
+        }
+    };
+    scanner.scan(
+        &mut rows,
+        &CancelToken::new(),
+        ScanCallbacks::new().on_debug(&on_debug),
+    );
+    assert!(
+        rows[0].phash.is_none() && rows[0].dns_a.is_none(),
+        "{rows:?}"
+    );
+    assert!(
+        web.requests()
+            .iter()
+            .any(|r| r.header("accept-encoding") != Some("gzip,identity")),
+        "Chrome rendered the page"
+    );
+    assert_eq!(dir.files(), Vec::<String>::new());
+}
+
+#[test]
 fn screenshot_after_a_navigation_error() {
     // After Chrome's error page the next page loads in another renderer
     // process, and Page.captureScreenshot answers "Not attached to an
@@ -652,6 +740,55 @@ fn servfail_rows_get_no_page_steps() {
         "{messages:?}"
     );
     assert_eq!(dir.files(), ["chrome"]);
+}
+
+/// An LSH reference (ssdeep) with a digest, from a local page.
+fn text_reference() -> dnstwist::ReferencePage {
+    let page =
+        FakeHttp::start(|_| html(&"<p>reference page with enough words to hash</p>".repeat(40)));
+    let r = lsh_reference(
+        &format!("http://{}/", page.addr),
+        LshAlgorithm::Ssdeep,
+        &reference_options(),
+        &CancelToken::new(),
+    )
+    .unwrap();
+    assert!(r.digest.is_some());
+    r
+}
+
+#[test]
+fn private_target_gets_no_lsh_fetch() {
+    // A candidate resolving to 127.0.0.1, where a page listens: the
+    // guarded fetch refuses the address (deviation 21), so no connection,
+    // no field and one debug line. With allow_private_targets the page is
+    // fetched and scored.
+    let private =
+        FakeHttp::start(|_| html(&"<p>reference page with enough words to hash</p>".repeat(40)));
+    let mut table = DnsTable::default();
+    zone(&mut table, "evil.test", true, false);
+    let dns = FakeDns::start(table);
+    let origin = Url::parse(&format!("http://ref.test:{}/", private.addr.port())).unwrap();
+    for allow in [false, true] {
+        let mut o = options(&dns, 1, &[]);
+        o.allow_private_targets = allow;
+        o.test_hooks.resolve_map = Some(vec![("evil.test".to_string(), vec![private.addr.ip()])]);
+        let mut refs = PageReferences::default();
+        refs.lsh = Some((LshAlgorithm::Ssdeep, text_reference()));
+        let mut rows = perms(&["evil.test"]);
+        let before = private.connections();
+        let messages = scan_at(&origin, o, refs, None, &mut rows);
+        let lsh_lines = messages.iter().filter(|m| m.starts_with("evil.test LSH: "));
+        if allow {
+            assert_eq!(rows[0].ssdeep, Some(100), "{messages:?}");
+            assert!(private.connections() > before);
+            assert_eq!(lsh_lines.count(), 0, "{messages:?}");
+        } else {
+            assert_eq!(rows[0].ssdeep, None, "{messages:?}");
+            assert_eq!(private.connections(), before, "{messages:?}");
+            assert_eq!(lsh_lines.count(), 1, "{messages:?}");
+        }
+    }
 }
 
 #[test]

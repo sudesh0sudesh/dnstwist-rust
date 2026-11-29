@@ -65,7 +65,7 @@
 //! write then fails with `EPIPE`.
 
 use super::CancelToken;
-use super::net::SLICE;
+use super::net::{self, SLICE};
 use command_fds::{CommandFdExt, FdMapping};
 use nix::fcntl::{FcntlArg, OFlag, fcntl};
 use nix::sys::signal::{Signal, killpg};
@@ -175,6 +175,8 @@ pub const MAX_FOLLOWS: usize = 8;
 /// How long [`Browser::screenshot`] waits for Chrome's page handler to
 /// follow a navigation into another renderer process.
 const SCREENSHOT_SETTLE: Duration = Duration::from_secs(2);
+/// The pause between those retries.
+const SCREENSHOT_RETRY: Duration = Duration::from_millis(50);
 /// `Page.captureScreenshot`'s error while the page handler still points at
 /// the previous renderer process.
 const NOT_ATTACHED: &str = "Not attached to an active page";
@@ -834,18 +836,18 @@ impl Browser {
 
     /// Whether Chrome still answers (a browser-level command within 2 s).
     pub fn is_alive(&mut self) -> bool {
+        self.is_alive_unless(&CancelToken::new())
+    }
+
+    /// [`is_alive`](Self::is_alive), cut short by `cancel`: once it fires
+    /// the answer is `false` within one slice.
+    pub(crate) fn is_alive_unless(&mut self, cancel: &CancelToken) -> bool {
         if self.inbox.lock().closed.is_some() {
             return false;
         }
         let deadline = Instant::now() + ALIVE_TIMEOUT;
-        self.send(
-            "Browser.getVersion",
-            json!({}),
-            None,
-            deadline,
-            &CancelToken::new(),
-        )
-        .is_ok()
+        self.send("Browser.getVersion", json!({}), None, deadline, cancel)
+            .is_ok()
     }
 
     /// Ends the browser gracefully: `Browser.close`, up to 2 s for Chrome
@@ -998,10 +1000,14 @@ impl Browser {
         let r = loop {
             match self.call("Page.captureScreenshot", json!({"format": "png"}), cancel) {
                 Err(e) if e.0.ends_with(NOT_ATTACHED) && Instant::now() < settle => {
-                    if cancel.is_cancelled() {
+                    let pause = Instant::now() + SCREENSHOT_RETRY;
+                    let waited = net::wait_slices(pause, cancel, |slice| {
+                        thread::sleep(slice);
+                        Ok(None::<()>)
+                    });
+                    if let Err(net::WaitError::Cancelled) = waited {
                         return Err(error("cancelled"));
                     }
-                    thread::sleep(Duration::from_millis(50));
                 }
                 other => break other?,
             }
