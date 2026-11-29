@@ -901,7 +901,64 @@ Kept short and listed in the README:
       `strerror`/`gai_strerror`, as Python's do.
 
 23. **Browser differences** (Plan 3: pHash's `HeadlessBrowser`; Tasks
-    7-9 add the rest).
+    7-9).
+    - **Script redirects.** `get` returns at the `load` of the navigation
+      it started. chromedriver's `normal` strategy also waits for a
+      navigation scheduled during load (a JS or meta-refresh redirect), so
+      the port screenshots the first page where upstream may screenshot
+      the second. HTTP redirects are the same navigation and are followed.
+      Task 11 measures it.
+    - **Protocol.** Chrome is driven over the DevTools protocol through a
+      pipe (`--remote-debugging-pipe`, fds 3 and 4), not through
+      chromedriver. It gets:
+      - upstream's `WEBDRIVER_ARGUMENTS`, in upstream's order;
+      - the switches chromedriver adds, recorded from the pinned selenium
+        (4.54.0, chromedriver 158) by `tools/reference/chrome_switches.py`
+        into `tests/golden/phash/chromedriver_command_line.json`, without
+        `enable-automation` (upstream's `excludeSwitches`),
+        `remote-debugging-port` and chromedriver's `user-data-dir`. They
+        follow upstream's arguments; chromedriver's merged
+        `--disable-features=IgnoreDuplicateNavs,Prewarm,TranslateUI` comes
+        after upstream's `--disable-features=TranslateUI`, and Chrome uses
+        the last;
+      - its own profile directory (mode 0700, a random name under the
+        temporary directory, removed when the browser ends);
+      - no automation extension (upstream's `useAutomationExtension:
+        False`);
+      - the user agent override (L478-480) and the page-load timeout.
+
+      The page is the tab Chrome opens for `about:blank`: with
+      `--incognito` it is in the off-the-record context, as chromedriver's
+      tab is (a `Target.createTarget` tab would not be). Chrome's own
+      command-line report (`Browser.getBrowserCommandLine`) needs
+      `--enable-automation`, so the recording and the tests read
+      `chrome://version` instead.
+    - **Discovery.** Chrome is found at `ScanOptions::chrome_path` (hidden
+      CLI flag `--chrome PATH`), else at the standard install locations
+      (`Google Chrome.app`, then `Chromium.app`, under `/Applications` and
+      `~/Applications` on macOS; `google-chrome`, `google-chrome-stable`,
+      `chromium`, `chromium-browser` on `PATH` elsewhere). It is never
+      downloaded. Upstream's Selenium Manager would download Chrome for
+      Testing.
+    - **Process.** Each Chrome runs in its own process group with null
+      stdio. Ending a browser kills the whole group and reaps it; a
+      cancelled scan kills its browsers at once instead of closing them.
+    - **Lazy launch.** Each worker launches its browser the first time a
+      row needs it, not when the worker starts. The output is the same and
+      no browser sits idle.
+    - **Failures.**
+      - A failed launch, or a browser that crashed, is retried on the next
+        row.
+      - After 3 failed launches the worker scans its remaining rows
+        without pHash.
+      - Upstream's worker thread dies instead, leaving its rows to the
+        others.
+      - A browser whose row panicked is thrown away.
+    - **Error text** is the DevTools error (`net::ERR_CONNECTION_REFUSED`,
+      `page load timed out after 12.0 s`), not selenium's `Message: ...`
+      with a stack trace.
+    - **Screenshots of rows that end `NotScanned`** (deviation 20) are
+      deleted.
     - **Proxy credentials.** Through the guard proxy (deviation 21), a
       proxy URL's userinfo (`http://user:pass@proxy`) is never sent: the
       guard is an unauthenticated local listener and must not lend the

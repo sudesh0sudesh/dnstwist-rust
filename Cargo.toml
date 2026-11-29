@@ -15,6 +15,11 @@ name = "dnstwist-rust"
 path = "src/main.rs"
 
 [dependencies]
+# pHash screenshots: `Page.captureScreenshot` returns base64 PNG data.
+base64 = "0.23"
+# Headless Chrome's DevTools pipe: maps the pipe ends to the child's fds 3
+# and 4 (clearing close-on-exec), so this crate needs no `unsafe` pre_exec.
+command-fds = "0.3"
 # TLSH as py-tlsh 5.0.0 computes it (128 buckets, 1-byte checksum); no SIMD.
 fast-tlsh = { version = "0.1.10", default-features = false, features = ["easy-functions", "opt-default"] }
 # The page fetch's `gzip.decompress` (raw inflate and CRC-32). The zlib-rs
@@ -30,6 +35,9 @@ hickory-proto = { version = "0.26.4", default-features = false, features = ["std
 image = { version = "0.25.10", default-features = false, features = ["png"] }
 libc = "0.2"
 maxminddb = "0.28.1"
+# Headless Chrome's process group (killpg, without `unsafe`) and its
+# non-blocking command pipe; already in the tree through command-fds.
+nix = { version = "0.31", default-features = false, features = ["fs", "signal"] }
 # The page fetch's TLS (ring only, as ureq uses it): candidates unverified,
 # references against the Mozilla roots of webpki-roots.
 rustls = { version = "0.23.46", default-features = false, features = ["logging", "ring", "std", "tls12"] }

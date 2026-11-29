@@ -38,6 +38,10 @@ pub use url::{Url, UrlError, valid_fqdn};
 #[doc(hidden)]
 pub mod testing {
     pub use crate::py::{errno_text, gai_reason};
+    pub use crate::scanner::browser::{
+        Browser, BrowserConfig, BrowserError, BrowserRegistry, CHROMEDRIVER_SWITCHES,
+        WEBDRIVER_ARGUMENTS, chrome_arguments, find_chrome, find_chrome_among, standard_locations,
+    };
     pub use crate::scanner::dns::resolver::{
         Answer, AttemptObserver, AttemptOutcome, ExchangeFn, Resolution, ResolvConf, ResolveError,
         Resolver, answer_to_list, parse_resolv_conf,
@@ -52,7 +56,7 @@ pub mod testing {
         http_open, meta_refresh_url, normalize,
     };
     pub use crate::scanner::net::connect as net_connect;
-    pub use crate::scanner::options::TestHooks;
+    pub use crate::scanner::options::{TestHooks, tunables_from_lookup};
     pub use crate::scanner::phash::phash_from_bits;
     pub use crate::scanner::proxy::{Proxies, SysconfSettings, parse_scutil};
     pub use crate::scanner::registration::{

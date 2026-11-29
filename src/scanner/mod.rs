@@ -2,6 +2,8 @@
 //!
 //! - `dns`: the DNS wire layer, transports and the dnspython resolver;
 //! - `banner`: HTTP/SMTP banners and mxcheck (deviations 11, 17);
+//! - `browser`: headless Chrome over the DevTools pipe, for pHash
+//!   (deviation 23);
 //! - `geoip`: GeoIP country lookups;
 //! - `registration`: RDAP and WHOIS for `-w` (deviations 6, 7);
 //! - `health`: DNS health handling (deviation 20);
@@ -58,6 +60,7 @@
 //! reported with what it found.
 
 pub(crate) mod banner;
+pub(crate) mod browser;
 pub(crate) mod dns;
 pub(crate) mod geoip;
 pub(crate) mod guard_proxy;

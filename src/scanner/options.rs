@@ -15,10 +15,13 @@ const DEFAULT_DNS_RETRIES: i64 = 2;
 const DEFAULT_HTTP_TIMEOUT: f64 = 5.0;
 /// `REQUEST_TIMEOUT_SMTP` (L147).
 const DEFAULT_SMTP_TIMEOUT: f64 = 5.0;
+/// `WEBDRIVER_PAGELOAD_TIMEOUT` (L148).
+const DEFAULT_PAGELOAD_TIMEOUT: f64 = 12.0;
 /// `ScanOptions::dns_outage_budget` (deviation 20).
 const DEFAULT_DNS_OUTAGE_BUDGET: Duration = Duration::from_secs(60);
 
-/// The network timeouts, in seconds as upstream keeps them (L143-153).
+/// The network and page-load timeouts, in seconds as upstream keeps them
+/// (L143-153).
 #[non_exhaustive]
 #[derive(Clone, Debug, PartialEq)]
 pub struct Tunables {
@@ -31,6 +34,9 @@ pub struct Tunables {
     pub http_timeout: f64,
     /// `REQUEST_TIMEOUT_SMTP`.
     pub smtp_timeout: f64,
+    /// `WEBDRIVER_PAGELOAD_TIMEOUT`: how long Chrome may take to load a
+    /// page for pHash.
+    pub pageload_timeout: f64,
 }
 
 impl Default for Tunables {
@@ -40,6 +46,7 @@ impl Default for Tunables {
             dns_retries: DEFAULT_DNS_RETRIES,
             http_timeout: DEFAULT_HTTP_TIMEOUT,
             smtp_timeout: DEFAULT_SMTP_TIMEOUT,
+            pageload_timeout: DEFAULT_PAGELOAD_TIMEOUT,
         }
     }
 }
@@ -64,6 +71,7 @@ impl Tunables {
                 .unwrap_or(DEFAULT_DNS_RETRIES),
             http_timeout: float("REQUEST_TIMEOUT_HTTP", DEFAULT_HTTP_TIMEOUT),
             smtp_timeout: float("REQUEST_TIMEOUT_SMTP", DEFAULT_SMTP_TIMEOUT),
+            pageload_timeout: float("WEBDRIVER_PAGELOAD_TIMEOUT", DEFAULT_PAGELOAD_TIMEOUT),
         }
     }
 
@@ -82,6 +90,18 @@ impl Tunables {
     pub(crate) fn smtp_timeout(&self) -> Duration {
         seconds(self.smtp_timeout, DEFAULT_SMTP_TIMEOUT)
     }
+
+    /// `pageload_timeout` as a `Duration`.
+    #[allow(dead_code)] // the scanner's browsers (Task 9)
+    pub(crate) fn pageload_timeout(&self) -> Duration {
+        seconds(self.pageload_timeout, DEFAULT_PAGELOAD_TIMEOUT)
+    }
+}
+
+/// [`Tunables::from_lookup`] for the integration tests.
+#[doc(hidden)]
+pub fn tunables_from_lookup(get: impl Fn(&str) -> Option<String>) -> Tunables {
+    Tunables::from_lookup(get)
 }
 
 /// Seconds as a `Duration`. NaN, infinite and negative values fall back to
@@ -132,8 +152,14 @@ pub struct ScanOptions {
     pub allow_private_targets: bool,
     /// The HTTP `User-Agent` (upstream `--useragent`).
     pub useragent: String,
-    /// The network timeouts.
+    /// The network and page-load timeouts.
     pub tunables: Tunables,
+    /// The Chrome or Chromium executable for pHash (hidden CLI flag
+    /// `--chrome PATH`). `None`, or a path that is not an executable file:
+    /// the standard install locations (`/Applications` and
+    /// `~/Applications` on macOS, `PATH` elsewhere). Chrome is never
+    /// downloaded (deviation 23).
+    pub chrome_path: Option<PathBuf>,
     /// Turn the DNS health handling off (deviation 20): no probes, no
     /// skipping of down resolvers, no pause or re-queue, and no
     /// `dns_status` on the rows. The [`ScanReport`](crate::ScanReport)
@@ -162,6 +188,7 @@ impl Default for ScanOptions {
             allow_private_targets: false,
             useragent: default_useragent(),
             tunables: Tunables::default(),
+            chrome_path: None,
             strict_parity: false,
             dns_outage_budget: DEFAULT_DNS_OUTAGE_BUDGET,
             test_hooks: TestHooks::default(),
@@ -282,6 +309,11 @@ pub struct TestHooks {
     /// network hook (`connect_map`, `resolve_map`, `dns_servers`) set: no
     /// proxies.
     pub proxies: Option<Vec<(String, String)>>,
+    /// `Some`: the browser probe (does Chrome launch?) gives this instead
+    /// of launching Chrome, for tests that need pHash validation to pass
+    /// or fail without a browser. JSON: `{"Ok": null}` or
+    /// `{"Err": "reason"}`.
+    pub browser_probe: Option<Result<(), String>>,
 }
 
 impl TestHooks {
@@ -355,6 +387,30 @@ mod tests {
         assert_eq!(t.dns_timeout(), Duration::MAX);
         t.dns_timeout = 0.0;
         assert_eq!(t.dns_timeout(), Duration::ZERO);
+    }
+
+    #[cfg(feature = "test-hooks")]
+    #[test]
+    fn browser_probe_hook_json() {
+        let ok: TestHooks = serde_json::from_str(r#"{"browser_probe": {"Ok": null}}"#).unwrap();
+        assert_eq!(ok.browser_probe, Some(Ok(())));
+        let err: TestHooks =
+            serde_json::from_str(r#"{"browser_probe": {"Err": "no Chrome"}}"#).unwrap();
+        assert_eq!(err.browser_probe, Some(Err("no Chrome".to_string())));
+        let none: TestHooks = serde_json::from_str("{}").unwrap();
+        assert_eq!(none.browser_probe, None);
+    }
+
+    #[test]
+    fn pageload_timeout_falls_back_like_the_others() {
+        let mut t = Tunables::default();
+        assert_eq!(t.pageload_timeout(), Duration::from_secs(12));
+        t.pageload_timeout = 0.5;
+        assert_eq!(t.pageload_timeout(), Duration::from_millis(500));
+        for bad in [f64::NAN, f64::INFINITY, -1.0] {
+            t.pageload_timeout = bad;
+            assert_eq!(t.pageload_timeout(), Duration::from_secs(12));
+        }
     }
 
     #[test]
