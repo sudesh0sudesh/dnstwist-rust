@@ -1,0 +1,678 @@
+# dnstwist-rust: pure-port rebuild
+
+Date: 2026-11-29
+Status: approved by the user 2026-11-29
+
+## Intent
+
+`dnstwist-rust` is meant to be a **pure Rust port of dnstwist**. It will be
+embedded in other client monitoring tools. The current codebase drifted into
+two products in one: a "native" lookalike-review tool with its own profiles,
+evidence model and subcommands, and an opt-in `--python-compatible` layer that
+imitates dnstwist on top of it. The result is about 13k lines, ~49
+compatibility branches in `cli.rs` alone, divergent behaviour between modes
+(suffix rules, DNS query order, resolvers, output), and hard caps that make
+ordinary inputs fail (for example `americanexpress.com` aborts with
+"candidate work limit exceeded" in the default compatible path).
+
+The rebuild replaces this with **one code path whose default behaviour is
+dnstwist's behaviour**, delivered as a Rust library with a thin CLI on top.
+
+Reference: dnstwist revision `341395377f40761fe4152f43fd18eea757b6069a`
+(`dnstwist.py` sha256 `18829fce…ee6ad`, `__version__ = '20250130'`). A pinned
+checkout exists locally at `~/dnstwist`; `tools/reference.py` already
+verifies that checksum.
+
+### Reference environment (decided: builder-check follow-up)
+
+Decided by the user: **the target is a full install**
+(`pip install dnstwist[full]` from a fresh clone of the pinned revision).
+Upstream `main` is still at the pinned revision as of 2026-11-29. A full
+install resolved on 2026-11-29 to the versions below, and these pins
+define "dnstwist's behaviour" for parity:
+
+| Package | Version | Why it matters |
+| --- | --- | --- |
+| Python | 3.12.16 (`unicodedata` 15.0.0) | argparse help/usage text; IDNA validity and lowercasing |
+| tld | 0.13.2 | domain splitting; bundled PSL `2026-03-06_02-20-37_UTC`, commit `a7621207f3…`, ICANN **and private** sections |
+| idna | 3.20 (Unicode 18.0.0) | candidate validity and encoding |
+| dnspython | 2.9.2 | resolver semantics |
+| py-tlsh | 5.0.0 | TLSH digests and scores |
+| ppdeep | 20260221 | ssdeep (not the C binding) |
+| geoip2 / maxminddb | 5.4.0 / 3.3.0 | GeoIP lookups |
+| Pillow, selenium + Chrome | not part of `[full]` (commented out upstream) | pinned by the builder when the pHash harness is set up |
+
+The harness setup script installs exactly these pins (full `pip freeze`
+recorded alongside the harness). The previous reference venv
+(`idna` 3.7, `dnspython` 2.7.0, no `tld`) is retired.
+
+Consequences:
+
+- The existing `src/name/idna2008.rs` tables are Unicode 15.1 (idna 3.7)
+  and must be regenerated from idna 3.20 (Unicode 18.0.0) when salvaged.
+- The Debian-based upstream Docker image installs distro packages
+  (`python3-tld`, legacy `python3-geoip`) whose versions differ; it is not
+  the parity target.
+
+### Upstream TLD and dictionary handling (reviewed 2026-11-29)
+
+- **Domain splitting** is `domain_tld()`. With `tld` installed it calls
+  `parse_tld(domain, fix_protocol=True)` against the PSL bundled in the
+  `tld` package, private entries included. It never updates the list at
+  runtime. When the PSL has no match it falls back to `rsplit('.', 2)`.
+  The 12-entry `ctld` heuristic only runs when `tld` is missing, so it is
+  **not** ported.
+- Measured impact of full vs bare install on candidate sets (with
+  `--tld common_tlds.dict -d english.dict`): `foo.github.io` 753 vs 2,792
+  candidates with almost no overlap; `example.blogspot.com` 2,283 vs 3,058;
+  `example.k12.ca.us` 2,283 vs 386; `americanexpress.com` identical, at
+  15,079 candidates. That last count confirms the current Rust
+  work-limit failure is a regression.
+- **The bundled `.dict` files are inputs, not lookup tables.**
+  `common_tlds.dict` (101 lines) and `abused_tlds.dict` (24) are only read
+  when passed to `--tld` for the tld-swap fuzzer. `english`, `french` and
+  `polish.dict` are only read when passed to `-d`. Nothing loads them
+  implicitly.
+- **Reading the files:** `set(f.read().lower().splitlines())`, UTF-8,
+  filtered by regex. Dictionary words use
+  `^(?:(?:xn--)[a-z0-9-]{3,59}|[a-z0-9-]{1,63})$`. TLD entries use
+  `^[a-z0-9-]{2,63}(?:\.[a-z0-9-]{2,63})?$`. There is no size or entry
+  limit. A decode error or open error is a `parser.error` (exit 2) that
+  names the file. `--dictionary` without the `dictionary` fuzzer, or
+  `--tld` without `tld-swap`, is a `parser.error` when `--fuzzers` is
+  given.
+- **`_dictionary`:** for each word, unless the domain both starts *and*
+  ends with it, it adds `d-w`, `dw`, `w-d` and `wd`. Hyphenated domains
+  also get the last part replaced with the word, and the first part
+  replaced with the word.
+- **`_tld`:** the TLD dictionary minus the target's own suffix. The
+  suffix may be two labels, such as `co.uk`.
+- **Built-in TLD tables:** `glyphs_idn_by_tld` selects per-suffix
+  homoglyph sets. `Whois.WHOIS_TLD` maps 16 TLDs to WHOIS servers, with
+  IANA referral for the rest. WHOIS is queried for
+  `'.'.join(domain_tld(d)[1:])`, which is the registrable domain under
+  the PSL split.
+
+## Goals
+
+1. **Behavioural parity by default.** Same CLI flags, same 16 fuzzers, same
+   candidate set and order, same scanner fields, same output in `cli`, `csv`,
+   `json` and `list` formats, same exit statuses. Given the same network
+   answers, output matches `dnstwist.py` byte for byte (excluding the
+   intentional deviations listed below).
+2. **Library first.** A public Rust API modelled on dnstwist's module API
+   (`UrlParser`, `Fuzzer`, `Permutation`, `Scanner`, `Format`, `run`), so
+   monitoring tools can link it directly. The CLI is a thin wrapper.
+3. **Better at running, not different in results.**
+   - No arbitrary caps beyond what dnstwist itself enforces (no work budget,
+     no 512-word dictionary cap, no 128-entry TLD cap, no 4,096-candidate
+     scan cap).
+   - A failure while scanning one domain never aborts the run; that domain's
+     field is left empty, as dnstwist does.
+   - Upstream's per-operation timeouts are applied exactly as Python
+     applies them, plus a wall-clock ceiling per network operation so a
+     server dripping bytes cannot hold a worker forever (deviation 4).
+   - Broken pipe on stdout exits quietly.
+   - Faster than Python (native threads, no interpreter start-up).
+4. **One structure.** No profiles, no "native vs compatible" switch, no
+   per-mode resolver or suffix rules.
+
+## Non-goals
+
+- Monitoring features: scheduling, history, evidence joining, timestamped
+  observations, saved-report import. Those belong in the client monitoring
+  tools that consume this library.
+- Features dnstwist does not have. Removed outright:
+  `offline-edits-v1`/`v2` profiles, native output mode, `inspect`,
+  `--evidence`, `--upstream-report`, `--records`, `scope lookup`,
+  `scope snapshot`, standalone `render` and `compare`, `--scheduled-dns`,
+  `--dns-policy`, `--state-dir`, `--registration`/`scan --registration`
+  as separate flags (registration data is served by `-w`), Docker renderer,
+  subcommands in general.
+- Upstream's web app (`webapp/`) and its HTTP API.
+- Windows support (macOS and Linux only, as today).
+
+## Anti-goals (would be a failure even if it "works")
+
+- Reintroducing a second mode or profile, even "temporarily".
+- Silently differing from dnstwist without the difference being in the
+  deviations list.
+- Rows or fields disappearing because of an internal limit.
+- One hostile or slow candidate taking down a whole scan.
+
+## Constraints
+
+- Rust 1.89+, macOS and Linux, `cargo build --locked`.
+- Licence: Apache-2.0, keep `UPSTREAM-NOTICE.md` attributions (dnstwist,
+  ppdeep, Python idna data, Pillow resampling) for whatever is carried over.
+- The existing uncommitted work on branch `dnstwist-expanded-offline` must
+  not be disturbed. The rebuild happens on a new branch in a separate git
+  worktree; salvage reads files from the current working tree (which contains
+  the latest uncommitted DNS fixes).
+- Python is a test-time dependency only (reference harness), never runtime.
+
+## Approaches considered
+
+1. **Rebuild with selective salvage (chosen).** New crate layout mirroring
+   dnstwist.py; copy over only components the code review found sound,
+   re-checking each as it moves; write the rest fresh against `dnstwist.py`.
+   Most work up front, but nothing of the two-mode structure survives.
+2. **Refactor in place.** Delete extras and the native mode, keep the
+   compatible path. Faster to a green build, but the compatible path sits on
+   the native abstractions (bounded collectors, work budgets, evidence model)
+   that caused most review findings, including the work-limit failure.
+3. **Rewrite from scratch, no salvage.** Cleanest, but discards DNS wire and
+   IDNA2008 code that review found correct and that is the riskiest to redo.
+
+Chosen by the user: **1**. Consumption model chosen by the user: **library
+first, CLI on top** (both).
+
+## Design
+
+### Module layout
+
+Mirrors dnstwist.py so each Rust module has an obvious upstream counterpart.
+
+```
+src/
+  lib.rs           public API re-exports, run()
+  url.rs           UrlParser            (dnstwist.py: UrlParser, domain_tld)
+  tld.rs           port of tld 0.13.2 matching + embedded PSL file
+  idna/            port of Python idna 3.20 encode/decode + generated tables
+  fuzzer/
+    mod.rs         Fuzzer, Permutation  (dnstwist.py: Fuzzer, Permutation)
+    tables.rs      keyboards, glyphs, cyrillic, built-in TLD lists
+  scanner/
+    mod.rs         Scanner worker pool  (dnstwist.py: Scanner)
+    dns.rs         resolver (dnspython semantics, UDP/TCP/DoH)
+    registration.rs RDAP client + port-43 WHOIS fallback (dnstwist.py: Whois)
+    geoip.rs       MaxMind country lookup
+    banner.rs      HTTP HEAD and SMTP greeting banners, mxcheck
+    http.rs        page fetch (dnstwist.py: UrlOpener)
+    lsh.rs         ssdeep and TLSH
+    phash.rs       headless Chrome render + pHash (dnstwist.py: HeadlessBrowser, pHash)
+  format.rs        Format: cli, csv, json, list
+  config.rs        environment-variable tunables
+  main.rs          argparse-equivalent CLI, thin
+```
+
+### Public API (shape, exact signatures left to the builder)
+
+- `UrlParser::parse(&str) -> Result<Url>`: domain or URL input, as upstream.
+- `Fuzzer::new(domain, dictionary, tld_dictionary)`, `.generate(fuzzers)`,
+  `.permutations(registered, unregistered, dns_all, unicode) -> Vec<Permutation>`.
+- `Permutation`: `fuzzer`, `domain`, and the optional scanner fields with
+  upstream names (`dns_a`, `dns_aaaa`, `dns_ns`, `dns_mx`, `geoip`,
+  `banner_http`, `banner_smtp`, `mx_spy`, `ssdeep`, `tlsh`, `phash`,
+  `whois_registrar`, `whois_created`), serialisable with serde exactly as
+  upstream JSON.
+- `Scanner` builder with the same options as upstream (`extdns`/nameservers,
+  `geoip`, `lsh` + reference, `phash` + reference + screenshot dir,
+  `banners`, `mxcheck`, `useragent`, thread count), running over a set of
+  permutations and filling fields in place. Progress is observable (callback
+  or channel) so the CLI can print dnstwist's progress line and library users
+  can ignore it.
+- `Format::{cli,csv,json,list}` rendering a slice of permutations.
+- Lower-level pieces, which upstream also exposes as module members:
+  - `domain_tld(&str) -> (String, String, String)`;
+  - registration lookup (RDAP, then WHOIS);
+  - `UrlOpener`-equivalent page fetch;
+  - pHash computation.
+- `run(Options) -> Result<Vec<Permutation>>`: the equivalent of upstream
+  `run(**kwargs)`, and the one-call entry point for monitoring tools.
+  - Unlike upstream's library mode, it never prints. Printing belongs to
+    the CLI.
+  - It validates `format` like the CLI does.
+  - It always returns rows in the defined sort order, including for the
+    `list` format. Upstream returns an unsorted set there.
+- Errors are a typed enum, not strings. Option-validation errors carry
+  upstream's `parser.error` message text.
+
+The API is versioned with semver from the first release; anything not
+re-exported from `lib.rs` is private.
+
+Runtime shape (my call, builder-check follow-up; consuming tools are not
+yet known in detail, so the API must suit both sync and async callers):
+
+- Blocking API that owns its own worker threads and **never starts or
+  requires an async runtime** (no tokio inside; use blocking HTTP/DoH
+  crates). Async consumers call it from `spawn_blocking`.
+- Cancellable: `Scanner`/`run` accept a cancellation handle; cancelling
+  stops workers promptly and returns what has been filled so far.
+- Re-entrant: several runs may execute concurrently in one process; no
+  global mutable state (WHOIS server cache is per run; Chrome instances
+  are per run).
+- Tunables live in an options struct. Its defaults are read from
+  upstream's environment variables, so the CLI behaves like upstream,
+  while library callers can override per call.
+
+### CLI
+
+Single command, upstream's flags and defaults:
+
+`dnstwist-rust [OPTION]... DOMAIN` with `-a/--all`, `-b/--banners`,
+`-d/--dictionary`, `-f/--format`, `--fuzzers`, `-g/--geoip`, `--lsh [ssdeep|tlsh]`,
+`--lsh-url`, `-m/--mxcheck`, `-o/--output`, `-r/--registered`,
+`-u/--unregistered`, `-p/--phash`, `--phash-url`, `--screenshots`,
+hidden `-s/--ssdeep` and `--ssdeep-url`, `-t/--threads`, `-w/--whois`,
+`--tld`, `--nameservers`, `--useragent`, `--version`, `-h/--help`.
+
+Argument handling reproduces upstream's argparse behaviour (L1255-1464):
+
+- **Help.** Running with no arguments, or with `-h`/`--help` anywhere in
+  argv, prints the bold header line followed by argparse-formatted help,
+  and exits 0. The help text is reproduced byte for byte, including the
+  machine-dependent default User-Agent (`(<platform> <bits>-bit)`) and
+  thread count.
+- **Unique long-option prefixes are accepted,** as with argparse
+  `allow_abbrev`, for example `--reg --form list`.
+- **`--lsh`** takes an optional value with choices `ssdeep`/`tlsh`,
+  defaulting to `ssdeep`. As upstream, `--lsh example.com` fails with
+  "invalid choice".
+- **Errors.** Usage errors print `usage: …` and then
+  `<prog>: error: <msg>` to stderr, and exit 2. `<prog>` is `argv[0]`.
+- **Validation order and messages** follow L1327-1464 exactly. That
+  covers mutually exclusive `-r`/`-u`, the deprecated `-s` and
+  `--ssdeep-url` warnings on stderr, `--lsh-url` requiring `--lsh`,
+  `--phash-url` and `--screenshots` requiring `--phash`, the format
+  check, threads ≥ 1, the `--fuzzers` subset check, the
+  `--dictionary`/`--tld` versus `--fuzzers` checks, and nameserver
+  validation.
+- **`-o FILE`** opens the file with exclusive create *before* the later
+  checks. An existing file gives "unable to open F (file exists)" and
+  exit 2. `os.devnull` is opened for writing. An empty file is left
+  behind if a later check fails, as upstream.
+- **Banner and progress output go to stdout,** not stderr. That covers
+  the ASCII banner, "fetching content from", "rendering web page",
+  "started N scanner threads", the progress line, the WHOIS progress and
+  the proxy notice. They are printed only when `format == cli` and
+  stdout is a TTY. Only warnings and errors go to stderr.
+- **Colours.** ANSI colour codes are used only when the output stream is
+  a TTY. The banner colour is random (`time() % 8`), as upstream.
+- **SIGINT/SIGTERM** print `\nstopping threads... ` to stderr, stop the
+  workers, print no results, and exit as upstream does on
+  KeyboardInterrupt.
+- **`-f list`** prints the generated domains, sorted, with no scanning.
+  It ignores `-r`, `-u`, `-a`, `-w`, `-g`, `-b`, `-m`, `--lsh` and
+  `--phash`.
+- **Zero rows after filtering** print nothing at all, in every format.
+
+### Behaviour, component by component
+
+Each component is ported from `dnstwist.py`; this section only records
+decisions where the Rust side needs a choice.
+
+- **Domain splitting.** Port `domain_tld()` together with the matching
+  algorithm of `tld` 0.13.2: `MozillaTLDSourceParser` file parsing,
+  `Trie.add`, `process_url`, `get_tld` and `parse_tld`. Embed the exact
+  file `tld/res/effective_tld_names.dat.txt` from that version with
+  `include_str!`, and do not fetch the PSL at runtime. Updating the list is
+  a deliberate, versioned change to the embedded file.
+  - **Why not the `publicsuffix` crate?** It was chosen earlier, but
+    measured behaviour of `tld` shows it implements its own,
+    non-standard algorithm. A standards-correct crate would split
+    differently in these cases, all confirmed against the installed
+    package:
+    - IDN suffixes are matched only on the raw labels. The PSL stores
+      them in Unicode, so punycode input under an ASCII TLD never
+      matches them: `example.xn--55qx5d.cn` →
+      `('example', 'xn--55qx5d', 'cn')`.
+    - The parser adds the punycode token from every `// xn--…` comment
+      line (167 lines) as a real rule. So punycode TLDs such as
+      `xn--fiqs8s` *do* match: `example.xn--fiqs8s` →
+      `('', 'example', 'xn--fiqs8s')`.
+    - Each trie node keeps only one `!exception`, so a later exception
+      overwrites an earlier one. Adding an exception rule also marks the
+      parent node as a leaf.
+    - A bare suffix returns itself as both domain and suffix:
+      `co.uk` → `('', 'co.uk', 'co.uk')`.
+    - No match falls back to `rsplit('.', 2)`.
+  - The splitter is about 100 lines and is tested against a table of
+    Python outputs.
+- **Fuzzers.** All 16, upstream semantics and ordering, upstream default
+  selection. Dictionary and TLD files are read as Python reads them
+  (`set(f.read().lower().splitlines())`, UTF-8, same regex filters), with
+  no entry or size cap.
+  - **Dedup and labels.** Candidates are deduplicated by domain, and the
+    first fuzzer to produce a domain keeps the label. In the default run
+    that order is upstream's fixed list (L834-850), then `tld-swap`, then
+    `various`.
+  - **`--fuzzers` (deterministic rule, my call).** Upstream iterates a
+    Python `set`, so which label wins depends on the hash seed. The port
+    always applies the selected fuzzers in upstream's default order,
+    whatever order the user typed them in. The output is then identical
+    to one of Python's possible outputs, and stable between runs.
+    Duplicate names collapse, as in upstream's `set`.
+  - **Punycode and validity.** After generation, candidates are
+    punycoded. Failures are dropped, and so are names that do not match
+    `VALID_FQDN_REGEX` (L98). That regex uses lookarounds; port it as a
+    hand-written validator with identical acceptance, tested against the
+    regex.
+  - **Bare-suffix input** follows `tld`. For example, `-f list co.uk`
+    prints `co.uk.co.uk` first.
+- **IDNA.** Port Python `idna` 3.20's `encode` and `decode` exactly as
+  upstream calls them (defaults: `uts46=False`, `std3_rules=False`,
+  `transitional=False`). Port `check_label`, `check_nfc`,
+  `check_hyphen_ok`, `check_initial_combiner`, `valid_contextj`,
+  `valid_contexto`, `check_bidi`, `alabel`, `ulabel`, and the label and
+  string length checks.
+  - **Behaviour to match, confirmed:** `ab--cd` is rejected,
+    `straße.de` → `xn--strae-oqa.de`, and `ẞ.de` is rejected.
+  - **Validity also depends on Python's own `unicodedata`,** which is
+    version 15.0.0 in Python 3.12.16. idna uses it for bidi classes,
+    combining classes and general categories. Code points that are
+    PVALID in idna 3.20 but unassigned in 15.0 (22,132 of them) are
+    therefore rejected, and the port must reproduce that. Python's
+    `str.lower()` also uses 15.0 case data; the port uses a generated
+    table, not Rust's newer `to_lowercase`.
+  - **Splitting and case.** Labels split on `.`, U+3002, U+FF0E and
+    U+FF61 (non-strict mode). ASCII labels keep their case on encode.
+  - **Tables.** A script in `tools/` generates them from
+    `idna/idnadata.py` in the pinned venv (Unicode 18.0.0): codepoint
+    classes, scripts, joining types and virama combining classes.
+  - **Punycode.** Use the `idna` crate's punycode encoder and decoder
+    only.
+  - **What is not salvaged.** The existing Rust UTS46-based path and
+    `src/name/idna2008.rs` (Unicode 15.1) are not reused. They serve as a
+    reference only.
+- **DNS.** Upstream's `Scanner` resolver setup (L1000-1040), on dnspython
+  2.9.2 semantics.
+  - **Resolvers.** Without `--nameservers`, read `/etc/resolv.conf` with
+    `search=[]`. With it, use `Resolver(configure=False)` and the given
+    servers. `rotate=True`, so the starting server is random per query,
+    as upstream.
+  - **Timing.** `timeout = REQUEST_TIMEOUT_DNS` (2.5 s) per try, and
+    `lifetime = REQUEST_TIMEOUT_DNS * REQUEST_RETRIES_DNS` (5 s), set
+    explicitly. `RETRIES` is a multiplier, not a retry count.
+  - **EDNS.** Payload 1232, flags 0.
+  - **Accepted `--nameservers` values.** IPv4 addresses matching
+    upstream's regex, DoH URLs matching
+    `^https://[a-z0-9.-]{4,253}/dns-query$`, and IPv6 addresses
+    (deviation 13). Anything else is "invalid nameserver: X", exit 2.
+  - **Query order and markers.** NS first, then A and AAAA, and MX only
+    when NS returned records. NXDOMAIN short-circuits, and the
+    `!ServFail` marker is set as upstream.
+  - **Answer lists** follow `_answer_to_list`: string sort, MX preference
+    dropped, trailing dot stripped. A null MX becomes `['']`. Every
+    `[0]` pick uses this order.
+  - **Truncation.** A truncated UDP reply falls back to TCP. Check the TC
+    bit on the raw header before the full parse.
+  - **Salvage.** Reuse the wire code from `src/lookup/dns.rs` after
+    re-review.
+- **Connection addresses.** Exactly as upstream (my call, builder-check
+  follow-up): `_banner_http` connects to `dns_a[0]`; SMTP banner and
+  mxcheck connect by MX hostname through the system resolver, IPv4 only;
+  page fetch and Chrome use the system resolver. `--nameservers` affects
+  only the DNS fields, as upstream. No hard-wired Google DNS.
+- **Registration data (`-w/--whois`): RDAP first, WHOIS fallback**
+  (decided by the user, who considers RDAP more accurate; intentional
+  deviation 6).
+  - **RDAP.** Use the IANA RDAP bootstrap (`dns.json`) to find the
+    registry's RDAP service for the registrable domain
+    (`'.'.join(domain_tld(d)[1:])`, as upstream).
+    - `whois_registrar` is the `fn` of the entity whose role is
+      `registrar`.
+    - `whois_created` is the `registration` event date, formatted as
+      `%Y-%m-%d`.
+  - **WHOIS fallback.** If the TLD has no RDAP service, or the RDAP
+    request fails or returns neither field, fall back to a literal port of
+    upstream's `Whois` class: port 43, the built-in server table, IANA
+    referral, a 2 s timeout, and the same registrar and creation-date
+    regexes and date formats.
+    - The regexes need a preceding `\r\n`, so the first line never
+      matches.
+    - Dates use Python `strptime` semantics: lenient digit counts, C
+      locale `%a`/`%b`, and case-insensitive month names.
+    - A connect timeout or a resolution failure yields an empty response.
+      Other errors skip that domain.
+    - Referral recursion stops after 8 hops, and the server cache is per
+      run (deviation 7).
+  - **Output.** Field names and formats are unchanged, so consumers see
+    the same columns as upstream.
+  - **Lookup scope.** As upstream: only registered rows are looked up,
+    after the scan and after the `-r`/`-u` filter and `-a` cut. Lookups
+    may run concurrently, with the bootstrap file fetched once per run.
+    Output is unaffected.
+  - **Salvage.** The existing bounded RDAP client in `src/lookup.rs`
+    (`rdap_response`, `fetch_registration`, bootstrap handling) after
+    re-review.
+- **GeoIP.** MaxMind `.mmdb` via the `maxminddb` crate, looking up the
+  English country name for `dns_a[0]` as upstream does.
+  - **Database path.** `$GEOLITE2_MMDB`; otherwise
+    `GeoLite2-Country.mmdb` next to the executable (my call, mirroring
+    upstream's `dirname(__file__)`).
+  - **No size cap.** The file is memory-mapped.
+  - **Missing database or library** gives the L1448 error message,
+    exit 2.
+  - The legacy `GeoIP` C library fallback is not ported (deviation 3).
+- **Banners and mxcheck.** Port L921-985 literally. Do not salvage
+  `banner.rs`: it parses complete multi-line replies and connects by IP,
+  which would change results.
+  - **Transport.** A single `recv(1024)` with a 2.0 s timeout.
+    `REQUEST_TIMEOUT_SMTP` applies only to mxcheck.
+  - **`_banner_http`** connects to `dns_a[0]`:80 and sends
+    `HEAD / HTTP/1.1`. It returns the first `server: ` header value,
+    unstripped.
+  - **`_banner_smtp`** connects by MX hostname over IPv4. It returns the
+    first line when it starts with `220`, from position 4 onwards,
+    stripped.
+  - **`_mxcheck`** runs the same exchange as upstream (EHLO, MAIL FROM,
+    RCPT TO), but reads each reply as a complete SMTP response. It sets
+    `mx_spy` only when RCPT gets a 2xx reply. Upstream returns True
+    without reading the RCPT reply (deviation 11).
+  - **MX host.** `dns_mx[0]` in `_answer_to_list` order.
+- **Page fetch / LSH.** Port `UrlOpener` (L274-316) and the LSH steps.
+  - **Redirects and timeout.** Redirects are followed as urllib does,
+    with timeout `REQUEST_TIMEOUT_HTTP`.
+  - **Gzip** is detected by its magic bytes, not by header.
+  - **Meta-refresh** is followed when the body is 64-1024 bytes. The
+    recursion is capped at 8 hops (deviation 7).
+  - **Normalisation.** Port the regexes byte for byte, including their
+    bugs: `url(.+)` is a regex group, and `(action|src|href)=".+"` is
+    greedy.
+  - **TLS.** Candidates use `verify=False` and the reference
+    `verify=True`. A non-2xx response gives no score.
+  - **Candidate URL.** Always `url.full_uri(candidate)`, so the input
+    URL's path and query are used, never those of `--lsh-url` or
+    `--phash-url`.
+  - **Skip rule.** A candidate is skipped when its final URL without the
+    query equals the reference's final URL without the query.
+  - **Reference digest.** If it is None, `''`, `TNULL` or `3::`, LSH is
+    silently disabled. A reference fetch error prints `str(e)` to stderr
+    and exits 1.
+  - **Proxies** come from the environment (`*_proxy`), and on macOS from
+    the system proxy settings too, as `urllib.getproxies()` does.
+  - **Hashing.** Salvage ssdeep (`similarity/ssdeep.rs`). TLSH uses the
+    `fast-tlsh` crate; verify it against py-tlsh 5.0.0 for the T1
+    prefix, the length-inclusive diff, the `TNULL` threshold and the
+    score formula.
+- **pHash.** Drive a local headless Chrome/Chromium over the DevTools
+  protocol with upstream's Selenium options: window size, page-load
+  timeout `WEBDRIVER_PAGELOAD_TIMEOUT`, user agent and proxy.
+  - **Score.** Computed as upstream, with Pillow-equivalent grayscale and
+    Lanczos resampling. Salvage the existing implementation.
+  - **Browsers.** One browser per worker thread, as upstream.
+  - **Startup probe.** A probe launch at validation turns any failure
+    into `parser.error(str(e))`, exit 2.
+  - **Screenshots.** `--screenshots DIR` requires write and execute
+    access. Files are named `'{:08x}_{domain}.png'` from a random per-run
+    id, as upstream.
+- **Config.** Honour upstream's environment variables, with the same
+  fallback-on-bad-value behaviour: `REQUEST_TIMEOUT_DNS`,
+  `REQUEST_RETRIES_DNS`, `REQUEST_TIMEOUT_HTTP`, `REQUEST_TIMEOUT_SMTP`,
+  `WEBDRIVER_PAGELOAD_TIMEOUT`, `GEOLITE2_MMDB` and `DEBUG` (debug
+  messages to stderr).
+  - Upstream's global socket default timeout of 12 s applies to any
+    socket without its own timeout.
+- **Output.** `Format` ports L1169-1235 exactly.
+  - **JSON:** `indent=4`, `sort_keys=True`, `ensure_ascii=True`.
+  - **CSV is hand-built, not Python's `csv` module:**
+    - columns are `fuzzer`, `domain`, then the union of the other keys,
+      sorted;
+    - a string is wrapped in `"…"` if it contains `,`, as upstream does.
+      In addition, a string containing `"` is quoted with inner quotes
+      doubled (RFC 4180). Upstream emits broken rows in that case
+      (deviation 12);
+    - lists are joined with `;`;
+    - `bool` prints `True` or `False`;
+    - other non-string, non-list, non-int values are skipped;
+    - lines end in `\n`.
+  - **CLI table:**
+    - domains are decoded to Unicode when the output encoding is UTF-8,
+      which is always true for the port's stdout and files (my call);
+    - column widths, the `-` placeholder, the
+      `SPYING-MX:`/`MX:`/`NS:`/`HTTP:`/`SMTP:`/`REGISTRAR:`/`CREATED:`
+      labels and GeoIP with spaces removed match upstream;
+    - `ssdeep`, `tlsh` and `phash` are shown only when > 0, while JSON
+      and CSV still include zeros.
+  - **`list`:** domains in sort order.
+  - **Sort order (deterministic rule, my call).** Upstream's
+    `Permutation.__lt__` is not a total order once registered and
+    unregistered rows share a fuzzer, so Python's output order varies
+    between runs. The port sorts by the key
+    `(fuzzer, dns_a[0] + domain if the row has scanner fields else domain)`,
+    where a missing `dns_a` counts as `''`. This matches Python whenever
+    Python's order is well defined: all rows registered, or none.
+- **Threads.** The default is `min(32, logical CPUs + 4)`, as upstream.
+  `std::thread::available_parallelism` stands in for `os.cpu_count()`;
+  they can differ under CPU quotas.
+
+### Intentional deviations from upstream
+
+Kept short and listed in the README:
+
+1. Per-domain errors never abort the run (upstream mostly already behaves
+   this way; Rust guarantees it).
+2. Broken pipe exits quietly instead of a traceback.
+3. Legacy `GeoIP` C library fallback is not supported; `.mmdb` only.
+4. Each network operation (connect + exchange) has a wall-clock ceiling of
+   4× its upstream timeout (my call; e.g. 10 s for a 2.5 s DNS try, 20 s
+   for HTTP). Upstream has none, so a byte-dripping server can stall it
+   indefinitely; only such pathological servers see a different result.
+5. Any upstream bug found during porting is fixed only if the fix cannot
+   change a correct result; each such fix is added to this list.
+6. `-w/--whois` queries RDAP first and uses port-43 WHOIS only as the
+   fallback, so registrar text can differ in punctuation from upstream's
+   WHOIS regex output (for example "MarkMonitor Inc." versus
+   "MarkMonitor, Inc.").
+7. Loops that upstream leaves unbounded are capped at 8 iterations
+   (WHOIS referral and meta-refresh). Upstream recurses until Python's
+   recursion limit.
+8. Upstream behaviour that changes between runs is made deterministic:
+   the label precedence for `--fuzzers` and the row sort order, as
+   described above. The result is always one of the outputs Python can
+   produce.
+9. ANSI colours are emitted only when the actual output stream is a TTY.
+   Upstream decides from the real stdout at import, so `-o FILE` run from
+   a terminal writes escape codes into the file.
+10. The library `run()` never prints and always returns sorted rows.
+11. `mx_spy` requires a 2xx reply to RCPT TO. Upstream does not read
+    that reply, so servers that reject the recipient are reported as
+    spying.
+12. CSV values containing `"` are quoted with the inner quotes doubled.
+    Upstream leaves them unescaped, which corrupts those rows.
+13. `--nameservers` also accepts IPv6 addresses. Upstream rejects them
+    with "invalid nameserver".
+14. `--psl-file FILE` (opt-in) replaces the embedded suffix list for the
+    run. Without it, behaviour is unchanged.
+
+### Improvements beyond upstream (agreed 2026-11-29)
+
+Three rules. Speed work must not change output. Bug fixes change output
+only where upstream's output is plainly wrong (deviations 11 and 12).
+Features and data are off unless requested.
+
+- **Generation speed, identical output.**
+  - IDNA-encode only the label that changed.
+  - Encode the subdomain and suffix once per run.
+  - Take an ASCII fast path in `alabel`. It must be equivalent to the
+    full check for ASCII input; property-test it against the full path.
+  - Drop duplicates while generating, including in the homoglyph second
+    pass, so the same variant is never expanded twice.
+  - Target: `internationalbusinessmachines.com` (65,779 candidates;
+    Python takes 2.1 s) in under 100 ms in a release build.
+- **Scan speed, identical output.**
+  - Within one domain, query A and AAAA concurrently once NS has
+    answered. MX is still sent only when NS returned records.
+  - Reuse HTTP connections per worker.
+  - Fetch the RDAP bootstrap file once per run.
+  - Memory-map the GeoIP database.
+- **Streaming results (library).** `Scanner` and `run` accept an
+  optional per-row callback or channel. It fires as soon as each domain
+  is fully scanned, so monitoring tools can act before the run ends. The
+  returned `Vec` is unchanged.
+- **Data, opt-in.** These files are only read when passed with `-d` or
+  `--tld`. Upstream's own `.dict` files stay byte-identical.
+  - `dictionaries/phishing.dict`: common phishing combo words, for
+    example `login`, `secure`, `account`, `verify`, `support`,
+    `billing`, `auth`, `signin`, `update`, `wallet`, `pay`, `help` and
+    `service`. About 50 words, filtered by upstream's dictionary regex.
+  - `dictionaries/abused_tlds_2026.dict`: a refreshed abused-TLD list
+    taken from a named public report (for example Spamhaus TLD
+    reputation or Interisle's phishing landscape). A leading `#` comment
+    line, which upstream's regex ignores, records the source and date.
+- **`--psl-file FILE`** and **IPv6 nameservers**, as in deviations 13
+  and 14.
+- **Deferred to a later version:** extra record types (TXT/SPF, DMARC,
+  CAA) and Unicode confusables (UTS #39) as a homoglyph source.
+
+Version string (my call): the port reports upstream's version,
+`20250130`, wherever upstream prints or sends it (`--version`, help
+header, TTY banner, default User-Agent), so output and HTTP behaviour
+match byte for byte. The crate's own semver version lives in `Cargo.toml`
+and the library API only.
+
+### What is salvaged, what is dropped
+
+Salvaged (moved, re-reviewed, re-tested):
+`src/engine/tables.rs`, the RDAP client from `src/lookup.rs`, DNS wire encode/decode and UDP/TCP/DoH transport from
+`src/lookup/dns.rs`, `src/similarity/ssdeep.rs`, pHash scoring from
+`src/similarity.rs` (TLSH stays on the `fast-tlsh` crate, re-verified),
+and the bundled `dictionaries/` (verified byte-identical to upstream).
+`src/lookup/banner.rs` is **not** salvaged.
+
+Dropped: everything else, including `evidence.rs`, `output/python.rs`
+(rewritten as `format.rs`), `lookup/scan/scheduled*`, `render*`, the
+v1/v2 engine and work budget, `scope` commands, `tools/benchmark.py`
+as it stands. Old code remains in git history.
+
+### Testing
+
+- **Parity harness (primary).** A Python-driven harness using the pinned
+  `~/dnstwist` checkout generates golden outputs, Rust must match:
+  - offline: candidate sets and full `cli`/`csv`/`json`/`list` output for
+    `tests/fixtures/reference-domains.txt`, plus long-label, IDN,
+    subdomain, dictionary and TLD-file cases. Must include ≥15-char
+    labels such as `americanexpress.com` (15,079 candidates), private-PSL
+    suffixes (`foo.github.io`, `example.blogspot.com`), multi-level
+    suffixes (`example.k12.ca.us`, `shop.example.com.au`) and the bundled
+    `.dict` files;
+  - scanner formatting: upstream `Format` fed recorded permutation dicts
+    with every field populated, compared with Rust `Format` on the same data;
+  - the harness runs upstream with a fixed `PYTHONHASHSEED`. For
+    `--fuzzers` cases, it checks that Rust's output equals the Python
+    output when the fuzzers are given in upstream's default order;
+  - edge tables that pin the port's behaviour to Python:
+    - `domain_tld` on IDN suffixes, bare suffixes, wildcards and
+      exceptions;
+    - `idna.encode`/`decode` on hyphen, bidi, CONTEXTJ/O and NFC cases;
+    - `VALID_FQDN_REGEX` acceptance;
+    - the WHOIS date formats;
+    - the LSH normalisation regexes;
+    - CLI argument errors, help output and abbreviated options.
+- **Scanner behaviour.** Local fake servers (DNS over UDP/TCP/DoH, WHOIS,
+  HTTP, SMTP) driving both implementations where practical, otherwise Rust
+  unit tests asserting upstream-derived expectations.
+- **Robustness.** One failing domain does not abort; deadlines hold;
+  broken pipe; huge dictionary/TLD files.
+- `cargo fmt --check`, `cargo clippy --all-targets -D warnings`,
+  `cargo test --locked`.
+
+## Left to the builder
+
+- Exact Rust signatures, error enum shape, crate choices (CLI parser, CDP
+  client, HTTP client) as long as behaviour matches.
+- Ordering of the port and how to split it into plan steps.
+- How the parity harness is wired (script vs cargo test with
+  `DNSTWIST_REFERENCE_PYTHON`, as the current repo does).
+- Whether the crate/binary keeps the name `dnstwist-rust`.
