@@ -721,13 +721,48 @@ fn connect_map_is_default_deny() {
         connect_map: Some(vec![(("mx.example.test".to_string(), 25), target)]),
         ..TestHooks::default()
     };
-    let stream: TcpStream = net_connect("mx.example.test", 25, T, &hooks).unwrap();
+    let cancel = CancelToken::new();
+    let stream: TcpStream = net_connect("mx.example.test", 25, T, &hooks, &cancel).unwrap();
     assert_eq!(stream.peer_addr().unwrap(), target);
-    let denied = net_connect("other.example.test", 25, T, &hooks).unwrap_err();
+    let denied = net_connect("other.example.test", 25, T, &hooks, &cancel).unwrap_err();
     assert_eq!(denied.kind(), std::io::ErrorKind::ConnectionRefused);
-    let denied = net_connect("mx.example.test", 587, T, &hooks).unwrap_err();
+    let denied = net_connect("mx.example.test", 587, T, &hooks, &cancel).unwrap_err();
     assert_eq!(denied.kind(), std::io::ErrorKind::ConnectionRefused);
     // Without a map, literal addresses connect directly.
-    let direct = net_connect("127.0.0.1", target.port(), T, &TestHooks::default()).unwrap();
+    let direct = net_connect(
+        "127.0.0.1",
+        target.port(),
+        T,
+        &TestHooks::default(),
+        &cancel,
+    )
+    .unwrap();
     assert_eq!(direct.peer_addr().unwrap(), target);
+}
+
+#[test]
+fn connect_honours_cancel_token() {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let target = listener.local_addr().unwrap();
+    let cancel = CancelToken::new();
+    cancel.cancel();
+    let err = net_connect(
+        "127.0.0.1",
+        target.port(),
+        T,
+        &TestHooks::default(),
+        &cancel,
+    )
+    .unwrap_err();
+    assert_eq!(err.kind(), std::io::ErrorKind::Interrupted);
+    // A zero timeout never connects.
+    let err = net_connect(
+        "127.0.0.1",
+        target.port(),
+        Duration::ZERO,
+        &TestHooks::default(),
+        &CancelToken::new(),
+    )
+    .unwrap_err();
+    assert_eq!(err.kind(), std::io::ErrorKind::TimedOut);
 }

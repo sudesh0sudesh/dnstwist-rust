@@ -13,18 +13,25 @@ use std::sync::Mutex;
 use std::thread;
 use std::time::{Duration, Instant};
 use support::fakes::{DnsEntry, DnsTable, FakeDns, Scenario};
-use support::scan::{dns_only_names, expected, fixture, options, render, row_json, scenario_rows};
+use support::scan::{
+    dns_only_names, expected, fixture, net_only_names, options, render, row_json, scenario_rows,
+};
 
 /// Scans a scenario's rows with `threads` workers and applies run()'s
 /// `permutations()` step; returns the rows (as dicts) and the output.
 fn run_scenario(scenario: &Scenario, fixture: &Value, threads: usize) -> (Vec<Value>, String) {
     let fakes = scenario.start_dns();
+    let connect = scenario.start_connect();
     let origin = Url::parse(scenario.json["origin"].as_str().unwrap()).unwrap();
-    let scanner = Scanner::new(options(fixture, &fakes, threads), &origin).unwrap();
-    let mut rows = scenario_rows(scenario);
-    scanner.scan(&mut rows, &CancelToken::new(), ScanCallbacks::default());
     let o = &scenario.json["options"];
     let flag = |k: &str| o[k].as_bool().unwrap();
+    let mut opts = options(fixture, &fakes, threads);
+    opts.banners = flag("banners");
+    opts.mxcheck = flag("mxcheck");
+    opts.test_hooks.connect_map = Some(connect.map.clone());
+    let scanner = Scanner::new(opts, &origin).unwrap();
+    let mut rows = scenario_rows(scenario);
+    scanner.scan(&mut rows, &CancelToken::new(), ScanCallbacks::default());
     let rows = permutations(
         &rows,
         flag("registered"),
@@ -57,6 +64,105 @@ fn dns_scenarios_match_upstream() {
             });
         }
     });
+}
+
+#[test]
+fn banner_and_mxcheck_scenarios_match_upstream() {
+    let names = net_only_names();
+    for expected_name in [
+        "banners",
+        "banner_hostile",
+        "mxcheck_accept",
+        "mxcheck_reject_rcpt",
+        "mxcheck_origin_skipped",
+        "mxcheck_stall",
+        "null_mx_banners",
+    ] {
+        assert!(names.iter().any(|n| n == expected_name), "{names:?}");
+    }
+    thread::scope(|s| {
+        for name in &names {
+            s.spawn(move || {
+                let scenario = Scenario::load(name);
+                let fixture = fixture(name);
+                let (expected_rows, expected_output) = expected(&fixture);
+                for threads in [1, 8] {
+                    let (rows, output) = run_scenario(&scenario, &fixture, threads);
+                    assert_eq!(rows, expected_rows, "{name} (threads {threads}): rows");
+                    assert_eq!(
+                        output, expected_output,
+                        "{name} (threads {threads}): output"
+                    );
+                }
+            });
+        }
+    });
+}
+
+/// `Scanner` over the `mxcheck_accept` scenario with its connect fakes.
+fn mx_scenario(
+    name: &str,
+) -> (
+    Vec<FakeDns>,
+    support::fakes::ConnectFakes,
+    Vec<Permutation>,
+    Scanner,
+) {
+    let scenario = Scenario::load(name);
+    let fakes = scenario.start_dns();
+    let connect = scenario.start_connect();
+    let origin = Url::parse(scenario.json["origin"].as_str().unwrap()).unwrap();
+    let mut opts = options(&fixture(name), &fakes, 2);
+    opts.mxcheck = true;
+    opts.test_hooks.connect_map = Some(connect.map.clone());
+    let scanner = Scanner::new(opts, &origin).unwrap();
+    (fakes, connect, scenario_rows(&scenario), scanner)
+}
+
+#[test]
+fn mxcheck_sends_upstreams_commands() {
+    let (_dns, connect, mut rows, scanner) = mx_scenario("mxcheck_accept");
+    scanner.scan(&mut rows, &CancelToken::new(), ScanCallbacks::default());
+    let spy = connect
+        .endpoints
+        .iter()
+        .find(|(k, _)| k == "mx.spy.test:25")
+        .unwrap();
+    assert_eq!(
+        spy.1.received(),
+        [
+            "EHLO mx.spy.test\r\n",
+            "MAIL FROM: randombob1986@example.test\r\n",
+            "RCPT TO: randomalice1986@spy.test\r\n",
+        ]
+    );
+    // A 421 greeting stops the dialogue before any command.
+    let busy = connect
+        .endpoints
+        .iter()
+        .find(|(k, _)| k == "mx.busy.test:25")
+        .unwrap();
+    assert!(busy.1.received().is_empty());
+}
+
+#[test]
+fn null_mx_is_never_contacted() {
+    // The map holds ":25" (what upstream's connect(('', 25)) would reach);
+    // deviation 17 says nothing connects there.
+    let scenario = Scenario::load("null_mx_banners");
+    let fakes = scenario.start_dns();
+    let connect = scenario.start_connect();
+    let origin = Url::parse("example.test").unwrap();
+    let mut opts = options(&fixture("null_mx_banners"), &fakes, 2);
+    opts.mxcheck = true;
+    opts.banners = true;
+    opts.test_hooks.connect_map = Some(connect.map.clone());
+    let scanner = Scanner::new(opts, &origin).unwrap();
+    let mut rows = scenario_rows(&scenario);
+    scanner.scan(&mut rows, &CancelToken::new(), ScanCallbacks::default());
+    let null = connect.endpoints.iter().find(|(k, _)| k == ":25").unwrap();
+    assert!(null.1.received().is_empty());
+    assert!(rows[0].banner_smtp.is_none() && rows[0].mx_spy.is_none());
 }
 
 /// The `basic` scenario's scanner and rows.

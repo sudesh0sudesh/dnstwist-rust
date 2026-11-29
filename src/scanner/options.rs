@@ -73,13 +73,12 @@ impl Tunables {
     }
 
     /// `http_timeout` as a `Duration`.
-    #[allow(dead_code)] // banners (Task 6)
+    #[allow(dead_code)] // not used by banners: upstream fixes their timeout at 2.0 s
     pub(crate) fn http_timeout(&self) -> Duration {
         seconds(self.http_timeout, DEFAULT_HTTP_TIMEOUT)
     }
 
     /// `smtp_timeout` as a `Duration`.
-    #[allow(dead_code)] // banners and mxcheck (Task 6)
     pub(crate) fn smtp_timeout(&self) -> Duration {
         seconds(self.smtp_timeout, DEFAULT_SMTP_TIMEOUT)
     }
@@ -108,10 +107,10 @@ pub struct ScanOptions {
     pub nameservers: Vec<String>,
     /// The GeoIP database (upstream `--geoip`). Accepted but not used yet.
     pub geoip: Option<PathBuf>,
-    /// Fetch HTTP and SMTP banners (upstream `--banners`). Not used yet.
+    /// Fetch HTTP and SMTP banners (upstream `--banners`).
     pub banners: bool,
     /// Check whether mail servers accept any recipient (upstream
-    /// `--mxcheck`). Not used yet.
+    /// `--mxcheck`).
     pub mxcheck: bool,
     /// The HTTP `User-Agent` (upstream `--useragent`).
     pub useragent: String,

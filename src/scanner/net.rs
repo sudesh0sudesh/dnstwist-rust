@@ -112,9 +112,10 @@ pub(crate) fn connect_addr(
     }
 }
 
-/// Python `socket.create_connection((host, port), timeout)`: tries each
-/// resolved address in order with `timeout` each, and returns the first
-/// that connects or the last error.
+/// Python `socket.connect((host, port))` with a timeout: tries each
+/// resolved IPv4 address in order with `timeout` each, and returns the
+/// first that connects or the last error. Cancelling `cancel` ends it with
+/// `Interrupted`, the ceiling with `TimedOut`.
 ///
 /// With `hooks.connect_map` set, `(host, port)` is looked up literally in
 /// the map instead and anything unmapped is refused (default deny), so
@@ -124,28 +125,62 @@ pub fn connect(
     port: u16,
     timeout: Duration,
     hooks: &TestHooks,
+    cancel: &CancelToken,
 ) -> io::Result<TcpStream> {
+    connect_cancellable(host, port, timeout, hooks, cancel).map_err(|e| match e {
+        WaitError::Timeout => io::ErrorKind::TimedOut.into(),
+        WaitError::Cancelled => io::Error::new(io::ErrorKind::Interrupted, "cancelled"),
+        WaitError::Io(e) => e,
+    })
+}
+
+/// [`connect`] with the failure kept apart: IPv4 only (upstream's
+/// `AF_INET` sockets), every resolved address tried in order with at most
+/// `timeout` each, the resolution and all attempts together never
+/// outlasting `4 x timeout` (deviation 4), and the token checked at least
+/// every 100 ms.
+pub(crate) fn connect_cancellable(
+    host: &str,
+    port: u16,
+    timeout: Duration,
+    hooks: &TestHooks,
+    cancel: &CancelToken,
+) -> Result<TcpStream, WaitError> {
+    let ceiling = deadline_after(Instant::now(), timeout.saturating_mul(4));
     let addrs: Vec<SocketAddr> = match &hooks.connect_map {
         Some(map) => match map.iter().find(|((h, p), _)| h == host && *p == port) {
             Some((_, addr)) => vec![*addr],
             None => {
-                return Err(io::Error::new(
+                return Err(WaitError::Io(io::Error::new(
                     io::ErrorKind::ConnectionRefused,
                     format!("{host}:{port} is not in the test connect map"),
-                ));
+                )));
             }
         },
-        None => (host, port).to_socket_addrs()?.collect(),
+        None => {
+            let owned = host.to_string();
+            run_sliced(ceiling, cancel, move || {
+                (owned.as_str(), port)
+                    .to_socket_addrs()
+                    .map(|it| it.filter(SocketAddr::is_ipv4).collect::<Vec<_>>())
+            })?
+            .map_err(WaitError::Io)?
+        }
     };
     if timeout.is_zero() {
-        return Err(io::ErrorKind::TimedOut.into());
+        return Err(WaitError::Timeout);
     }
-    let mut last = None;
+    let mut last = WaitError::Io(io::Error::other("getaddrinfo returns an empty list"));
     for addr in addrs {
-        match TcpStream::connect_timeout(&addr, timeout) {
+        let deadline = deadline_after(Instant::now(), timeout).min(ceiling);
+        match connect_addr(addr, deadline, cancel) {
             Ok(stream) => return Ok(stream),
-            Err(e) => last = Some(e),
+            Err(WaitError::Cancelled) => return Err(WaitError::Cancelled),
+            Err(e) => last = e,
+        }
+        if Instant::now() >= ceiling {
+            return Err(WaitError::Timeout);
         }
     }
-    Err(last.unwrap_or_else(|| io::Error::other("getaddrinfo returns an empty list")))
+    Err(last)
 }

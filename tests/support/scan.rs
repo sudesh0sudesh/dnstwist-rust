@@ -23,16 +23,33 @@ pub fn dns_only(scenario: &Scenario) -> bool {
         .all(|k| !o[k].as_bool().unwrap())
 }
 
-/// The names of the DNS-only scenarios, sorted.
-pub fn dns_only_names() -> Vec<String> {
+/// Scenarios that add banners or mxcheck to the DNS pipeline, but no
+/// WHOIS or GeoIP.
+pub fn net_only(scenario: &Scenario) -> bool {
+    let o = &scenario.json["options"];
+    let flag = |k: &str| o[k].as_bool().unwrap();
+    (flag("banners") || flag("mxcheck")) && !flag("whois") && !flag("geoip")
+}
+
+fn names_where(keep: impl Fn(&Scenario) -> bool) -> Vec<String> {
     let mut names: Vec<String> = std::fs::read_dir(scenario_dir())
         .unwrap()
         .map(|e| e.unwrap().file_name().into_string().unwrap())
         .filter_map(|n| n.strip_suffix(".json").map(str::to_string))
-        .filter(|n| dns_only(&Scenario::load(n)))
+        .filter(|n| keep(&Scenario::load(n)))
         .collect();
     names.sort();
     names
+}
+
+/// The names of the DNS-only scenarios, sorted.
+pub fn dns_only_names() -> Vec<String> {
+    names_where(dns_only)
+}
+
+/// The names of the banner and mxcheck scenarios, sorted.
+pub fn net_only_names() -> Vec<String> {
+    names_where(net_only)
 }
 
 /// The fixture's expected rows and output: `rows_expected_rust` and

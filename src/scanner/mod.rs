@@ -1,6 +1,7 @@
 //! Live scanning, ported from upstream's `Scanner` (L899-1123).
 //!
 //! - `dns`: the DNS wire layer, transports and the dnspython resolver;
+//! - `banner`: HTTP/SMTP banners and mxcheck (deviations 11, 17);
 //! - `health`: DNS health handling (deviation 20);
 //! - `net`: the connect and sliced-wait helpers;
 //! - `options`: [`ScanOptions`], [`Tunables`] and the test hooks;
@@ -45,6 +46,7 @@
 //! `on_row`. A row that had finished but still awaited a DNS health
 //! verdict is written back and reported with what it found.
 
+pub(crate) mod banner;
 pub(crate) mod dns;
 pub(crate) mod health;
 pub(crate) mod net;
@@ -54,6 +56,7 @@ pub use options::{ScanOptions, Tunables};
 
 use crate::fuzzer::{DnsStatus, Permutation};
 use crate::url::Url;
+use banner::NetCx;
 use dns::resolver::{Answer, RType, ResolveError, Resolver, answer_to_list, enrich_nameserver};
 use dns::transport::NsAddr;
 use health::{Health, HealthConfig, RowOutcome, Tag};
@@ -807,6 +810,12 @@ impl Scanner {
             }
         }
 
+        // A cancel that cut a banner or mxcheck short leaves the row as it
+        // was, like one cancelled during DNS.
+        if cancel.is_cancelled() {
+            return Err(Cancelled);
+        }
+
         Ok(outcome)
     }
 
@@ -833,19 +842,30 @@ impl Scanner {
         })
     }
 
-    /// Upstream `_mxcheck(mxhost, domain_from, domain_rcpt)` (Task 6).
-    fn mxcheck(&self, _mx: &str, _from: &str, _rcpt: &str, _cancel: &CancelToken) -> bool {
-        false
+    fn net_cx<'a>(&'a self, cancel: &'a CancelToken) -> NetCx<'a> {
+        NetCx {
+            tunables: &self.options.tunables,
+            hooks: &self.options.test_hooks,
+            cancel,
+        }
     }
 
-    /// Upstream `_banner_http(ip, vhost)`; `None` for no banner (Task 6).
-    fn banner_http(&self, _ip: &str, _vhost: &str, _cancel: &CancelToken) -> Option<String> {
-        None
+    /// Upstream `_mxcheck(mxhost, domain_from, domain_rcpt)`.
+    fn mxcheck(&self, mx: &str, from: &str, rcpt: &str, cancel: &CancelToken) -> bool {
+        banner::mxcheck(mx, from, rcpt, &self.net_cx(cancel))
     }
 
-    /// Upstream `_banner_smtp(mx)`; `None` for no banner (Task 6).
-    fn banner_smtp(&self, _mx: &str, _cancel: &CancelToken) -> Option<String> {
-        None
+    /// Upstream `_banner_http(ip, vhost)`; `None` for no banner. An
+    /// address that does not parse (upstream would fail to connect) gives
+    /// none.
+    fn banner_http(&self, ip: &str, vhost: &str, cancel: &CancelToken) -> Option<String> {
+        let ip = ip.parse().ok()?;
+        banner::banner_http(ip, vhost, &self.options.useragent, &self.net_cx(cancel))
+    }
+
+    /// Upstream `_banner_smtp(mx)`; `None` for no banner.
+    fn banner_smtp(&self, mx: &str, cancel: &CancelToken) -> Option<String> {
+        banner::banner_smtp(mx, &self.net_cx(cancel))
     }
 }
 

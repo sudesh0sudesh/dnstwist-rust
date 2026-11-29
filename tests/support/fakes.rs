@@ -1019,3 +1019,158 @@ impl Drop for FakeHttp {
         self.stopper.shutdown();
     }
 }
+
+// ------------------------------------------------- scenario `connect` fakes
+
+/// What a scenario `connect` endpoint says (`http` and `smtp` kinds; the
+/// `whois` kind arrives with the WHOIS task).
+#[derive(Clone, Debug)]
+pub enum Endpoint {
+    /// Reads the request up to the blank line, sends `response`, closes.
+    Http { response: Vec<u8> },
+    /// Sends `greeting` on accept, then one of `replies` per line received;
+    /// silent (connection kept) after `stall_after` replies; closes on the
+    /// next line once `replies` run out.
+    Smtp {
+        greeting: Vec<u8>,
+        replies: Vec<Vec<u8>>,
+        stall_after: Option<usize>,
+    },
+}
+
+impl Endpoint {
+    /// From a scenario's endpoint object; `None` for kinds not served yet.
+    pub fn from_json(ep: &Value) -> Option<Endpoint> {
+        let bytes = |v: &Value| latin1(v.as_str().expect("payload string"));
+        match ep["kind"].as_str().expect("kind") {
+            "http" => Some(Endpoint::Http {
+                response: bytes(&ep["response"]),
+            }),
+            "smtp" => Some(Endpoint::Smtp {
+                greeting: bytes(&ep["greeting"]),
+                replies: ep["replies"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(bytes)
+                    .collect(),
+                stall_after: ep["stall_after"]
+                    .as_u64()
+                    .map(|n| usize::try_from(n).unwrap()),
+            }),
+            _ => None,
+        }
+    }
+}
+
+/// One scripted TCP endpoint on 127.0.0.1.
+pub struct FakeEndpoint {
+    pub addr: SocketAddr,
+    _server: ScriptedTcp,
+    lines: Arc<Mutex<Vec<String>>>,
+}
+
+impl FakeEndpoint {
+    pub fn start(endpoint: Endpoint) -> FakeEndpoint {
+        let lines = Arc::new(Mutex::new(Vec::new()));
+        let seen = lines.clone();
+        let server = ScriptedTcp::start(move |mut conn, stopper| match &endpoint {
+            Endpoint::Http { response } => {
+                let mut request = Vec::new();
+                let mut buf = [0u8; 1024];
+                while !request.windows(4).any(|w| w == b"\r\n\r\n") {
+                    if stopper.stopped() {
+                        return;
+                    }
+                    match conn.read(&mut buf) {
+                        Ok(0) => return,
+                        Ok(n) => request.extend_from_slice(&buf[..n]),
+                        Err(e) if is_tick(&e) => {}
+                        Err(_) => return,
+                    }
+                }
+                seen.lock()
+                    .unwrap()
+                    .push(String::from_utf8_lossy(&request).into_owned());
+                let _ = conn.write_all(response);
+                finish(conn, stopper);
+            }
+            Endpoint::Smtp {
+                greeting,
+                replies,
+                stall_after,
+            } => {
+                if !greeting.is_empty() && conn.write_all(greeting).is_err() {
+                    return;
+                }
+                let mut sent = 0;
+                let mut pending = Vec::new();
+                let mut buf = [0u8; 1024];
+                loop {
+                    if stopper.stopped() {
+                        return;
+                    }
+                    while let Some(at) = pending.iter().position(|b| *b == b'\n') {
+                        let line: Vec<u8> = pending.drain(..=at).collect();
+                        seen.lock()
+                            .unwrap()
+                            .push(String::from_utf8_lossy(&line).into_owned());
+                        if *stall_after == Some(sent) {
+                            continue; // silent, connection kept
+                        }
+                        match replies.get(sent) {
+                            Some(reply) => {
+                                if conn.write_all(reply).is_err() {
+                                    return;
+                                }
+                                sent += 1;
+                            }
+                            None => return, // exhausted: close
+                        }
+                    }
+                    match conn.read(&mut buf) {
+                        Ok(0) => return,
+                        Ok(n) => pending.extend_from_slice(&buf[..n]),
+                        Err(e) if is_tick(&e) => {}
+                        Err(_) => return,
+                    }
+                }
+            }
+        });
+        FakeEndpoint {
+            addr: server.addr,
+            _server: server,
+            lines,
+        }
+    }
+
+    /// What the client sent: the HTTP request head, or each SMTP line.
+    pub fn received(&self) -> Vec<String> {
+        self.lines.lock().unwrap().clone()
+    }
+}
+
+/// A scenario's `connect` section, served; `map` is the
+/// `TestHooks::connect_map` that routes to it.
+pub struct ConnectFakes {
+    pub map: Vec<((String, u16), SocketAddr)>,
+    pub endpoints: Vec<(String, FakeEndpoint)>,
+}
+
+impl Scenario {
+    /// Starts one fake per `http` and `smtp` endpoint of `connect`.
+    pub fn start_connect(&self) -> ConnectFakes {
+        let mut map = Vec::new();
+        let mut endpoints = Vec::new();
+        for (key, ep) in self.json["connect"].as_object().expect("connect map") {
+            let Some(endpoint) = Endpoint::from_json(ep) else {
+                continue;
+            };
+            let (host, port) = key.rsplit_once(':').expect("host:port key");
+            let fake = FakeEndpoint::start(endpoint);
+            map.push(((host.to_string(), port.parse().unwrap()), fake.addr));
+            endpoints.push((key.clone(), fake));
+        }
+        ConnectFakes { map, endpoints }
+    }
+}
