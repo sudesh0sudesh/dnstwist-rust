@@ -19,9 +19,10 @@
 //! case variation never reaches the wire).
 //!
 //! The scripted servers (`ScriptedUdp`, `ScriptedTcp`, `FakeHttp`) let a
-//! test misbehave on purpose. Later tasks add the scenario's `connect`
-//! endpoints (HTTP, SMTP, WHOIS) and RDAP here; all scenario payload
-//! strings are latin-1 byte strings (see [`latin1`]).
+//! test misbehave on purpose. A scenario's `connect` endpoints (HTTP, SMTP
+//! and WHOIS) are served by [`FakeEndpoint`]; [`FakeRdap`] serves an RDAP
+//! bootstrap file and per-domain RDAP replies over plain HTTP. All
+//! scenario payload strings are latin-1 byte strings (see [`latin1`]).
 
 use hickory_proto::op::Message;
 use serde_json::Value;
@@ -1022,8 +1023,7 @@ impl Drop for FakeHttp {
 
 // ------------------------------------------------- scenario `connect` fakes
 
-/// What a scenario `connect` endpoint says (`http` and `smtp` kinds; the
-/// `whois` kind arrives with the WHOIS task).
+/// What a scenario `connect` endpoint says.
 #[derive(Clone, Debug)]
 pub enum Endpoint {
     /// Reads the request up to the blank line, sends `response`, closes.
@@ -1036,13 +1036,29 @@ pub enum Endpoint {
         replies: Vec<Vec<u8>>,
         stall_after: Option<usize>,
     },
+    /// Reads one line (the query, CR/LF stripped), sends
+    /// `replies["<server> <query>"]` (nothing if absent), then closes.
+    Whois {
+        server: String,
+        replies: BTreeMap<String, Vec<u8>>,
+    },
 }
 
 impl Endpoint {
-    /// From a scenario's endpoint object; `None` for kinds not served yet.
-    pub fn from_json(ep: &Value) -> Option<Endpoint> {
+    /// From a scenario's endpoint object; `host` is the host part of its
+    /// `connect` key and `whois` the scenario's `whois` table.
+    pub fn from_json(ep: &Value, host: &str, whois: &Value) -> Option<Endpoint> {
         let bytes = |v: &Value| latin1(v.as_str().expect("payload string"));
         match ep["kind"].as_str().expect("kind") {
+            "whois" => Some(Endpoint::Whois {
+                server: host.to_string(),
+                replies: whois
+                    .as_object()
+                    .expect("whois table")
+                    .iter()
+                    .map(|(k, v)| (k.clone(), bytes(v)))
+                    .collect(),
+            }),
             "http" => Some(Endpoint::Http {
                 response: bytes(&ep["response"]),
             }),
@@ -1136,6 +1152,33 @@ impl FakeEndpoint {
                     }
                 }
             }
+            Endpoint::Whois { server, replies } => {
+                let end = Instant::now() + Duration::from_secs(3);
+                let mut line = Vec::new();
+                let mut buf = [0u8; 1024];
+                while !line.contains(&b'\n') {
+                    if stopper.stopped() || Instant::now() > end {
+                        return;
+                    }
+                    match conn.read(&mut buf) {
+                        Ok(0) => break,
+                        Ok(n) => line.extend_from_slice(&buf[..n]),
+                        Err(e) if is_tick(&e) => {}
+                        Err(_) => return,
+                    }
+                }
+                let first = line.split(|b| *b == b'\n').next().unwrap_or_default();
+                let first = first.strip_suffix(b"\r").unwrap_or(first);
+                // latin-1: every byte is the code point of the same value
+                let query: String = first.iter().map(|b| char::from(*b)).collect();
+                seen.lock().unwrap().push(query.clone());
+                if let Some(reply) = replies.get(&format!("{server} {query}"))
+                    && conn.write_all(reply).is_err()
+                {
+                    return;
+                }
+                finish(conn, stopper);
+            }
         });
         FakeEndpoint {
             addr: server.addr,
@@ -1144,7 +1187,8 @@ impl FakeEndpoint {
         }
     }
 
-    /// What the client sent: the HTTP request head, or each SMTP line.
+    /// What the client sent: the HTTP request head, each SMTP line, or
+    /// each WHOIS query (one per connection).
     pub fn received(&self) -> Vec<String> {
         self.lines.lock().unwrap().clone()
     }
@@ -1158,19 +1202,136 @@ pub struct ConnectFakes {
 }
 
 impl Scenario {
-    /// Starts one fake per `http` and `smtp` endpoint of `connect`.
+    /// Starts one fake per endpoint of `connect`.
     pub fn start_connect(&self) -> ConnectFakes {
         let mut map = Vec::new();
         let mut endpoints = Vec::new();
         for (key, ep) in self.json["connect"].as_object().expect("connect map") {
-            let Some(endpoint) = Endpoint::from_json(ep) else {
+            let (host, port) = key.rsplit_once(':').expect("host:port key");
+            let Some(endpoint) = Endpoint::from_json(ep, host, &self.json["whois"]) else {
                 continue;
             };
-            let (host, port) = key.rsplit_once(':').expect("host:port key");
             let fake = FakeEndpoint::start(endpoint);
             map.push(((host.to_string(), port.parse().unwrap()), fake.addr));
             endpoints.push((key.clone(), fake));
         }
         ConnectFakes { map, endpoints }
     }
+}
+
+// ------------------------------------------------------------- RDAP
+
+/// An RDAP registry and the IANA bootstrap file pointing at it, over plain
+/// HTTP on 127.0.0.1. `GET /dns.json` is the bootstrap: one service for
+/// `tlds` whose base URL is this server's `/rdap/`. `GET
+/// /rdap/domain/<name>` answers from `domains`, else 404.
+pub struct FakeRdap {
+    pub http: FakeHttp,
+    /// `http://127.0.0.1:<port>/dns.json`, for `TestHooks::rdap_bootstrap_url`.
+    pub bootstrap_url: String,
+}
+
+/// How [`FakeRdap`] answers one path.
+#[derive(Clone)]
+pub enum RdapReply {
+    /// This status, `application/rdap+json`, and this body.
+    Json(u16, String),
+    /// Raw bytes (a redirect, a broken reply ...), then close.
+    Raw(Vec<u8>),
+    /// Nothing, connection kept open.
+    Silent,
+}
+
+impl FakeRdap {
+    /// `bootstrap`: `None` serves the one-service file; `Some` serves this
+    /// reply for `/dns.json` instead.
+    pub fn start(
+        tlds: &[&str],
+        bootstrap: Option<RdapReply>,
+        domains: Vec<(String, RdapReply)>,
+    ) -> FakeRdap {
+        let base = Arc::new(Mutex::new(String::new()));
+        let tlds: Vec<String> = tlds.iter().map(|t| (*t).to_string()).collect();
+        let b = base.clone();
+        let http = FakeHttp::start(move |req| {
+            let reply = if req.target == "/dns.json" {
+                bootstrap.clone().unwrap_or_else(|| {
+                    let services = serde_json::json!({
+                        "version": "1.0",
+                        "services": [[tlds, [format!("{}/rdap/", b.lock().unwrap())]]],
+                    });
+                    RdapReply::Json(200, services.to_string())
+                })
+            } else {
+                let name = req.target.strip_prefix("/rdap/domain/").unwrap_or("");
+                domains
+                    .iter()
+                    .find(|(d, _)| d == name)
+                    .map(|(_, r)| r.clone())
+                    .unwrap_or_else(|| RdapReply::Json(404, r#"{"errorCode":404}"#.to_string()))
+            };
+            match reply {
+                RdapReply::Json(status, body) => HttpReply::Bytes(http_response(
+                    status,
+                    "X",
+                    "application/rdap+json",
+                    body.as_bytes(),
+                )),
+                RdapReply::Raw(bytes) => HttpReply::Bytes(bytes),
+                RdapReply::Silent => HttpReply::Silent,
+            }
+        });
+        *base.lock().unwrap() = format!("http://{}", http.addr);
+        let bootstrap_url = format!("http://{}/dns.json", http.addr);
+        FakeRdap {
+            http,
+            bootstrap_url,
+        }
+    }
+
+    /// How many requests reached `target`.
+    pub fn hits(&self, target: &str) -> usize {
+        self.http
+            .requests()
+            .iter()
+            .filter(|r| r.target == target)
+            .count()
+    }
+}
+
+/// An RDAP domain object: `registrar` is the `fn` of a `registrar`-role
+/// entity (listed after a `registrant` one), `created` the `registration`
+/// event (listed after a `last changed` one).
+pub fn rdap_domain(name: &str, registrar: Option<&str>, created: Option<&str>) -> String {
+    let vcard = |name: &str| {
+        serde_json::json!([
+            "vcard",
+            [["version", {}, "text", "4.0"], ["fn", {}, "text", name]]
+        ])
+    };
+    let mut entities = vec![serde_json::json!({
+        "objectClassName": "entity",
+        "roles": ["registrant"],
+        "vcardArray": vcard("Registrant Person"),
+    })];
+    if let Some(r) = registrar {
+        entities.push(serde_json::json!({
+            "objectClassName": "entity",
+            "roles": ["technical", "registrar"],
+            "vcardArray": vcard(r),
+        }));
+    }
+    let mut events = vec![serde_json::json!({
+        "eventAction": "last changed", "eventDate": "2024-05-06T07:08:09Z"
+    })];
+    if let Some(c) = created {
+        events.push(serde_json::json!({ "eventAction": "registration", "eventDate": c }));
+    }
+    serde_json::json!({
+        "objectClassName": "domain",
+        "ldhName": name.to_uppercase(),
+        "entities": entities,
+        "events": events,
+    })
+    .to_string()
 }

@@ -5,7 +5,8 @@ use std::path::Path;
 pub(crate) use crate::idna::py_lower;
 
 /// Python `str.isspace()`: bidirectional class WS, B or S, or category Zs.
-fn is_space(c: char) -> bool {
+/// It is also the set `re`'s `\s` matches in a `str` pattern.
+pub(crate) fn is_space(c: char) -> bool {
     matches!(
         c,
         '\t' | '\n'
@@ -56,6 +57,35 @@ pub(crate) fn lines(text: &str) -> Vec<&str> {
     }
     if start < text.len() {
         out.push(&text[start..]);
+    }
+    out
+}
+
+/// Python `str.splitlines()` (no line ends kept).
+pub(crate) fn splitlines(text: &str) -> Vec<&str> {
+    lines(text)
+        .into_iter()
+        .map(|line| {
+            if let Some(rest) = line.strip_suffix("\r\n") {
+                return rest;
+            }
+            let mut chars = line.chars();
+            match chars.next_back() {
+                Some(
+                    '\n' | '\r' | '\x0b' | '\x0c' | '\x1c' | '\x1d' | '\x1e' | '\u{85}'
+                    | '\u{2028}' | '\u{2029}',
+                ) => chars.as_str(),
+                _ => line,
+            }
+        })
+        .collect()
+}
+
+/// Python `bytes.decode('utf-8', errors='ignore')`.
+pub(crate) fn decode_ignore(bytes: &[u8]) -> String {
+    let mut out = String::with_capacity(bytes.len());
+    for chunk in bytes.utf8_chunks() {
+        out.push_str(chunk.valid());
     }
     out
 }

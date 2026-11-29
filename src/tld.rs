@@ -34,7 +34,7 @@ use std::sync::OnceLock;
 
 const EMBEDDED: &str = include_str!("tld/effective_tld_names.dat.txt");
 
-#[derive(Debug, Default)]
+#[derive(Clone, Debug, Default)]
 struct Node {
     children: Option<HashMap<String, Node>>,
     exception: Option<String>,
@@ -42,7 +42,7 @@ struct Node {
 }
 
 /// Reversed-label trie of public suffix rules.
-#[derive(Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub struct SuffixList {
     root: Node,
 }

@@ -72,8 +72,8 @@ impl Tunables {
         seconds(self.dns_timeout, DEFAULT_DNS_TIMEOUT)
     }
 
-    /// `http_timeout` as a `Duration`.
-    #[allow(dead_code)] // not used by banners: upstream fixes their timeout at 2.0 s
+    /// `http_timeout` as a `Duration` (RDAP; banners use upstream's fixed
+    /// 2.0 s).
     pub(crate) fn http_timeout(&self) -> Duration {
         seconds(self.http_timeout, DEFAULT_HTTP_TIMEOUT)
     }
@@ -105,7 +105,11 @@ pub struct ScanOptions {
     /// DNS servers to query instead of the system's: IP addresses or DoH
     /// `https` URLs (upstream `--nameservers`, already split at commas).
     pub nameservers: Vec<String>,
-    /// The GeoIP database (upstream `--geoip`). Accepted but not used yet.
+    /// The GeoIP database (upstream `--geoip`): the country of each row's
+    /// first A address. [`Scanner::new`](crate::Scanner::new) opens it and
+    /// fails with `ScanError::GeoipDatabase` when it cannot.
+    /// [`default_geoip_path`](crate::default_geoip_path) is where the CLI
+    /// looks.
     pub geoip: Option<PathBuf>,
     /// Fetch HTTP and SMTP banners (upstream `--banners`).
     pub banners: bool,
@@ -202,7 +206,9 @@ pub struct TestHooks {
     /// it was given and goes to the mapped address instead; anything
     /// unmapped fails with `ConnectionRefused` (default deny).
     pub connect_map: Option<Vec<((String, u16), SocketAddr)>>,
-    /// Where RDAP fetches its bootstrap file (Task 7).
+    /// Where RDAP fetches its bootstrap file (plain `http` allowed). With
+    /// `connect_map` set and this `None`, RDAP is off: tests never reach
+    /// IANA.
     pub rdap_bootstrap_url: Option<String>,
     /// `Some`: the resolvers shuffle their nameservers from this seed
     /// instead of OS randomness.

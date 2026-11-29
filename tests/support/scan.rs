@@ -52,6 +52,30 @@ pub fn net_only_names() -> Vec<String> {
     names_where(net_only)
 }
 
+/// The names of the WHOIS scenarios, sorted.
+pub fn whois_names() -> Vec<String> {
+    names_where(|s| s.json["options"]["whois"].as_bool().unwrap())
+}
+
+/// The names of the GeoIP scenarios, sorted.
+pub fn geoip_names() -> Vec<String> {
+    names_where(|s| s.json["options"]["geoip"].as_bool().unwrap())
+}
+
+/// A scenario's vendored GeoIP database (`geoip_db`), if any.
+pub fn geoip_db(scenario: &Scenario) -> Option<PathBuf> {
+    let file = match scenario.json["geoip_db"].as_str()? {
+        "country" => "GeoIP2-Country-Test.mmdb",
+        "city" => "GeoIP2-City-Test.mmdb",
+        other => panic!("unknown geoip_db {other}"),
+    };
+    Some(
+        PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/data")
+            .join(file),
+    )
+}
+
 /// The fixture's expected rows and output: `rows_expected_rust` and
 /// `output_expected_rust` when present, else `rows` and `output`.
 pub fn expected(fixture: &Value) -> (Vec<Value>, String) {

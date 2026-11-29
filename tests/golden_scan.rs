@@ -7,19 +7,31 @@
 
 mod support;
 
-use dnstwist::{CancelToken, Permutation, Progress, ScanCallbacks, Scanner, Url, permutations};
+use dnstwist::testing::TestHooks;
+use dnstwist::{
+    CancelToken, Permutation, Progress, Registration, ScanCallbacks, ScanError, ScanOptions,
+    Scanner, SuffixList, Url, fill_registration, permutations,
+};
 use serde_json::Value;
+use std::collections::BTreeSet;
 use std::sync::Mutex;
 use std::thread;
 use std::time::{Duration, Instant};
-use support::fakes::{DnsEntry, DnsTable, FakeDns, Scenario};
+use support::fakes::{DnsEntry, DnsTable, FakeDns, FakeRdap, Scenario};
 use support::scan::{
-    dns_only_names, expected, fixture, net_only_names, options, render, row_json, scenario_rows,
+    dns_only_names, expected, fixture, geoip_db, geoip_names, net_only_names, options, render,
+    row_json, scenario_rows, whois_names,
 };
 
 /// Scans a scenario's rows with `threads` workers and applies run()'s
-/// `permutations()` step; returns the rows (as dicts) and the output.
-fn run_scenario(scenario: &Scenario, fixture: &Value, threads: usize) -> (Vec<Value>, String) {
+/// `permutations()` step, then its WHOIS step when the scenario asks for
+/// it (RDAP off: the bootstrap fake has no service for any scenario TLD);
+/// returns the rows (as dicts), the output and the debug messages.
+fn run_scenario_debug(
+    scenario: &Scenario,
+    fixture: &Value,
+    threads: usize,
+) -> (Vec<Value>, String, Vec<String>) {
     let fakes = scenario.start_dns();
     let connect = scenario.start_connect();
     let origin = Url::parse(scenario.json["origin"].as_str().unwrap()).unwrap();
@@ -28,19 +40,135 @@ fn run_scenario(scenario: &Scenario, fixture: &Value, threads: usize) -> (Vec<Va
     let mut opts = options(fixture, &fakes, threads);
     opts.banners = flag("banners");
     opts.mxcheck = flag("mxcheck");
+    opts.geoip = geoip_db(scenario);
     opts.test_hooks.connect_map = Some(connect.map.clone());
+    let tunables = opts.tunables.clone();
     let scanner = Scanner::new(opts, &origin).unwrap();
     let mut rows = scenario_rows(scenario);
-    scanner.scan(&mut rows, &CancelToken::new(), ScanCallbacks::default());
-    let rows = permutations(
+    let messages = Mutex::new(Vec::<String>::new());
+    let on_debug = |m: &str| messages.lock().unwrap().push(m.to_string());
+    let callbacks = ScanCallbacks {
+        on_row: None,
+        on_progress: None,
+        on_debug: Some(&on_debug),
+    };
+    scanner.scan(&mut rows, &CancelToken::new(), callbacks);
+    let mut rows = permutations(
         &rows,
         flag("registered"),
         flag("unregistered"),
         flag("all"),
         false,
     );
+    if flag("whois") {
+        let rdap = FakeRdap::start(&["invalid"], None, vec![]);
+        let hooks = TestHooks {
+            connect_map: Some(connect.map.clone()),
+            rdap_bootstrap_url: Some(rdap.bootstrap_url.clone()),
+            ..TestHooks::default()
+        };
+        let reg = Registration::new(&tunables, SuffixList::embedded(), &hooks);
+        fill_registration(&mut rows, &reg, &CancelToken::new(), threads);
+        assert_eq!(rdap.http.requests().len(), 1, "only the bootstrap");
+    }
     let output = render(&rows, o["format"].as_str().unwrap());
-    (rows.iter().map(row_json).collect(), output)
+    let rows = rows.iter().map(row_json).collect();
+    (rows, output, messages.into_inner().unwrap())
+}
+
+fn run_scenario(scenario: &Scenario, fixture: &Value, threads: usize) -> (Vec<Value>, String) {
+    let (rows, output, _) = run_scenario_debug(scenario, fixture, threads);
+    (rows, output)
+}
+
+/// Every scenario in `names` against its fixture, at 1 and 8 threads.
+fn check_scenarios(names: &[String]) {
+    thread::scope(|s| {
+        for name in names {
+            s.spawn(move || {
+                let scenario = Scenario::load(name);
+                let fixture = fixture(name);
+                let (expected_rows, expected_output) = expected(&fixture);
+                for threads in [1, 8] {
+                    let (rows, output) = run_scenario(&scenario, &fixture, threads);
+                    assert_eq!(rows, expected_rows, "{name} (threads {threads}): rows");
+                    assert_eq!(
+                        output, expected_output,
+                        "{name} (threads {threads}): output"
+                    );
+                }
+            });
+        }
+    });
+}
+
+#[test]
+fn whois_scenarios_match_upstream() {
+    // format_cli and format_csv run WHOIS too, with banners and mxcheck:
+    // every scan scenario is now exercised by some test here.
+    let names = whois_names();
+    assert_eq!(
+        names,
+        [
+            "format_cli",
+            "format_csv",
+            "whois_basic",
+            "whois_dates",
+            "whois_referral"
+        ]
+    );
+    check_scenarios(&names);
+}
+
+#[test]
+fn geoip_scenarios_match_upstream() {
+    let names = geoip_names();
+    assert_eq!(names, ["geoip_city", "geoip_country"]);
+    check_scenarios(&names);
+}
+
+#[test]
+fn geoip_debug_only_for_lookup_errors() {
+    // Upstream calls _debug only when country_by_addr raises (an address
+    // missing from the database, a City database); a record without an
+    // English country name is skipped silently. The fixtures list the
+    // addresses whose lookup raised.
+    for name in geoip_names() {
+        let scenario = Scenario::load(&name);
+        let fixture = fixture(&name);
+        let want: BTreeSet<String> = fixture["geoip_errors"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|e| e[0].as_str().unwrap().to_string())
+            .collect();
+        let (rows, _, messages) = run_scenario_debug(&scenario, &fixture, 2);
+        let got: BTreeSet<String> = messages
+            .iter()
+            .filter(|m| m.contains(" GeoIP: "))
+            .map(|m| {
+                let domain = m.split(' ').next().unwrap();
+                let row = rows.iter().find(|r| r["domain"] == domain).unwrap();
+                row["dns_a"][0].as_str().unwrap().to_string()
+            })
+            .collect();
+        assert_eq!(got, want, "{name}: {messages:?}");
+    }
+}
+
+#[test]
+fn missing_geoip_database_is_an_error() {
+    let origin = Url::parse("example.test").unwrap();
+    for path in ["/nonexistent/GeoLite2-Country.mmdb", "Cargo.toml"] {
+        let mut o = ScanOptions::default();
+        o.geoip = Some(path.into());
+        o.test_hooks.dns_servers = vec!["127.0.0.1:9".parse().unwrap()];
+        match Scanner::new(o, &origin) {
+            Err(ScanError::GeoipDatabase(msg)) => assert!(!msg.is_empty()),
+            Err(e) => panic!("{path}: {e:?}"),
+            Ok(_) => panic!("{path}: opened"),
+        }
+    }
 }
 
 #[test]

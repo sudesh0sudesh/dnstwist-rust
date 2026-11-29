@@ -1,0 +1,492 @@
+//! Registration data for `-w/--whois`: RDAP first, then a port of
+//! upstream's `Whois` class (deviation 6).
+//!
+//! # Scope (run() L1587-1603)
+//!
+//! [`fill_registration`] looks up only the registered rows, by their
+//! registrable name `'.'.join(domain_tld(d)[1:])` under the run's suffix
+//! list (so `--psl-file` applies), and sets `whois_registrar` and
+//! `whois_created` (`%Y-%m-%d`) where an answer has them. Lookups run on
+//! up to `threads` threads; the result does not depend on their order.
+//!
+//! # RDAP
+//!
+//! The IANA bootstrap file (`https://data.iana.org/rdap/dns.json`, test
+//! hooks can point elsewhere) is fetched once per [`Registration`]. The
+//! service for the name's longest matching suffix (RFC 9224) is asked for
+//! `<base>domain/<name>` with `Accept: application/rdap+json`: `https`
+//! only, no proxy, no redirects, `REQUEST_TIMEOUT_HTTP` per connect and
+//! read, 4 times that in all (deviation 4), and at most 512 KiB of body.
+//! A `200` reply must be a `domain` object whose `ldhName` is the name.
+//!
+//! - the registrar is the `fn` of the first entity whose roles include
+//!   `registrar`;
+//! - the creation date is the `eventDate` of the first `registration`
+//!   event, as written (its `YYYY-MM-DD` prefix, which must be a date).
+//!
+//! # WHOIS fallback
+//!
+//! When the bootstrap cannot be had or has no service for the name, or
+//! the RDAP request fails (any non-200 status, a redirect, a timeout, a
+//! body too large, bad JSON, the wrong object), or the answer has neither
+//! field, the lookup goes to the [`whois`] port instead. One RDAP field is
+//! enough: the other then stays empty.
+
+mod strptime;
+mod whois;
+
+pub use strptime::{PyDateTime, brute_datetime, py_strptime};
+pub use whois::{whois_extract, whois_refer};
+
+use super::CancelToken;
+use super::net;
+use super::options::{TestHooks, Tunables};
+use crate::fuzzer::Permutation;
+use crate::tld::{SuffixList, domain_tld_with};
+use serde_json::Value;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+use std::thread;
+use std::time::{Duration, Instant};
+use whois::{WhoisClient, WhoisError};
+
+/// Where RDAP's bootstrap file lives.
+const RDAP_BOOTSTRAP: &str = "https://data.iana.org/rdap/dns.json";
+/// The largest RDAP reply read.
+const RDAP_LIMIT: u64 = 512 * 1024;
+/// The largest bootstrap file read (IANA's is about 40 KiB).
+const BOOTSTRAP_LIMIT: u64 = 4 * 1024 * 1024;
+
+/// A registrar and a creation date (`%Y-%m-%d`).
+type Fields = (Option<String>, Option<String>);
+
+/// The WHOIS error sink.
+type DebugFn = dyn Fn(&str) + Send + Sync;
+
+/// One bootstrap service: its suffixes (lower case) and base URLs.
+type Services = Vec<(Vec<String>, Vec<String>)>;
+
+/// The bootstrap file, once fetched.
+enum Bootstrap {
+    NotFetched,
+    /// `None`: no usable bootstrap; RDAP is off for this run.
+    Fetched(Option<Arc<Services>>),
+}
+
+/// Registration lookups for one run: the RDAP bootstrap and the WHOIS
+/// server cache live here, not in global state.
+pub struct Registration {
+    suffixes: SuffixList,
+    http_timeout: Duration,
+    /// `None`: RDAP is off (test hooks without a bootstrap URL).
+    bootstrap_url: Option<String>,
+    allow_http: bool,
+    bootstrap: Mutex<Bootstrap>,
+    agent: ureq::Agent,
+    whois: WhoisClient,
+    /// Where WHOIS errors go (upstream's `_debug(e)` in run()).
+    on_debug: Option<Box<DebugFn>>,
+}
+
+impl Registration {
+    /// A run's lookups. `suffixes` is the run's suffix list (`--psl-file`
+    /// or the embedded one); `tunables.http_timeout` bounds RDAP.
+    ///
+    /// With test hooks, WHOIS connects go through `connect_map` and the
+    /// bootstrap comes from `rdap_bootstrap_url` (plain `http` allowed);
+    /// with a connect map but no bootstrap URL, RDAP is off, so a test
+    /// never reaches IANA.
+    pub fn new(tunables: &Tunables, suffixes: &SuffixList, hooks: &TestHooks) -> Registration {
+        let http_timeout = tunables.http_timeout();
+        let (bootstrap_url, allow_http) = match (&hooks.rdap_bootstrap_url, &hooks.connect_map) {
+            (Some(url), _) => (Some(url.clone()), true),
+            (None, Some(_)) => (None, false),
+            (None, None) => (Some(RDAP_BOOTSTRAP.to_string()), false),
+        };
+        let config = ureq::Agent::config_builder()
+            .https_only(!allow_http)
+            .proxy(None)
+            .http_status_as_error(false)
+            .max_redirects(0)
+            .max_redirects_will_error(false)
+            .timeout_global(Some(http_timeout.saturating_mul(4)))
+            .timeout_resolve(Some(http_timeout))
+            .timeout_connect(Some(http_timeout))
+            .timeout_per_read(Some(http_timeout))
+            .timeout_per_write(Some(http_timeout))
+            .build();
+        Registration {
+            suffixes: suffixes.clone(),
+            http_timeout,
+            bootstrap_url,
+            allow_http,
+            bootstrap: Mutex::new(Bootstrap::NotFetched),
+            agent: ureq::Agent::new_with_config(config),
+            whois: WhoisClient::new(hooks.clone(), false),
+            on_debug: None,
+        }
+    }
+
+    /// Sends the error of each failed WHOIS lookup (what upstream's run()
+    /// passes to `_debug`) to `f`, from the lookup threads.
+    pub fn with_debug(mut self, f: impl Fn(&str) + Send + Sync + 'static) -> Registration {
+        self.on_debug = Some(Box::new(f));
+        self
+    }
+
+    /// Lets WHOIS connect to non-public addresses (deviation 21 opt-out,
+    /// `ScanOptions::allow_private_targets`).
+    pub fn allow_private_targets(mut self, allow: bool) -> Registration {
+        self.whois.set_allow_private(allow);
+        self
+    }
+
+    /// The registrar and the creation date (`%Y-%m-%d`) of `domain`, which
+    /// is queried as given (callers pass the registrable name). `(None,
+    /// None)` when nothing is known, or when `cancel` fired.
+    pub fn lookup(&self, domain: &str, cancel: &CancelToken) -> (Option<String>, Option<String>) {
+        self.lookup_inner(domain, cancel).unwrap_or_default()
+    }
+
+    /// [`lookup`](Self::lookup); `None` when cancelled.
+    fn lookup_inner(&self, domain: &str, cancel: &CancelToken) -> Option<Fields> {
+        if let Some(found) = self.rdap(domain, cancel)? {
+            return Some(found);
+        }
+        match self.whois.whois(&self.suffixes, domain, cancel) {
+            Ok((registrar, created)) => Some((registrar, created.map(|d| d.ymd()))),
+            Err(WhoisError::Cancelled) => None,
+            // run() passes the exception to _debug and moves on.
+            Err(WhoisError::Failed(e)) => {
+                if let Some(f) = &self.on_debug {
+                    f(&e);
+                }
+                Some((None, None))
+            }
+        }
+    }
+
+    /// The bootstrap services, fetched on first use. `None` when
+    /// cancelled; `Some(None)` when RDAP is off.
+    fn services(&self, cancel: &CancelToken) -> Option<Option<Arc<Services>>> {
+        let mut state = self.bootstrap.lock().unwrap_or_else(|e| e.into_inner());
+        if let Bootstrap::Fetched(services) = &*state {
+            return Some(services.clone());
+        }
+        let Some(url) = &self.bootstrap_url else {
+            *state = Bootstrap::Fetched(None);
+            return Some(None);
+        };
+        let body = match self.get(url, BOOTSTRAP_LIMIT, "application/json", cancel) {
+            Err(net::WaitError::Cancelled) => return None,
+            Err(_) => None,
+            Ok(Ok((200, body))) => Some(body),
+            Ok(_) => None,
+        };
+        let services = body.and_then(|b| parse_bootstrap(&b)).map(Arc::new);
+        *state = Bootstrap::Fetched(services.clone());
+        Some(services)
+    }
+
+    /// RDAP for `name`: `Some(Some(fields))` when it gave at least one
+    /// field, `Some(None)` to fall back to WHOIS, `None` when cancelled.
+    fn rdap(&self, name: &str, cancel: &CancelToken) -> Option<Option<Fields>> {
+        let Some(services) = self.services(cancel)? else {
+            return Some(None);
+        };
+        let Some(url) = endpoint(&services, name, self.allow_http) else {
+            return Some(None);
+        };
+        let body = match self.get(&url, RDAP_LIMIT, "application/rdap+json", cancel) {
+            Err(net::WaitError::Cancelled) => return None,
+            Ok(Ok((200, body))) => body,
+            _ => return Some(None),
+        };
+        Some(rdap_fields(&body, name).filter(|(r, c)| r.is_some() || c.is_some()))
+    }
+
+    /// One GET on a helper thread, abandoned on cancel or after 4 x the
+    /// HTTP timeout. The status and the body (read up to `limit`).
+    fn get(
+        &self,
+        url: &str,
+        limit: u64,
+        accept: &'static str,
+        cancel: &CancelToken,
+    ) -> Result<Result<(u16, Vec<u8>), ureq::Error>, net::WaitError> {
+        let agent = self.agent.clone();
+        let url = url.to_string();
+        let ceiling = net::deadline_after(Instant::now(), self.http_timeout.saturating_mul(4));
+        net::run_sliced(ceiling, cancel, move || {
+            let mut response = agent.get(&url).header("accept", accept).call()?;
+            let status = response.status().as_u16();
+            if status != 200 {
+                return Ok((status, Vec::new()));
+            }
+            let body = response
+                .body_mut()
+                .with_config()
+                .limit(limit)
+                .read_to_vec()?;
+            Ok((status, body))
+        })
+    }
+}
+
+/// `services` from an RFC 9224 bootstrap file; `None` if it has none.
+fn parse_bootstrap(body: &[u8]) -> Option<Services> {
+    let data: Value = serde_json::from_slice(body).ok()?;
+    let services = data.get("services")?.as_array()?;
+    let strings = |v: &Value| -> Vec<String> {
+        v.as_array()
+            .map(|a| {
+                a.iter()
+                    .filter_map(Value::as_str)
+                    .map(str::to_string)
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+    Some(
+        services
+            .iter()
+            .filter_map(|entry| {
+                let entry = entry.as_array()?;
+                let suffixes = strings(entry.first()?)
+                    .into_iter()
+                    .map(|s| s.to_ascii_lowercase())
+                    .collect();
+                Some((suffixes, strings(entry.get(1)?)))
+            })
+            .collect(),
+    )
+}
+
+/// The RDAP URL for `name`: the first usable base URL of the service for
+/// the longest suffix of `name` the bootstrap lists, plus `domain/<name>`.
+fn endpoint(services: &Services, name: &str, allow_http: bool) -> Option<String> {
+    let name = name.trim_end_matches('.').to_ascii_lowercase();
+    let labels: Vec<&str> = name.split('.').collect();
+    let base = (0..labels.len()).find_map(|i| {
+        let suffix = labels[i..].join(".");
+        services
+            .iter()
+            .find(|(suffixes, _)| suffixes.contains(&suffix))
+            .and_then(|(_, urls)| urls.iter().find(|u| usable_base(u, allow_http)))
+    })?;
+    let mut url = base.clone();
+    if !url.ends_with('/') {
+        url.push('/');
+    }
+    url.push_str("domain/");
+    for c in name.chars() {
+        if c.is_ascii_alphanumeric() || c == '-' || c == '.' {
+            url.push(c);
+        } else {
+            for b in c.to_string().bytes() {
+                url.push_str(&format!("%{b:02X}"));
+            }
+        }
+    }
+    Some(url)
+}
+
+/// An `https` base URL with a host, no credentials, query or fragment
+/// (plain `http` too under test hooks).
+fn usable_base(url: &str, allow_http: bool) -> bool {
+    if url.contains(['#', '?']) || url.chars().any(|c| c.is_whitespace() || c.is_control()) {
+        return false;
+    }
+    let Ok(uri) = url.parse::<ureq::http::Uri>() else {
+        return false;
+    };
+    let scheme_ok = match uri.scheme_str() {
+        Some("https") => true,
+        Some("http") => allow_http,
+        _ => false,
+    };
+    scheme_ok
+        && uri
+            .authority()
+            .is_some_and(|a| !a.host().is_empty() && !a.as_str().contains('@'))
+}
+
+/// The registrar and creation date of an RDAP `domain` object for `name`;
+/// `None` when the body is not one.
+fn rdap_fields(body: &[u8], name: &str) -> Option<Fields> {
+    let data: Value = serde_json::from_slice(body).ok()?;
+    let ldh = data["ldhName"].as_str()?.trim_end_matches('.');
+    if data["objectClassName"].as_str() != Some("domain")
+        || !ldh.eq_ignore_ascii_case(name.trim_end_matches('.'))
+    {
+        return None;
+    }
+    let clean = |v: &Value| {
+        v.as_str()
+            .filter(|s| !s.trim().is_empty() && s.len() <= 1024 && !s.contains(char::is_control))
+            .map(str::to_string)
+    };
+    let list = |v: &Value| v.as_array().cloned().unwrap_or_default();
+    let registrar = list(&data["entities"])
+        .iter()
+        .find(|e| {
+            list(&e["roles"])
+                .iter()
+                .any(|r| r.as_str() == Some("registrar"))
+        })
+        .and_then(|e| {
+            list(&e["vcardArray"][1])
+                .iter()
+                .find(|f| f[0].as_str() == Some("fn"))
+                .and_then(|f| clean(&f[3]))
+        });
+    let created = list(&data["events"])
+        .iter()
+        .find(|e| e["eventAction"].as_str() == Some("registration"))
+        .and_then(|e| e["eventDate"].as_str().and_then(rfc3339_date));
+    Some((registrar, created))
+}
+
+/// The `YYYY-MM-DD` that starts an RFC 3339 timestamp, if it is a date.
+fn rfc3339_date(s: &str) -> Option<String> {
+    let date = s.get(..10)?;
+    let b = date.as_bytes();
+    let digits = |r: std::ops::Range<usize>| b[r].iter().all(u8::is_ascii_digit);
+    if !(digits(0..4) && b[4] == b'-' && digits(5..7) && b[7] == b'-' && digits(8..10)) {
+        return None;
+    }
+    if s.len() > 10 && !matches!(s.as_bytes()[10], b'T' | b't' | b' ') {
+        return None;
+    }
+    let candidate = format!("{date}T00:00:00Z");
+    strptime::py_strptime(&candidate, "%Y-%m-%dT%H:%M:%SZ").map(|d| d.ymd())
+}
+
+/// Fills `whois_registrar` and `whois_created` for the registered rows
+/// (run() L1587-1603), with up to `threads` lookups at a time. Rows not
+/// looked up before `cancel` fired keep their fields.
+pub fn fill_registration(
+    rows: &mut [Permutation],
+    reg: &Registration,
+    cancel: &CancelToken,
+    threads: usize,
+) {
+    let jobs: Vec<(usize, String)> = rows
+        .iter()
+        .enumerate()
+        .filter(|(_, row)| row.is_registered())
+        .map(|(i, row)| {
+            let parts = domain_tld_with(&reg.suffixes, &row.domain);
+            (i, format!("{}.{}", parts.domain, parts.tld))
+        })
+        .collect();
+    if jobs.is_empty() {
+        return;
+    }
+    // The bootstrap once, before the workers start.
+    if reg.services(cancel).is_none() {
+        return;
+    }
+    let results: Vec<Mutex<Option<Fields>>> = jobs.iter().map(|_| Mutex::new(None)).collect();
+    let next = AtomicUsize::new(0);
+    let work = || {
+        loop {
+            if cancel.is_cancelled() {
+                break;
+            }
+            let n = next.fetch_add(1, Ordering::SeqCst);
+            let Some((_, name)) = jobs.get(n) else {
+                break;
+            };
+            match reg.lookup_inner(name, cancel) {
+                Some(found) => *results[n].lock().unwrap_or_else(|e| e.into_inner()) = Some(found),
+                None => break,
+            }
+        }
+    };
+    let threads = threads.clamp(1, jobs.len());
+    thread::scope(|s| {
+        // Without spare threads, the calling thread does all the work.
+        for n in 1..threads {
+            let _ = thread::Builder::new()
+                .name(format!("dnstwist-whois-{n}"))
+                .spawn_scoped(s, work);
+        }
+        work();
+    });
+    for ((index, _), result) in jobs.iter().zip(results) {
+        let Some((registrar, created)) = result.into_inner().unwrap_or_else(|e| e.into_inner())
+        else {
+            continue;
+        };
+        let row = &mut rows[*index];
+        if let Some(created) = created.filter(|c| !c.is_empty()) {
+            row.whois_created = Some(created);
+        }
+        if let Some(registrar) = registrar.filter(|r| !r.is_empty()) {
+            row.whois_registrar = Some(registrar);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn endpoint_takes_the_longest_suffix() {
+        let services: Services = vec![
+            (vec!["uk".into()], vec!["https://rdap.nic.uk/".into()]),
+            (
+                vec!["co.uk".into()],
+                vec![
+                    "ftp://bad/".into(),
+                    "https://user@bad.example/".into(),
+                    "https://rdap.co.uk/v1".into(),
+                ],
+            ),
+        ];
+        assert_eq!(
+            endpoint(&services, "Example.CO.uk", false).as_deref(),
+            Some("https://rdap.co.uk/v1/domain/example.co.uk")
+        );
+        assert_eq!(
+            endpoint(&services, "x.uk", false).as_deref(),
+            Some("https://rdap.nic.uk/domain/x.uk")
+        );
+        assert_eq!(endpoint(&services, "x.de", false), None);
+        let http: Services = vec![(vec!["test".into()], vec!["http://127.0.0.1:1/r/".into()])];
+        assert_eq!(endpoint(&http, "a.test", false), None);
+        assert!(endpoint(&http, "a.test", true).is_some());
+    }
+
+    #[test]
+    fn rdap_dates() {
+        assert_eq!(
+            rfc3339_date("1997-09-15T04:00:00Z").as_deref(),
+            Some("1997-09-15")
+        );
+        assert_eq!(
+            rfc3339_date("2019-07-01T00:30:00+02:00").as_deref(),
+            Some("2019-07-01")
+        );
+        assert_eq!(rfc3339_date("2001-02-03").as_deref(), Some("2001-02-03"));
+        assert_eq!(rfc3339_date("2001-02-30T00:00:00Z"), None);
+        assert_eq!(rfc3339_date("01-02-2003"), None);
+        assert_eq!(rfc3339_date("2001-02-03x"), None);
+    }
+
+    #[test]
+    fn rdap_object_must_be_the_domain() {
+        let body = br#"{"objectClassName":"domain","ldhName":"A.TEST.","events":[{"eventAction":"registration","eventDate":"2001-02-03T00:00:00Z"}]}"#;
+        assert_eq!(
+            rdap_fields(body, "a.test"),
+            Some((None, Some("2001-02-03".into())))
+        );
+        assert_eq!(rdap_fields(body, "b.test"), None);
+        assert_eq!(
+            rdap_fields(br#"{"objectClassName":"entity"}"#, "a.test"),
+            None
+        );
+    }
+}

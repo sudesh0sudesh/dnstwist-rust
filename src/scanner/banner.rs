@@ -38,7 +38,7 @@
 use super::CancelToken;
 use super::net::{self, WaitError};
 use super::options::{TestHooks, Tunables};
-use crate::py;
+use crate::py::{self, decode_ignore, splitlines};
 use std::io::{Read, Write};
 use std::net::{IpAddr, TcpStream};
 use std::time::{Duration, Instant};
@@ -67,7 +67,7 @@ fn op_deadline(timeout: Duration, ceiling: Instant) -> Instant {
 }
 
 /// Sends all of `data`, in slices.
-fn send_all(
+pub(crate) fn send_all(
     stream: &mut TcpStream,
     data: &[u8],
     timeout: Duration,
@@ -91,7 +91,7 @@ fn send_all(
 
 /// One `recv(max)`: what the first successful read returns (empty at
 /// EOF).
-fn recv_once(
+pub(crate) fn recv_once(
     stream: &mut TcpStream,
     max: usize,
     timeout: Duration,
@@ -126,35 +126,6 @@ fn send_recv_tcp(host: &str, port: u16, data: &[u8], cx: &NetCx<'_>) -> Vec<u8> 
         recv_once(&mut stream, BANNER_RECV, BANNER_TIMEOUT, ceiling, cx.cancel)
     };
     attempt().unwrap_or_default()
-}
-
-/// `bytes.decode('utf-8', errors='ignore')`.
-fn decode_ignore(bytes: &[u8]) -> String {
-    let mut out = String::with_capacity(bytes.len());
-    for chunk in bytes.utf8_chunks() {
-        out.push_str(chunk.valid());
-    }
-    out
-}
-
-/// Python `str.splitlines()`.
-fn splitlines(text: &str) -> Vec<&str> {
-    py::lines(text)
-        .into_iter()
-        .map(|line| {
-            if let Some(rest) = line.strip_suffix("\r\n") {
-                return rest;
-            }
-            let mut chars = line.chars();
-            match chars.next_back() {
-                Some(
-                    '\n' | '\r' | '\x0b' | '\x0c' | '\x1c' | '\x1d' | '\x1e' | '\u{85}'
-                    | '\u{2028}' | '\u{2029}',
-                ) => chars.as_str(),
-                _ => line,
-            }
-        })
-        .collect()
 }
 
 /// Python `s[start:]` on code points.

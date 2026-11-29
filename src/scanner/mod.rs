@@ -2,6 +2,8 @@
 //!
 //! - `dns`: the DNS wire layer, transports and the dnspython resolver;
 //! - `banner`: HTTP/SMTP banners and mxcheck (deviations 11, 17);
+//! - `geoip`: GeoIP country lookups;
+//! - `registration`: RDAP and WHOIS for `-w` (deviations 6, 7);
 //! - `health`: DNS health handling (deviation 20);
 //! - `net`: the connect and sliced-wait helpers;
 //! - `options`: [`ScanOptions`], [`Tunables`] and the test hooks;
@@ -48,11 +50,15 @@
 
 pub(crate) mod banner;
 pub(crate) mod dns;
+pub(crate) mod geoip;
 pub(crate) mod health;
 pub(crate) mod net;
 pub(crate) mod options;
+pub(crate) mod registration;
 
+pub use geoip::default_geoip_path;
 pub use options::{ScanOptions, Tunables};
+pub use registration::{Registration, fill_registration};
 
 use crate::fuzzer::{DnsStatus, Permutation};
 use crate::url::Url;
@@ -177,9 +183,10 @@ fn debug(on_debug: Debug<'_>, msg: impl FnOnce() -> String) {
     }
 }
 
-/// A GeoIP country lookup: the country name, or `None` when the address
-/// is not found or the lookup fails.
-pub(crate) type GeoLookup = dyn Fn(Ipv4Addr) -> Option<String> + Send + Sync;
+/// A GeoIP country lookup: `Ok(Some(name))`, `Ok(None)` when the record
+/// has no name (skipped silently, as upstream's falsy country), or
+/// `Err(message)` where upstream's lookup raises (passed to `_debug`).
+pub(crate) type GeoLookup = dyn Fn(Ipv4Addr) -> Result<Option<String>, String> + Send + Sync;
 
 /// Where the workers get their resolvers: clones of one
 /// upstream-configured resolver, each tied to the scan's health layer.
@@ -476,7 +483,8 @@ pub struct Scanner {
     /// The origin's public suffix, for the DNS health recursion check.
     origin_tld: String,
     pool: ResolverPool,
-    /// Ruling R1: the GeoIP step's lookup, `None` until GeoIP is wired.
+    /// The GeoIP step's lookup (`options.geoip`), behind a closure so
+    /// unit tests can stand in for the database.
     geoip: Option<Box<GeoLookup>>,
     /// Panics while processing this domain (the panic-isolation test).
     #[cfg(test)]
@@ -495,7 +503,8 @@ impl Scanner {
     /// - else the system's `/etc/resolv.conf`, else `NoResolvers`
     ///   (deviation 18).
     ///
-    /// `options.geoip` is accepted but not opened yet.
+    /// Then opens the `options.geoip` database, if set (`GeoipDatabase`
+    /// when it cannot be opened).
     pub fn new(options: ScanOptions, origin: &Url) -> Result<Scanner, ScanError> {
         let hooks = &options.test_hooks;
         let mut resolver = if !hooks.dns_servers.is_empty() {
@@ -515,12 +524,19 @@ impl Scanner {
         resolver
             .set_upstream_timeouts(options.tunables.dns_timeout(), options.tunables.dns_retries);
         resolver.shuffle_seed = hooks.shuffle_seed;
+        let geoip: Option<Box<GeoLookup>> = match &options.geoip {
+            Some(path) => {
+                let db = geoip::GeoIp::open(path)?;
+                Some(Box::new(move |ip| db.lookup(ip)))
+            }
+            None => None,
+        };
         Ok(Scanner {
             origin_domain: origin.domain.clone(),
             origin_tld: crate::tld::domain_tld(&origin.domain).tld,
             options,
             pool: ResolverPool::new(resolver),
-            geoip: None,
+            geoip,
             #[cfg(test)]
             panic_on: None,
             #[cfg(test)]
@@ -788,13 +804,20 @@ impl Scanner {
             && dns_a
             && let Some(ip) = row.dns_a.as_ref().and_then(|v| v.first())
         {
-            // A lookup error (or an unparsable address) is skipped.
-            match ip.parse::<Ipv4Addr>().ok().and_then(geo) {
-                Some(country) if !country.is_empty() => {
+            // Upstream passes a raised lookup error to _debug and skips a
+            // falsy country silently.
+            let found = match ip.parse::<Ipv4Addr>() {
+                Ok(addr) => geo(addr),
+                Err(_) => Err(format!(
+                    "'{ip}' does not appear to be an IPv4 or IPv6 address"
+                )),
+            };
+            match found {
+                Ok(Some(country)) if !country.is_empty() => {
                     row.geoip = country.split(',').next().map(str::to_string);
                 }
-                Some(_) => {}
-                None => debug(on_debug, || format!("{domain}: no GeoIP country for {ip}")),
+                Ok(_) => {}
+                Err(e) => debug(on_debug, || format!("{domain} GeoIP: {e}")),
             }
         }
 
