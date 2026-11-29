@@ -40,6 +40,17 @@ fn b64(s: &str) -> Vec<u8> {
     out
 }
 
+/// The digest inputs, stored once in `inputs.json` and referred to by
+/// index from `ssdeep.json` and `tlsh.json`.
+fn inputs() -> Vec<Vec<u8>> {
+    let value = load("inputs.json");
+    let rows = value.as_array().unwrap();
+    assert!(rows.len() >= 200, "only {} inputs", rows.len());
+    rows.iter()
+        .map(|row| b64(row["data_b64"].as_str().unwrap()))
+        .collect()
+}
+
 fn report(what: &str, total: usize, failures: Vec<String>) {
     assert!(
         failures.is_empty(),
@@ -51,14 +62,15 @@ fn report(what: &str, total: usize, failures: Vec<String>) {
 
 #[test]
 fn ssdeep_matches_ppdeep() {
+    let data = inputs();
     let golden = load("ssdeep.json");
     let rows = section(&golden, "inputs");
     assert!(rows.len() >= 200, "only {} inputs", rows.len());
     let mut failures = Vec::new();
     for (i, row) in rows.iter().enumerate() {
-        let data = b64(row["data_b64"].as_str().unwrap());
+        let data = &data[row["input"].as_u64().unwrap() as usize];
         let want = row["hash"].as_str().unwrap();
-        let got = ssdeep_hash(&data);
+        let got = ssdeep_hash(data);
         if got != want {
             failures.push(format!(
                 "input {i} ({} bytes): got {got}, want {want}",
@@ -91,14 +103,15 @@ fn ssdeep_compare_matches_ppdeep() {
 
 #[test]
 fn tlsh_matches_py_tlsh() {
+    let data = inputs();
     let golden = load("tlsh.json");
     let rows = section(&golden, "inputs");
     assert!(rows.len() >= 200, "only {} inputs", rows.len());
     let mut failures = Vec::new();
     for (i, row) in rows.iter().enumerate() {
-        let data = b64(row["data_b64"].as_str().unwrap());
+        let data = &data[row["input"].as_u64().unwrap() as usize];
         let want = row["hash"].as_str().unwrap();
-        let got = tlsh_hash(&data);
+        let got = tlsh_hash(data);
         if got != want {
             failures.push(format!(
                 "input {i} ({} bytes): got {got}, want {want}",
@@ -113,6 +126,7 @@ fn tlsh_matches_py_tlsh() {
 fn tlsh_diff_and_score_match() {
     let golden = load("tlsh.json");
     let rows = section(&golden, "pairs");
+    assert!(rows.len() >= 200, "only {} pairs", rows.len());
     let mut failures = Vec::new();
     for (i, row) in rows.iter().enumerate() {
         let want_score = row["score"].as_u64();

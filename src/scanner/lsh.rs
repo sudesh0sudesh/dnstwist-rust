@@ -46,8 +46,11 @@ pub fn ssdeep_hash(data: &[u8]) -> String {
     while block_size * (SPAMSUM_LENGTH as u64) < slen {
         block_size *= 2;
     }
-    // ppdeep keeps `rh` across the passes; it is recomputed for every byte,
-    // so only an empty input leaves it at its initial 0.
+    // ppdeep keeps `rh` across the passes, but it is recomputed for every
+    // byte, so at the end it is the rolling hash of the last 7 bytes. It is
+    // 0 (and the final characters come from `last_char`) for an empty input
+    // and for any input ending in 7 zero bytes, which empty the window and
+    // shift `roll_h3` to 0.
     let mut rh: u64 = 0;
     loop {
         let mut roll_win = [0i64; ROLL_WINDOW];

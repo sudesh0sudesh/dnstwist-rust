@@ -24,8 +24,10 @@ SIGINT and SIGTERM mid-scan, its DNS on a silent loopback socket.
 
 rewrites only tests/golden/lsh/ (ppdeep 20260221, py-tlsh 5.0.0 and
 UrlOpener's page normalisation and meta-refresh pattern, on inputs from a
-seeded random.Random) and src/scanner/py_word.rs (Python's `re` `\\w` and
-case-insensitive letter tables for that pattern).
+seeded random.Random, stored once in inputs.json) and src/scanner/py_word.rs
+(Python's `re` `\\w` and case-insensitive letter tables for that pattern).
+py_word.rs is source, not a fixture: it is always written to this
+repository's src/scanner/, whatever --out names (the full run writes it too).
 """
 
 import argparse
@@ -1285,10 +1287,12 @@ def gen_lsh(M, out):
     d = out / "lsh"
 
     inputs = lsh_inputs(rnd)
+    # stored once; ssdeep.json and tlsh.json refer to them by index
+    write_list(d / "inputs.json", [{"data_b64": b64(x)} for x in inputs])
     data_pairs = lsh_data_pairs(rnd)
     ss_pairs = [(ppdeep.hash(a), ppdeep.hash(b)) for a, b in data_pairs] + lsh_synthetic_ssdeep()
     write_sections(d / "ssdeep.json", [
-        ("inputs", [{"data_b64": b64(x), "hash": ppdeep.hash(x)} for x in inputs]),
+        ("inputs", [{"input": i, "hash": ppdeep.hash(x)} for i, x in enumerate(inputs)]),
         ("pairs", [{"a": a, "b": b, "compare": ppdeep.compare(a, b)} for a, b in ss_pairs]),
     ])
 
@@ -1302,7 +1306,7 @@ def gen_lsh(M, out):
     for x in (0, 1, 2, 3, 4, 150, 298, 299, 300, 301, 1000):
         rows.append({"a": None, "b": None, "diff": x, "score": int(100 - (min(x, 300) / 3))})
     write_sections(d / "tlsh.json", [
-        ("inputs", [{"data_b64": b64(x), "hash": tlsh.hash(x)} for x in inputs]),
+        ("inputs", [{"input": i, "hash": tlsh.hash(x)} for i, x in enumerate(inputs)]),
         ("pairs", rows),
     ])
 
@@ -1404,7 +1408,8 @@ def main():
     ap.add_argument("--scenario", action="append", help="with --scan-only: just these scenarios")
     ap.add_argument("--signals-only", action="store_true", help="only write tests/golden/signals.json")
     ap.add_argument("--lsh-only", action="store_true",
-                    help="only write tests/golden/lsh and src/scanner/py_word.rs")
+                    help="only write tests/golden/lsh and (always in this repository) "
+                         "src/scanner/py_word.rs")
     a = ap.parse_args()
     out = Path(a.out)
     M, script = load_upstream(a.upstream)
