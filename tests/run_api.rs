@@ -7,17 +7,19 @@ mod support;
 use dnstwist::cli::args::{self, Parsed};
 use dnstwist::cli::options_from_args;
 use dnstwist::{
-    CancelToken, Error, Format, Fuzzer, Options, ScanCallbacks, ScanError, run, sort_permutations,
-    validate_post_output, validate_pre_output,
+    CancelToken, Error, Format, Fuzzer, Options, Permutation, ScanCallbacks, ScanError, ScanReport,
+    run, sort_permutations, validate_post_output, validate_pre_output,
 };
-use serde_json::Value;
+use serde_json::{Value, json};
 use std::collections::{BTreeSet, HashMap};
 use std::fs;
 use std::net::UdpSocket;
 use std::path::PathBuf;
+use std::sync::Mutex;
 use std::time::{Duration, Instant};
 use support::cli::{Placeholders, fixtures};
-use support::fakes::{DnsTable, FakeDns, Scenario};
+use support::fakes::rdap_domain;
+use support::fakes::{DnsTable, Endpoint, FakeDns, FakeEndpoint, FakeRdap, RdapReply, Scenario};
 use support::scan::{fixture, options, row_json};
 
 const USAGE: &str = "usage: dnstwist [OPTION]... DOMAIN\ndnstwist: error: ";
@@ -105,7 +107,9 @@ fn run_list_matches_the_cli_list_fixtures() {
         }
         let o = options_from_args(&parsed, &env);
         assert_eq!(o.format.as_deref(), Some("list"), "{name}");
-        let rows = run(&o, &CancelToken::new(), ScanCallbacks::default()).unwrap();
+        let out = run(&o, &CancelToken::new(), ScanCallbacks::default()).unwrap();
+        assert_eq!(out.report, ScanReport::default(), "{name}: no scan");
+        let rows = out.rows;
         let mut sorted = rows.clone();
         sort_permutations(&mut sorted);
         assert_eq!(rows, sorted, "{name}: sorted");
@@ -127,7 +131,9 @@ fn run_scans_the_basic_scenario() {
     o.scan = options(&fx, &fakes, 4);
     let want: Vec<Value> = fx["rows"].as_array().unwrap().clone();
 
-    let rows = run(&o, &CancelToken::new(), ScanCallbacks::default()).unwrap();
+    let out = run(&o, &CancelToken::new(), ScanCallbacks::default()).unwrap();
+    assert_eq!(out.report.timeouts, 0);
+    let rows = out.rows;
     let mut sorted = rows.clone();
     sort_permutations(&mut sorted);
     assert_eq!(rows, sorted, "sorted");
@@ -154,7 +160,9 @@ fn run_scans_the_basic_scenario() {
 
     // `registered` keeps exactly the fixture's registered rows, in order.
     o.registered = true;
-    let rows = run(&o, &CancelToken::new(), ScanCallbacks::default()).unwrap();
+    let rows = run(&o, &CancelToken::new(), ScanCallbacks::default())
+        .unwrap()
+        .rows;
     let registered: Vec<Value> = want
         .iter()
         .filter(|w| w.as_object().unwrap().len() > 2)
@@ -165,21 +173,157 @@ fn run_scans_the_basic_scenario() {
 }
 
 #[test]
-fn run_streams_rows_and_debug() {
+fn on_row_streams_every_scanned_row_before_filtering() {
     let scenario = Scenario::load("basic");
     let fx = fixture("basic");
     let fakes = scenario.start_dns();
     let mut o = Options::new("example.test");
     o.fuzzers = Some("*original,omission".into());
+    o.registered = true;
     o.scan = options(&fx, &fakes, 2);
-    let mut streamed = 0;
-    let mut on_row = |_: &dnstwist::Permutation| streamed += 1;
+    let mut streamed: Vec<Permutation> = Vec::new();
+    let mut on_row = |p: &Permutation| streamed.push(p.clone());
     let callbacks = ScanCallbacks {
         on_row: Some(&mut on_row),
         ..ScanCallbacks::default()
     };
-    let rows = run(&o, &CancelToken::new(), callbacks).unwrap();
-    assert_eq!(streamed, rows.len());
+    let rows = run(&o, &CancelToken::new(), callbacks).unwrap().rows;
+    // Only `example.test` is registered; every omission row is streamed
+    // too, before the `registered` filter.
+    assert_eq!(
+        rows.iter().map(|r| r.domain.as_str()).collect::<Vec<_>>(),
+        ["example.test"]
+    );
+    let mut fuzz = Fuzzer::new("example.test", &[], &[]).unwrap();
+    fuzz.generate(&["*original".into(), "omission".into()]);
+    assert_eq!(streamed.len(), fuzz.domains().len());
+    // Streamed rows carry every record; returned rows only the first
+    // (`all` is off).
+    let original = streamed
+        .iter()
+        .find(|r| r.domain == "example.test")
+        .unwrap();
+    assert_eq!(original.dns_ns.as_ref().unwrap().len(), 2);
+    assert_eq!(rows[0].dns_ns.as_ref().unwrap().len(), 1);
+}
+
+/// A whois-kind endpoint on 127.0.0.1 answering `replies`
+/// (`"<server> <domain>"` -> reply text) as `server`.
+fn whois_server(server: &str, replies: Value) -> FakeEndpoint {
+    let endpoint = Endpoint::from_json(&json!({"kind": "whois"}), server, &replies).unwrap();
+    FakeEndpoint::start(endpoint)
+}
+
+#[test]
+fn run_fills_registration_and_reports_whois_errors() {
+    let ph = Placeholders::new("run-whois");
+    let dir = ph.subst("{EXISTING}");
+    let dir = std::path::Path::new(&dir).parent().unwrap().to_path_buf();
+    let tlds = dir.join("whois-tlds");
+    let psl = dir.join("whois-psl");
+    fs::write(&tlds, "net\nzz\n").unwrap();
+    fs::write(&psl, "com\nnet\nzz\n").unwrap();
+
+    // Three registered candidates: `com` answers over RDAP, `net` over
+    // WHOIS, and `zz` has no WHOIS server: its referral to whois.iana.org
+    // is refused (not in the connect map).
+    let mut table = serde_json::Map::new();
+    for (n, domain) in ["example.com", "example.net", "example.zz"]
+        .iter()
+        .enumerate()
+    {
+        table.insert(
+            format!("{domain} NS"),
+            json!({"answer": [format!("{domain}. 300 IN NS ns.{domain}.")]}),
+        );
+        table.insert(
+            format!("{domain} A"),
+            json!({"answer": [format!("{domain}. 300 IN A 192.0.2.{}", n + 1)]}),
+        );
+    }
+    let dns = FakeDns::start(DnsTable::from_json(&Value::Object(table)));
+    let rdap = FakeRdap::start(
+        &["com"],
+        None,
+        vec![(
+            "example.com".into(),
+            RdapReply::Json(
+                200,
+                rdap_domain(
+                    "example.com",
+                    Some("RDAP Registrar"),
+                    Some("2001-02-03T04:05:06Z"),
+                ),
+            ),
+        )],
+    );
+    let verisign = whois_server(
+        "whois.verisign-grs.com",
+        json!({"whois.verisign-grs.com example.net":
+            "Domain Name: EXAMPLE.NET\r\nRegistrar: Net Registrar, Inc.\r\nCreation Date: 2010-05-06T00:00:00Z\r\n"}),
+    );
+
+    let mut o = Options::new("example.com");
+    o.fuzzers = Some("*original,tld-swap".into());
+    o.tld = Some(tlds);
+    o.psl_file = Some(psl);
+    o.registered = true;
+    o.whois = true;
+    o.format = Some("json".into());
+    o.scan.threads = 2;
+    o.scan.tunables.dns_timeout = 1.0;
+    o.scan.test_hooks.dns_servers = vec![dns.addr];
+    o.scan.test_hooks.rdap_bootstrap_url = Some(rdap.bootstrap_url.clone());
+    o.scan.test_hooks.connect_map = Some(vec![(
+        ("whois.verisign-grs.com".to_string(), 43),
+        verisign.addr,
+    )]);
+
+    let messages = Mutex::new(Vec::<String>::new());
+    let on_debug = |m: &str| messages.lock().unwrap().push(m.to_string());
+    let mut streamed: Vec<Permutation> = Vec::new();
+    let mut on_row = |p: &Permutation| streamed.push(p.clone());
+    let callbacks = ScanCallbacks {
+        on_row: Some(&mut on_row),
+        on_debug: Some(&on_debug),
+        ..ScanCallbacks::default()
+    };
+    let rows = run(&o, &CancelToken::new(), callbacks).unwrap().rows;
+    let got: Vec<Value> = rows.iter().map(row_json).collect();
+    assert_eq!(
+        got,
+        [
+            json!({"fuzzer": "*original", "domain": "example.com",
+                   "dns_ns": ["ns.example.com"], "dns_a": ["192.0.2.1"],
+                   "whois_registrar": "RDAP Registrar", "whois_created": "2001-02-03"}),
+            json!({"fuzzer": "tld-swap", "domain": "example.net",
+                   "dns_ns": ["ns.example.net"], "dns_a": ["192.0.2.2"],
+                   "whois_registrar": "Net Registrar, Inc.", "whois_created": "2010-05-06"}),
+            json!({"fuzzer": "tld-swap", "domain": "example.zz",
+                   "dns_ns": ["ns.example.zz"], "dns_a": ["192.0.2.3"]}),
+        ]
+    );
+    // Streamed rows are the scan's: no registration fields yet.
+    assert_eq!(streamed.len(), 3);
+    assert!(
+        streamed
+            .iter()
+            .all(|r| r.whois_registrar.is_none() && r.whois_created.is_none())
+    );
+    // The refused lookup (default-deny connect map) reached on_debug, once;
+    // RDAP was asked once for `com`.
+    let messages = messages.into_inner().unwrap();
+    let whois: Vec<&String> = messages
+        .iter()
+        .filter(|m| m.starts_with("whois."))
+        .collect();
+    assert_eq!(
+        whois,
+        ["whois.iana.org: whois.iana.org:43 is not in the test connect map"],
+        "{messages:?}"
+    );
+    assert_eq!(rdap.hits("/dns.json"), 1);
+    assert_eq!(rdap.hits("/rdap/domain/example.com"), 1);
 }
 
 /// A UDP port with nothing listening.
@@ -201,8 +345,10 @@ fn list_format_never_touches_the_network() {
         o.scan.test_hooks.dns_servers = vec![dns];
         o.scan.test_hooks.connect_map = Some(Vec::new());
         let started = Instant::now();
-        let rows = run(&o, &CancelToken::new(), ScanCallbacks::default()).unwrap();
+        let out = run(&o, &CancelToken::new(), ScanCallbacks::default()).unwrap();
         assert!(started.elapsed() < Duration::from_secs(2));
+        assert_eq!(out.report, ScanReport::default());
+        let rows = out.rows;
         let mut fuzz = Fuzzer::new("example.test", &[], &[]).unwrap();
         fuzz.generate(&[]);
         let mut want = fuzz.into_domains();
@@ -221,14 +367,51 @@ fn format_is_validated() {
     let mut o = Options::new("example.test");
     o.format = Some("xml".into());
     let err = run(&o, &CancelToken::new(), ScanCallbacks::default()).unwrap_err();
-    assert_eq!(
-        err,
-        Error::Usage("invalid output format (choose from cli, csv, json, list)".into())
+    assert!(
+        matches!(&err, Error::Usage(m) if m == "invalid output format (choose from cli, csv, json, list)"),
+        "{err:?}"
     );
     assert_eq!(
         err.to_string(),
         "invalid output format (choose from cli, csv, json, list)"
     );
+}
+
+#[test]
+fn lsh_choices_are_validated_like_argparse() {
+    // Upstream's library mode builds an argv, so argparse rejects a bad
+    // choice first, before the --registered/--unregistered check
+    // (messages checked against the pinned venv).
+    for (value, want) in [
+        (
+            "bogus",
+            "argument --lsh: invalid choice: 'bogus' (choose from ssdeep, tlsh)",
+        ),
+        (
+            "",
+            "argument --lsh: invalid choice: '' (choose from ssdeep, tlsh)",
+        ),
+        (
+            "a'b",
+            "argument --lsh: invalid choice: \"a'b\" (choose from ssdeep, tlsh)",
+        ),
+    ] {
+        let mut o = Options::new("x.com");
+        o.lsh = Some(value.into());
+        o.registered = true;
+        o.unregistered = true;
+        let err = validate_pre_output(&o).unwrap_err();
+        assert!(matches!(&err, Error::Usage(m) if m == want), "{err:?}");
+    }
+    for value in ["ssdeep", "tlsh"] {
+        let mut o = Options::new("x.com");
+        o.lsh = Some(value.into());
+        o.format = Some("list".into());
+        assert!(run(&o, &CancelToken::new(), ScanCallbacks::default()).is_ok());
+        o.format = None;
+        let err = run(&o, &CancelToken::new(), ScanCallbacks::default()).unwrap_err();
+        assert!(matches!(err, Error::Unsupported(_)), "{err:?}");
+    }
 }
 
 #[test]
@@ -285,7 +468,10 @@ fn cancelled_run_is_an_error() {
     let cancel = CancelToken::new();
     cancel.cancel();
     let err = run(&o, &cancel, ScanCallbacks::default()).unwrap_err();
-    assert_eq!(err, Error::Cancelled);
+    assert!(matches!(err, Error::Cancelled), "{err:?}");
+    // The list path does not scan, so it does not consult the token.
+    o.format = Some("list".into());
+    assert!(run(&o, &cancel, ScanCallbacks::default()).is_ok());
 }
 
 #[cfg(feature = "serde")]

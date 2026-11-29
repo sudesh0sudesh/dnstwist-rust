@@ -394,6 +394,19 @@ fn arg_error(o: &Opt, msg: &str) -> String {
     format!("argument {}: {msg}", action_name(o))
 }
 
+/// argparse's error for an `--lsh` value outside `choices`, or `None` for
+/// a valid one. The library's validation uses it too: upstream's library
+/// mode turns its keyword arguments into an argv for this parser.
+pub(crate) fn lsh_choice_error(value: &str) -> Option<String> {
+    (!LSH_CHOICES.contains(&value)).then(|| {
+        format!(
+            "argument --lsh: invalid choice: {} (choose from {})",
+            py_repr(value),
+            LSH_CHOICES.join(", ")
+        )
+    })
+}
+
 /// Parse `args` (without `argv[0]`). `Err` is the message for
 /// `parser.error`.
 pub fn parse(args: &[String], threads: i64, useragent: &str) -> Result<Parsed, String> {
@@ -642,15 +655,8 @@ fn take_action(o: &Opt, values: Vec<String>, ns: &mut Args) -> Result<bool, Stri
         }
         Kind::Choice => {
             let v = value.unwrap_or_else(|| "ssdeep".to_string());
-            if !LSH_CHOICES.contains(&v.as_str()) {
-                return Err(arg_error(
-                    o,
-                    &format!(
-                        "invalid choice: {} (choose from {})",
-                        py_repr(&v),
-                        LSH_CHOICES.join(", ")
-                    ),
-                ));
+            if let Some(msg) = lsh_choice_error(&v) {
+                return Err(msg);
             }
             ns.lsh = Some(v);
         }

@@ -9,18 +9,20 @@
 //! calling [`validate_post_output`]. Each step stops at the first failed
 //! check, in upstream's order, with upstream's `parser.error` text.
 
+use crate::cli::args::lsh_choice_error;
 use crate::fuzzer::{
     ALL_FUZZERS, Fuzzer, InputError, Permutation, permutations, read_dictionary,
     read_tld_dictionary, sort_permutations,
 };
 use crate::py::{py_lower, read_text_file, strip as py_strip};
+use crate::scanner::ScanReport;
 use crate::scanner::geoip::GeoIp;
 use crate::scanner::{
     CancelToken, Registration, ScanCallbacks, ScanError, ScanOptions, Scanner,
     fill_registration_debug,
 };
 use crate::tld::SuffixList;
-use crate::url::{Url, UrlError};
+use crate::url::Url;
 use std::fmt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -102,10 +104,11 @@ impl Options {
 
 /// Why [`run`] or a validation step failed.
 #[non_exhaustive]
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Debug)]
 pub enum Error {
     /// An invalid option: upstream's `parser.error` message, word for word
-    /// (the CLI prints it after the usage line and exits 2).
+    /// (the CLI prints it after the usage line and exits 2). An unparsable
+    /// `domain` or `lsh_url` is one too: `invalid domain name: <input>`.
     Usage(String),
     /// A dictionary, TLD or suffix list file could not be read. Its
     /// message is upstream's `parser.error` text too.
@@ -113,13 +116,9 @@ pub enum Error {
     /// The scan could not start (no resolvers, a bad nameserver, or a
     /// GeoIP database that cannot be opened).
     Scan(ScanError),
-    /// A URL that does not parse. The validation steps do not produce it:
-    /// an unparsable `domain` or `lsh_url` is [`Error::Usage`], whose
-    /// upstream text names the input.
-    Url(UrlError),
     /// A feature this port does not have yet (LSH and pHash).
     Unsupported(String),
-    /// The cancel token fired before the run finished.
+    /// The cancel token fired before the run finished (see [`run`]).
     Cancelled,
 }
 
@@ -129,7 +128,6 @@ impl fmt::Display for Error {
             Error::Usage(msg) | Error::Unsupported(msg) => f.write_str(msg),
             Error::Input(e) => e.fmt(f),
             Error::Scan(e) => e.fmt(f),
-            Error::Url(e) => e.fmt(f),
             Error::Cancelled => f.write_str("cancelled"),
         }
     }
@@ -140,7 +138,6 @@ impl std::error::Error for Error {
         match self {
             Error::Input(e) => Some(e),
             Error::Scan(e) => Some(e),
-            Error::Url(e) => Some(e),
             Error::Usage(_) | Error::Unsupported(_) | Error::Cancelled => None,
         }
     }
@@ -158,10 +155,18 @@ impl From<ScanError> for Error {
     }
 }
 
-impl From<UrlError> for Error {
-    fn from(e: UrlError) -> Error {
-        Error::Url(e)
-    }
+/// What [`run`] returns: the rows, and what the scan had to say about the
+/// run (the DNS health counts, deviation 20).
+#[non_exhaustive]
+#[derive(Clone, Debug, Default)]
+pub struct RunOutput {
+    /// The rows: generated (`list`), or scanned, filtered (`registered`,
+    /// `unregistered`), cut to the first records (unless `all`) and filled
+    /// with registration data (`whois`); always sorted.
+    pub rows: Vec<Permutation>,
+    /// [`Scanner::scan`]'s report; the default for `list`, which does not
+    /// scan.
+    pub report: ScanReport,
 }
 
 /// What [`validate_pre_output`] read: the fuzzer selection, the dictionary
@@ -291,6 +296,10 @@ fn valid_nameserver(addr: &str) -> bool {
 /// The checks upstream makes before opening `-o` (L1327-1405), in its
 /// order, and the files they read:
 ///
+/// 0. `lsh` outside `ssdeep`/`tlsh`, `Some("")` included: argparse's
+///    `choices` error, which upstream's library mode raises first, as it
+///    parses an argv built from its keyword arguments (the CLI meets it
+///    while parsing);
 /// 1. `registered` with `unregistered`;
 /// 2. `lsh_url` without `lsh`; `phash_url` or `screenshots` without
 ///    `phash`;
@@ -303,6 +312,9 @@ fn valid_nameserver(addr: &str) -> bool {
 /// (Upstream's `--ssdeep` and `--ssdeep-url` deprecation warnings sit
 /// between 1 and 2; they are the CLI's.)
 pub fn validate_pre_output(o: &Options) -> Result<Prepared, Error> {
+    if let Some(msg) = o.lsh.as_deref().and_then(lsh_choice_error) {
+        return Err(Error::Usage(msg));
+    }
     if o.registered && o.unregistered {
         return Err(usage(
             "arguments --registered and --unregistered are mutually exclusive",
@@ -332,6 +344,13 @@ pub fn validate_pre_output(o: &Options) -> Result<Prepared, Error> {
 
     let mut fuzzers: Vec<String> = Vec::new();
     if let Some(list) = given(&o.fuzzers) {
+        // Upstream's `[x.strip().lower() for x in set(split(','))]`
+        // de-duplicates before stripping and lowering, so it can keep
+        // equal names twice ("a, a"). Here they are de-duplicated after:
+        // the checks below only ask whether a name is present, and the
+        // Fuzzer runs each named fuzzer once either way, so the result is
+        // the same. The order is the first-seen order (upstream's is set
+        // order, which no check depends on).
         for name in list.split(',') {
             let name = py_lower(py_strip(name));
             if !fuzzers.contains(&name) {
@@ -415,24 +434,37 @@ pub fn validate_post_output(o: &Options, p: Prepared) -> Result<Validated, Error
 /// 2. generate the candidates ([`Validated::generate`]);
 /// 3. for `format` `list`: return them sorted, without scanning
 ///    (L1466-1470);
-/// 4. otherwise scan them, streaming rows to `cb`, keep the rows
+/// 4. otherwise scan them with [`Scanner::scan`], keep the rows
 ///    `registered`/`unregistered` select (first records only unless
-///    `all`), fill registration data if `whois` (WHOIS errors go to
-///    `cb.on_debug`), and return them sorted.
+///    `all`), fill registration data if `whois`, and return them sorted,
+///    with the scan's [`ScanReport`].
 ///
-/// `cancel` stops the scan or the registration lookups and gives
-/// [`Error::Cancelled`].
-pub fn run(
-    o: &Options,
-    cancel: &CancelToken,
-    cb: ScanCallbacks<'_>,
-) -> Result<Vec<Permutation>, Error> {
+/// # Callbacks
+///
+/// `cb` goes to the scan. `on_row` therefore sees **every** scanned row,
+/// as it finishes: before the `registered`/`unregistered` filter, with
+/// all its DNS records (the `all` cut comes later), and without
+/// registration fields (`whois` runs after the scan). The returned rows
+/// are the filtered, cut and filled ones. `on_progress` follows the scan;
+/// `on_debug` also gets the error of each failed WHOIS lookup.
+///
+/// # Cancellation
+///
+/// Once `cancel` fires during the scan or the registration lookups, `run`
+/// stops them and returns [`Error::Cancelled`]: no partial result is
+/// returned, but the rows finished before that have already reached
+/// `on_row`. The token is not consulted while validating nor on the
+/// `list` path, which never touches the network.
+pub fn run(o: &Options, cancel: &CancelToken, cb: ScanCallbacks<'_>) -> Result<RunOutput, Error> {
     let prepared = validate_pre_output(o)?;
     let validated = validate_post_output(o, prepared)?;
     let mut rows = validated.generate()?;
     if o.format.as_deref() == Some("list") {
         sort_permutations(&mut rows);
-        return Ok(rows);
+        return Ok(RunOutput {
+            rows,
+            report: ScanReport::default(),
+        });
     }
     if given(&o.lsh).is_some() || o.phash {
         return Err(Error::Unsupported(
@@ -448,7 +480,7 @@ pub fn run(
     } = validated;
     let scanner = Scanner::with_geoip(o.scan.clone(), &url, geoip)?;
     let on_debug = cb.on_debug;
-    scanner.scan(&mut rows, cancel, cb);
+    let report = scanner.scan(&mut rows, cancel, cb);
     if cancel.is_cancelled() {
         return Err(Error::Cancelled);
     }
@@ -468,5 +500,5 @@ pub fn run(
         }
     }
     sort_permutations(&mut rows);
-    Ok(rows)
+    Ok(RunOutput { rows, report })
 }

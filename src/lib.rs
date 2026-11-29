@@ -22,7 +22,7 @@ pub use fuzzer::{
 };
 pub use idna::{IdnaError, decode, encode};
 pub use run::{
-    Error, Options, Prepared, Validated, run, validate_post_output, validate_pre_output,
+    Error, Options, Prepared, RunOutput, Validated, run, validate_post_output, validate_pre_output,
 };
 pub use scanner::{
     CancelToken, MAX_WHOIS_AT_ONCE, Progress, Registration, ScanCallbacks, ScanError, ScanOptions,
