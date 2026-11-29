@@ -1,0 +1,2036 @@
+{
+ "formats": [
+  "%Y-%m-%dT%H:%M:%SZ",
+  "%Y-%m-%d %H:%M:%S%z",
+  "%Y-%m-%d %H:%M",
+  "%Y.%m.%d %H:%M",
+  "%Y.%m.%d %H:%M:%S",
+  "%d.%m.%Y %H:%M:%S",
+  "%a %b %d %Y",
+  "%d-%b-%Y",
+  "%Y-%m-%d"
+ ],
+ "strptime": [
+  {
+   "input": "2001-02-03T04:05:06Z",
+   "formats": [
+    [
+     2001,
+     2,
+     3,
+     4,
+     5,
+     6,
+     null
+    ],
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null
+   ],
+   "brute": "2001-02-03"
+  },
+  {
+   "input": "2001-02-03 04:05:06+0100",
+   "formats": [
+    null,
+    [
+     2001,
+     2,
+     3,
+     4,
+     5,
+     6,
+     3600000000
+    ],
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null
+   ],
+   "brute": "2001-02-03"
+  },
+  {
+   "input": "2001-02-03 04:05",
+   "formats": [
+    null,
+    null,
+    [
+     2001,
+     2,
+     3,
+     4,
+     5,
+     0,
+     null
+    ],
+    null,
+    null,
+    null,
+    null,
+    null,
+    null
+   ],
+   "brute": "2001-02-03"
+  },
+  {
+   "input": "2001.02.03 04:05",
+   "formats": [
+    null,
+    null,
+    null,
+    [
+     2001,
+     2,
+     3,
+     4,
+     5,
+     0,
+     null
+    ],
+    null,
+    null,
+    null,
+    null,
+    null
+   ],
+   "brute": "2001-02-03"
+  },
+  {
+   "input": "2001.02.03 04:05:06",
+   "formats": [
+    null,
+    null,
+    null,
+    null,
+    [
+     2001,
+     2,
+     3,
+     4,
+     5,
+     6,
+     null
+    ],
+    null,
+    null,
+    null,
+    null
+   ],
+   "brute": "2001-02-03"
+  },
+  {
+   "input": "03.02.2001 04:05:06",
+   "formats": [
+    null,
+    null,
+    null,
+    null,
+    null,
+    [
+     2001,
+     2,
+     3,
+     4,
+     5,
+     6,
+     null
+    ],
+    null,
+    null,
+    null
+   ],
+   "brute": "2001-02-03"
+  },
+  {
+   "input": "Sat Feb 03 2001",
+   "formats": [
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    [
+     2001,
+     2,
+     3,
+     0,
+     0,
+     0,
+     null
+    ],
+    null,
+    null
+   ],
+   "brute": "2001-02-03"
+  },
+  {
+   "input": "03-Feb-2001",
+   "formats": [
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    [
+     2001,
+     2,
+     3,
+     0,
+     0,
+     0,
+     null
+    ],
+    null
+   ],
+   "brute": "2001-02-03"
+  },
+  {
+   "input": "2001-02-03",
+   "formats": [
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    [
+     2001,
+     2,
+     3,
+     0,
+     0,
+     0,
+     null
+    ]
+   ],
+   "brute": "2001-02-03"
+  },
+  {
+   "input": "2001-2-3T4:5:6Z",
+   "formats": [
+    [
+     2001,
+     2,
+     3,
+     4,
+     5,
+     6,
+     null
+    ],
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null
+   ],
+   "brute": "2001-02-03"
+  },
+  {
+   "input": "2001-02-03t04:05:06z",
+   "formats": [
+    [
+     2001,
+     2,
+     3,
+     4,
+     5,
+     6,
+     null
+    ],
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null
+   ],
+   "brute": "2001-02-03"
+  },
+  {
+   "input": "2001-1-2",
+   "formats": [
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    [
+     2001,
+     1,
+     2,
+     0,
+     0,
+     0,
+     null
+    ]
+   ],
+   "brute": "2001-01-02"
+  },
+  {
+   "input": "2001-1-12",
+   "formats": [
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    [
+     2001,
+     1,
+     12,
+     0,
+     0,
+     0,
+     null
+    ]
+   ],
+   "brute": "2001-01-12"
+  },
+  {
+   "input": "2001-11-1",
+   "formats": [
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    [
+     2001,
+     11,
+     1,
+     0,
+     0,
+     0,
+     null
+    ]
+   ],
+   "brute": "2001-11-01"
+  },
+  {
+   "input": "2001-02- 3",
+   "formats": [
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    [
+     2001,
+     2,
+     3,
+     0,
+     0,
+     0,
+     null
+    ]
+   ],
+   "brute": "2001-02-03"
+  },
+  {
+   "input": " 3.02.2001 04:05:06",
+   "formats": [
+    null,
+    null,
+    null,
+    null,
+    null,
+    [
+     2001,
+     2,
+     3,
+     4,
+     5,
+     6,
+     null
+    ],
+    null,
+    null,
+    null
+   ],
+   "brute": "2001-02-03"
+  },
+  {
+   "input": "3.2.2001 4:5:6",
+   "formats": [
+    null,
+    null,
+    null,
+    null,
+    null,
+    [
+     2001,
+     2,
+     3,
+     4,
+     5,
+     6,
+     null
+    ],
+    null,
+    null,
+    null
+   ],
+   "brute": "2001-02-03"
+  },
+  {
+   "input": "2001.2.3 4:05:06",
+   "formats": [
+    null,
+    null,
+    null,
+    null,
+    [
+     2001,
+     2,
+     3,
+     4,
+     5,
+     6,
+     null
+    ],
+    null,
+    null,
+    null,
+    null
+   ],
+   "brute": "2001-02-03"
+  },
+  {
+   "input": "2001-02-03 4:5",
+   "formats": [
+    null,
+    null,
+    [
+     2001,
+     2,
+     3,
+     4,
+     5,
+     0,
+     null
+    ],
+    null,
+    null,
+    null,
+    null,
+    null,
+    null
+   ],
+   "brute": "2001-02-03"
+  },
+  {
+   "input": "sat feb 3 2001",
+   "formats": [
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    [
+     2001,
+     2,
+     3,
+     0,
+     0,
+     0,
+     null
+    ],
+    null,
+    null
+   ],
+   "brute": "2001-02-03"
+  },
+  {
+   "input": "SAT FEB  3 2001",
+   "formats": [
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    [
+     2001,
+     2,
+     3,
+     0,
+     0,
+     0,
+     null
+    ],
+    null,
+    null
+   ],
+   "brute": "2001-02-03"
+  },
+  {
+   "input": "3-FEB-2001",
+   "formats": [
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    [
+     2001,
+     2,
+     3,
+     0,
+     0,
+     0,
+     null
+    ],
+    null
+   ],
+   "brute": "2001-02-03"
+  },
+  {
+   "input": "09-oct-2008",
+   "formats": [
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    [
+     2008,
+     10,
+     9,
+     0,
+     0,
+     0,
+     null
+    ],
+    null
+   ],
+   "brute": "2008-10-09"
+  },
+  {
+   "input": "18-JUN-2018",
+   "formats": [
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    [
+     2018,
+     6,
+     18,
+     0,
+     0,
+     0,
+     null
+    ],
+    null
+   ],
+   "brute": "2018-06-18"
+  },
+  {
+   "input": "Thu Jan 01 1970",
+   "formats": [
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    [
+     1970,
+     1,
+     1,
+     0,
+     0,
+     0,
+     null
+    ],
+    null,
+    null
+   ],
+   "brute": "1970-01-01"
+  },
+  {
+   "input": "Mon Feb 03 2001",
+   "formats": [
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    [
+     2001,
+     2,
+     3,
+     0,
+     0,
+     0,
+     null
+    ],
+    null,
+    null
+   ],
+   "brute": "2001-02-03"
+  },
+  {
+   "input": "2001-02-03T24:00:00Z",
+   "formats": [
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null
+   ],
+   "brute": null
+  },
+  {
+   "input": "2001-02-03T23:59:60Z",
+   "formats": [
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null
+   ],
+   "brute": null
+  },
+  {
+   "input": "2001-02-03T23:59:61Z",
+   "formats": [
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null
+   ],
+   "brute": null
+  },
+  {
+   "input": "2001-02-29T00:00:00Z",
+   "formats": [
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null
+   ],
+   "brute": null
+  },
+  {
+   "input": "2000-02-29T00:00:00Z",
+   "formats": [
+    [
+     2000,
+     2,
+     29,
+     0,
+     0,
+     0,
+     null
+    ],
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null
+   ],
+   "brute": "2000-02-29"
+  },
+  {
+   "input": "1900-02-29",
+   "formats": [
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null
+   ],
+   "brute": null
+  },
+  {
+   "input": "2000-02-29",
+   "formats": [
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    [
+     2000,
+     2,
+     29,
+     0,
+     0,
+     0,
+     null
+    ]
+   ],
+   "brute": "2000-02-29"
+  },
+  {
+   "input": "0000-01-01T00:00:00Z",
+   "formats": [
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null
+   ],
+   "brute": null
+  },
+  {
+   "input": "0001-01-01",
+   "formats": [
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    [
+     1,
+     1,
+     1,
+     0,
+     0,
+     0,
+     null
+    ]
+   ],
+   "brute": "0001-01-01"
+  },
+  {
+   "input": "9999-12-31",
+   "formats": [
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    [
+     9999,
+     12,
+     31,
+     0,
+     0,
+     0,
+     null
+    ]
+   ],
+   "brute": "9999-12-31"
+  },
+  {
+   "input": "2001-13-01",
+   "formats": [
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null
+   ],
+   "brute": null
+  },
+  {
+   "input": "2001-00-01",
+   "formats": [
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null
+   ],
+   "brute": null
+  },
+  {
+   "input": "2001-1-32",
+   "formats": [
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null
+   ],
+   "brute": null
+  },
+  {
+   "input": "2001-04-31",
+   "formats": [
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null
+   ],
+   "brute": null
+  },
+  {
+   "input": "2001-02-031",
+   "formats": [
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null
+   ],
+   "brute": null
+  },
+  {
+   "input": "2001-02-03T04:05:06.0Z",
+   "formats": [
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null
+   ],
+   "brute": null
+  },
+  {
+   "input": "2001-02-03T04:05:06",
+   "formats": [
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null
+   ],
+   "brute": null
+  },
+  {
+   "input": "2001-02-03 ",
+   "formats": [
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null
+   ],
+   "brute": null
+  },
+  {
+   "input": " 2001-02-03",
+   "formats": [
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null
+   ],
+   "brute": null
+  },
+  {
+   "input": "2001-02-03\t04:05",
+   "formats": [
+    null,
+    null,
+    [
+     2001,
+     2,
+     3,
+     4,
+     5,
+     0,
+     null
+    ],
+    null,
+    null,
+    null,
+    null,
+    null,
+    null
+   ],
+   "brute": "2001-02-03"
+  },
+  {
+   "input": "2001-02-03  04:05",
+   "formats": [
+    null,
+    null,
+    [
+     2001,
+     2,
+     3,
+     4,
+     5,
+     0,
+     null
+    ],
+    null,
+    null,
+    null,
+    null,
+    null,
+    null
+   ],
+   "brute": "2001-02-03"
+  },
+  {
+   "input": "2001-02-03　04:05",
+   "formats": [
+    null,
+    null,
+    [
+     2001,
+     2,
+     3,
+     4,
+     5,
+     0,
+     null
+    ],
+    null,
+    null,
+    null,
+    null,
+    null,
+    null
+   ],
+   "brute": "2001-02-03"
+  },
+  {
+   "input": "2001-02-03\n04:05",
+   "formats": [
+    null,
+    null,
+    [
+     2001,
+     2,
+     3,
+     4,
+     5,
+     0,
+     null
+    ],
+    null,
+    null,
+    null,
+    null,
+    null,
+    null
+   ],
+   "brute": "2001-02-03"
+  },
+  {
+   "input": "Mon Feb 30 2001",
+   "formats": [
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null
+   ],
+   "brute": null
+  },
+  {
+   "input": "Xyz Feb 03 2001",
+   "formats": [
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null
+   ],
+   "brute": null
+  },
+  {
+   "input": "Sat Fbr 03 2001",
+   "formats": [
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null
+   ],
+   "brute": null
+  },
+  {
+   "input": "03-Feb-01",
+   "formats": [
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null
+   ],
+   "brute": null
+  },
+  {
+   "input": "10/11/2011",
+   "formats": [
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null
+   ],
+   "brute": null
+  },
+  {
+   "input": "",
+   "formats": [
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null
+   ],
+   "brute": null
+  },
+  {
+   "input": " ",
+   "formats": [
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null
+   ],
+   "brute": null
+  },
+  {
+   "input": "20010203",
+   "formats": [
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null
+   ],
+   "brute": null
+  },
+  {
+   "input": "2001-1-1 10:00",
+   "formats": [
+    null,
+    null,
+    [
+     2001,
+     1,
+     1,
+     10,
+     0,
+     0,
+     null
+    ],
+    null,
+    null,
+    null,
+    null,
+    null,
+    null
+   ],
+   "brute": "2001-01-01"
+  },
+  {
+   "input": "12-Feb-2001",
+   "formats": [
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    [
+     2001,
+     2,
+     12,
+     0,
+     0,
+     0,
+     null
+    ],
+    null
+   ],
+   "brute": "2001-02-12"
+  },
+  {
+   "input": "2001-02-03 04:05:06+01:00",
+   "formats": [
+    null,
+    [
+     2001,
+     2,
+     3,
+     4,
+     5,
+     6,
+     3600000000
+    ],
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null
+   ],
+   "brute": "2001-02-03"
+  },
+  {
+   "input": "2001-02-03 04:05:06-0130",
+   "formats": [
+    null,
+    [
+     2001,
+     2,
+     3,
+     4,
+     5,
+     6,
+     -5400000000
+    ],
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null
+   ],
+   "brute": "2001-02-03"
+  },
+  {
+   "input": "2001-02-03 04:05:06Z",
+   "formats": [
+    null,
+    [
+     2001,
+     2,
+     3,
+     4,
+     5,
+     6,
+     0
+    ],
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null
+   ],
+   "brute": "2001-02-03"
+  },
+  {
+   "input": "2001-02-03 04:05:06z",
+   "formats": [
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null
+   ],
+   "brute": null
+  },
+  {
+   "input": "2001-02-03 04:05:06-2359",
+   "formats": [
+    null,
+    [
+     2001,
+     2,
+     3,
+     4,
+     5,
+     6,
+     -86340000000
+    ],
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null
+   ],
+   "brute": "2001-02-03"
+  },
+  {
+   "input": "2001-02-03 04:05:06+2400",
+   "formats": [
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null
+   ],
+   "brute": null
+  },
+  {
+   "input": "2001-02-03 04:05:06+9959",
+   "formats": [
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null
+   ],
+   "brute": null
+  },
+  {
+   "input": "2001-02-03 04:05:06+01:00:30",
+   "formats": [
+    null,
+    [
+     2001,
+     2,
+     3,
+     4,
+     5,
+     6,
+     3630000000
+    ],
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null
+   ],
+   "brute": "2001-02-03"
+  },
+  {
+   "input": "2001-02-03 04:05:06+010030",
+   "formats": [
+    null,
+    [
+     2001,
+     2,
+     3,
+     4,
+     5,
+     6,
+     3630000000
+    ],
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null
+   ],
+   "brute": "2001-02-03"
+  },
+  {
+   "input": "2001-02-03 04:05:06+010030.123",
+   "formats": [
+    null,
+    [
+     2001,
+     2,
+     3,
+     4,
+     5,
+     6,
+     3630123000
+    ],
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null
+   ],
+   "brute": "2001-02-03"
+  },
+  {
+   "input": "2001-02-03 04:05:06-01:00:30.1234567",
+   "formats": [
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null
+   ],
+   "brute": null
+  },
+  {
+   "input": "2001-02-03 04:05:06+01:00:30.123456",
+   "formats": [
+    null,
+    [
+     2001,
+     2,
+     3,
+     4,
+     5,
+     6,
+     3630123456
+    ],
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null
+   ],
+   "brute": "2001-02-03"
+  },
+  {
+   "input": "2001-02-03 04:05:06+01:0030",
+   "formats": [
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null
+   ],
+   "brute": null
+  },
+  {
+   "input": "2001-02-03 04:05:06+0100:30",
+   "formats": [
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null
+   ],
+   "brute": null
+  },
+  {
+   "input": "2001-02-03 04:05:06+01:60",
+   "formats": [
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null
+   ],
+   "brute": null
+  },
+  {
+   "input": "2001-02-03 04:05:06+1",
+   "formats": [
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null
+   ],
+   "brute": null
+  },
+  {
+   "input": "2001-02-03 04:05:06 +0100",
+   "formats": [
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null
+   ],
+   "brute": null
+  },
+  {
+   "input": "2001-02-03 04:05:06+01:00:3",
+   "formats": [
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null
+   ],
+   "brute": null
+  },
+  {
+   "input": "2017-01-01 00:00:00Z",
+   "formats": [
+    null,
+    [
+     2017,
+     1,
+     1,
+     0,
+     0,
+     0,
+     0
+    ],
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null
+   ],
+   "brute": "2017-01-01"
+  },
+  {
+   "input": "2016-05-06 07:08:09+01:00",
+   "formats": [
+    null,
+    [
+     2016,
+     5,
+     6,
+     7,
+     8,
+     9,
+     3600000000
+    ],
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null
+   ],
+   "brute": "2016-05-06"
+  },
+  {
+   "input": "２００１-０２-０３",
+   "formats": [
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null
+   ],
+   "brute": null
+  },
+  {
+   "input": "٢٠٠١-٢-٣",
+   "formats": [
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null
+   ],
+   "brute": null
+  },
+  {
+   "input": "2001-02-03T04:05:0𝟖Z",
+   "formats": [
+    [
+     2001,
+     2,
+     3,
+     4,
+     5,
+     8,
+     null
+    ],
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null
+   ],
+   "brute": "2001-02-03"
+  },
+  {
+   "input": "𝟬001-02-03",
+   "formats": [
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    [
+     1,
+     2,
+     3,
+     0,
+     0,
+     0,
+     null
+    ]
+   ],
+   "brute": "0001-02-03"
+  },
+  {
+   "input": "Sat ſep 01 2001",
+   "formats": [
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null
+   ],
+   "brute": null
+  },
+  {
+   "input": "FRİ Sep 07 2001",
+   "formats": [
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null
+   ],
+   "brute": null
+  },
+  {
+   "input": "Frı Sep 07 2001",
+   "formats": [
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null
+   ],
+   "brute": null
+  },
+  {
+   "input": "Fri ſep 07 2001",
+   "formats": [
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null
+   ],
+   "brute": null
+  },
+  {
+   "input": "Fri Sep 07 2001",
+   "formats": [
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    [
+     2001,
+     9,
+     7,
+     0,
+     0,
+     0,
+     null
+    ],
+    null,
+    null
+   ],
+   "brute": "2001-09-07"
+  }
+ ],
+ "extract": [
+  {
+   "input": "",
+   "registrar": null,
+   "created": null
+  },
+  {
+   "input": "Registrar: First Line\r\nCreation Date: 2001-02-03\r\n",
+   "registrar": null,
+   "created": "2001-02-03"
+  },
+  {
+   "input": "x\nRegistrar: Example, Inc.\nCreation Date: 2001-02-03T04:05:06Z\n",
+   "registrar": "Example, Inc.",
+   "created": "2001-02-03"
+  },
+  {
+   "input": "x\r\nRegistrar:\r\n   Name: Indented Registrar\r\n",
+   "registrar": "Indented Registrar",
+   "created": null
+  },
+  {
+   "input": "x\nRegistrar: Name: Inline\n",
+   "registrar": "Inline",
+   "created": null
+  },
+  {
+   "input": "x\nRegistrar: Name:  Two Spaces\n",
+   "registrar": " Two Spaces",
+   "created": null
+  },
+  {
+   "input": "x\nRegistrar: name:\nNext\n",
+   "registrar": "name:",
+   "created": null
+  },
+  {
+   "input": "x\nRegistrar:\nName:\nFoo\n",
+   "registrar": "Name:",
+   "created": null
+  },
+  {
+   "input": "x\nRegistrar:\nname:x\n",
+   "registrar": "name:x",
+   "created": null
+  },
+  {
+   "input": "x\nRegistrar:\n\n\n",
+   "registrar": null,
+   "created": null
+  },
+  {
+   "input": "x\nRegistrar:",
+   "registrar": null,
+   "created": null
+  },
+  {
+   "input": "x\nRegistrar:   \n",
+   "registrar": null,
+   "created": null
+  },
+  {
+   "input": "x\nRegistrar:　\n",
+   "registrar": null,
+   "created": null
+  },
+  {
+   "input": "x\nRegistrar:  Foo\n",
+   "registrar": "Foo",
+   "created": null
+  },
+  {
+   "input": "x\nRegistrar :Foo\n",
+   "registrar": null,
+   "created": null
+  },
+  {
+   "input": "x\n  Registrar  :  Spaced  \n",
+   "registrar": "Spaced",
+   "created": null
+  },
+  {
+   "input": "x\nREGISTRAR....: Dotted\n",
+   "registrar": "Dotted",
+   "created": null
+  },
+  {
+   "input": "x\nRegistrar. . .: Mixed\n",
+   "registrar": "Mixed",
+   "created": null
+  },
+  {
+   "input": "x\nRegistrar\t: Tab\n",
+   "registrar": null,
+   "created": null
+  },
+  {
+   "input": "x\nSponsoring Registrar: Sponsor\n",
+   "registrar": null,
+   "created": null
+  },
+  {
+   "input": "x\n%Registrar: hidden\nRegistrar: shown\n",
+   "registrar": "shown",
+   "created": null
+  },
+  {
+   "input": "x\n  %Registrar: kept\nRegistrar: after\n",
+   "registrar": "after",
+   "created": null
+  },
+  {
+   "input": "x\rRegistrar: CR only\r",
+   "registrar": "CR only",
+   "created": null
+  },
+  {
+   "input": "x\u000bRegistrar: VT\u000b",
+   "registrar": "VT",
+   "created": null
+  },
+  {
+   "input": "x Registrar: LS ",
+   "registrar": "LS",
+   "created": null
+  },
+  {
+   "input": "xRegistrar: NEL",
+   "registrar": "NEL",
+   "created": null
+  },
+  {
+   "input": "x\nregıstrar: dotless\n",
+   "registrar": "dotless",
+   "created": null
+  },
+  {
+   "input": "x\nREGİSTRAR: dotted capital\n",
+   "registrar": "dotted capital",
+   "created": null
+  },
+  {
+   "input": "x\nregiſtrar: long s\n",
+   "registrar": "long s",
+   "created": null
+  },
+  {
+   "input": "x\nregistrar: A\nregistrar: B\n",
+   "registrar": "A",
+   "created": null
+  },
+  {
+   "input": "x\nRegistrar: trailing   \t\n",
+   "registrar": "trailing",
+   "created": null
+  },
+  {
+   "input": "x\nCreated On: 2020-01-02 03:04:05+0000\n",
+   "registrar": null,
+   "created": "2020-01-02"
+  },
+  {
+   "input": "x\nCreated: 2014-02-03\n",
+   "registrar": null,
+   "created": "2014-02-03"
+  },
+  {
+   "input": "x\ncreated on....: 18-JUN-2018\n",
+   "registrar": null,
+   "created": "2018-06-18"
+  },
+  {
+   "input": "x\nCreation Date: 2001.02.03 04:05\n",
+   "registrar": null,
+   "created": "2001-02-03"
+  },
+  {
+   "input": "x\nregistered on: 03-Mar-2019\n",
+   "registrar": null,
+   "created": "2019-03-03"
+  },
+  {
+   "input": "x\nRegistered: 2015-03-04   \n",
+   "registrar": null,
+   "created": "2015-03-04"
+  },
+  {
+   "input": "x\nRegistered On : 2015-03-04\n",
+   "registrar": null,
+   "created": "2015-03-04"
+  },
+  {
+   "input": "x\nCreated:\n2020-01-02\n",
+   "registrar": null,
+   "created": "2020-01-02"
+  },
+  {
+   "input": "x\nCreated: garbage\nCreation Date: 2020-01-02\n",
+   "registrar": null,
+   "created": null
+  },
+  {
+   "input": "x\nCreation  Date: 2020-01-02\n",
+   "registrar": null,
+   "created": null
+  },
+  {
+   "input": "x\nCREATION DATE: 10/11/2011\n",
+   "registrar": null,
+   "created": null
+  },
+  {
+   "input": "x\nCreation Date: 2012-01-02T03:04:05.0Z\n",
+   "registrar": null,
+   "created": null
+  },
+  {
+   "input": "x\nCreated on: Sat Sep 08 2007\n",
+   "registrar": null,
+   "created": "2007-09-08"
+  },
+  {
+   "input": "x\nRegistered on: 2016-05-06 07:08:09+01:00\n",
+   "registrar": null,
+   "created": "2016-05-06"
+  },
+  {
+   "input": "x\nCreation Date: 2017-01-01 00:00:00Z\n",
+   "registrar": null,
+   "created": "2017-01-01"
+  },
+  {
+   "input": "x\ncreated: 2001-02-29\n",
+   "registrar": null,
+   "created": null
+  },
+  {
+   "input": "x\nCreated:\n\n",
+   "registrar": null,
+   "created": null
+  },
+  {
+   "input": "Domain: d\r\n\r\nRegistrar:\r\n\r\n  Name:\tTabbed\r\nCreated:   2001-02-03\r\n",
+   "registrar": "Tabbed",
+   "created": "2001-02-03"
+  }
+ ],
+ "refer": [
+  {
+   "input": "refer:        whois.nic.test\n",
+   "server": "whois.nic.test"
+  },
+  {
+   "input": "REFER: whois.nic.example\n",
+   "server": "whois.nic.example"
+  },
+  {
+   "input": "% IANA\n\nrefer:\twhois.x\n",
+   "server": "whois.x"
+  },
+  {
+   "input": "refer:\n  whois.next.line\n",
+   "server": "whois.next.line"
+  },
+  {
+   "input": "xrefer: a.b\n",
+   "server": "a.b"
+  },
+  {
+   "input": "refer:whois.no.space\n",
+   "server": null
+  },
+  {
+   "input": "refer: _bad\nrefer: good.example\n",
+   "server": "good.example"
+  },
+  {
+   "input": "refer: WHOIS.UPPER.TEST\n",
+   "server": "WHOIS.UPPER.TEST"
+  },
+  {
+   "input": "refer: whoİs.x\n",
+   "server": "whoİs.x"
+  },
+  {
+   "input": "refer: whoKis.x\n",
+   "server": "whoKis.x"
+  },
+  {
+   "input": "refer: aéb\n",
+   "server": "a"
+  },
+  {
+   "input": "refer: -.-\n",
+   "server": "-.-"
+  },
+  {
+   "input": "Refer : spaced.colon\n",
+   "server": null
+  },
+  {
+   "input": "nothing here\n",
+   "server": null
+  },
+  {
+   "input": "refer:   \n",
+   "server": null
+  }
+ ]
+}

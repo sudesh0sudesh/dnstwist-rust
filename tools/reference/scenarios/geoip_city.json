@@ -1,0 +1,182 @@
+{
+ "name": "geoip_city",
+ "origin": "geo.test",
+ "rows": [
+  {
+   "fuzzer": "addition",
+   "domain": "geo1.test"
+  },
+  {
+   "fuzzer": "addition",
+   "domain": "geo2.test"
+  },
+  {
+   "fuzzer": "addition",
+   "domain": "geo3.test"
+  },
+  {
+   "fuzzer": "addition",
+   "domain": "geo4.test"
+  },
+  {
+   "fuzzer": "addition",
+   "domain": "geo5.test"
+  },
+  {
+   "fuzzer": "addition",
+   "domain": "geo6.test"
+  },
+  {
+   "fuzzer": "addition",
+   "domain": "geo7.test"
+  },
+  {
+   "fuzzer": "addition",
+   "domain": "geo8.test"
+  }
+ ],
+ "dns_servers": [
+  {
+   "geo1.test NS": {
+    "answer": [
+     "geo1.test. 300 IN NS ns.geo1.test."
+    ]
+   },
+   "geo1.test A": {
+    "answer": [
+     "geo1.test. 300 IN A 81.2.69.142"
+    ]
+   },
+   "geo1.test AAAA": {
+    "answer": []
+   },
+   "geo1.test MX": {
+    "answer": []
+   },
+   "geo2.test NS": {
+    "answer": [
+     "geo2.test. 300 IN NS ns.geo2.test."
+    ]
+   },
+   "geo2.test A": {
+    "answer": [
+     "geo2.test. 300 IN A 5.83.124.9"
+    ]
+   },
+   "geo2.test AAAA": {
+    "answer": []
+   },
+   "geo2.test MX": {
+    "answer": []
+   },
+   "geo3.test NS": {
+    "answer": [
+     "geo3.test. 300 IN NS ns.geo3.test."
+    ]
+   },
+   "geo3.test A": {
+    "answer": [
+     "geo3.test. 300 IN A 214.1.1.5"
+    ]
+   },
+   "geo3.test AAAA": {
+    "answer": []
+   },
+   "geo3.test MX": {
+    "answer": []
+   },
+   "geo4.test NS": {
+    "answer": [
+     "geo4.test. 300 IN NS ns.geo4.test."
+    ]
+   },
+   "geo4.test A": {
+    "answer": [
+     "geo4.test. 300 IN A 192.0.2.77"
+    ]
+   },
+   "geo4.test AAAA": {
+    "answer": []
+   },
+   "geo4.test MX": {
+    "answer": []
+   },
+   "geo5.test NS": {
+    "answer": [
+     "geo5.test. 300 IN NS ns.geo5.test."
+    ]
+   },
+   "geo5.test A": {
+    "answer": [
+     "geo5.test. 300 IN A 89.160.20.115"
+    ]
+   },
+   "geo5.test AAAA": {
+    "answer": []
+   },
+   "geo5.test MX": {
+    "answer": []
+   },
+   "geo6.test NS": {
+    "answer": [
+     "geo6.test. 300 IN NS ns.geo6.test."
+    ]
+   },
+   "geo6.test A": {
+    "answer": []
+   },
+   "geo6.test AAAA": {
+    "answer": []
+   },
+   "geo6.test MX": {
+    "answer": []
+   },
+   "geo7.test NS": {
+    "answer": [
+     "geo7.test. 300 IN NS ns.geo7.test."
+    ]
+   },
+   "geo7.test A": {
+    "answer": [
+     "geo7.test. 300 IN A 2.125.160.218",
+     "geo7.test. 300 IN A 175.16.199.1"
+    ]
+   },
+   "geo7.test AAAA": {
+    "answer": []
+   },
+   "geo7.test MX": {
+    "answer": []
+   },
+   "geo8.test NS": {
+    "answer": [
+     "geo8.test. 300 IN NS ns.geo8.test."
+    ]
+   },
+   "geo8.test A": {
+    "answer": [
+     "geo8.test. 300 IN A 202.196.224.1"
+    ]
+   },
+   "geo8.test AAAA": {
+    "answer": []
+   },
+   "geo8.test MX": {
+    "answer": []
+   }
+  }
+ ],
+ "whois": {},
+ "connect": {},
+ "geoip_db": "city",
+ "options": {
+  "banners": false,
+  "mxcheck": false,
+  "whois": false,
+  "geoip": true,
+  "registered": false,
+  "unregistered": false,
+  "all": false,
+  "format": "json"
+ }
+}

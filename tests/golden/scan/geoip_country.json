@@ -1,0 +1,99 @@
+{
+ "scenario": "geoip_country",
+ "tunables": {
+  "REQUEST_TIMEOUT_DNS": 0.3,
+  "REQUEST_RETRIES_DNS": 2,
+  "REQUEST_TIMEOUT_HTTP": 5.0,
+  "REQUEST_TIMEOUT_SMTP": 0.5
+ },
+ "rows": [
+  {
+   "fuzzer": "addition",
+   "domain": "geo7.test",
+   "dns_ns": [
+    "ns.geo7.test"
+   ],
+   "dns_a": [
+    "175.16.199.1"
+   ],
+   "geoip": "China"
+  },
+  {
+   "fuzzer": "addition",
+   "domain": "geo4.test",
+   "dns_ns": [
+    "ns.geo4.test"
+   ],
+   "dns_a": [
+    "192.0.2.77"
+   ]
+  },
+  {
+   "fuzzer": "addition",
+   "domain": "geo8.test",
+   "dns_ns": [
+    "ns.geo8.test"
+   ],
+   "dns_a": [
+    "202.196.224.1"
+   ],
+   "geoip": "Philippines"
+  },
+  {
+   "fuzzer": "addition",
+   "domain": "geo3.test",
+   "dns_ns": [
+    "ns.geo3.test"
+   ],
+   "dns_a": [
+    "214.1.1.5"
+   ]
+  },
+  {
+   "fuzzer": "addition",
+   "domain": "geo2.test",
+   "dns_ns": [
+    "ns.geo2.test"
+   ],
+   "dns_a": [
+    "5.83.124.9"
+   ]
+  },
+  {
+   "fuzzer": "addition",
+   "domain": "geo1.test",
+   "dns_ns": [
+    "ns.geo1.test"
+   ],
+   "dns_a": [
+    "81.2.69.142"
+   ],
+   "geoip": "United Kingdom"
+  },
+  {
+   "fuzzer": "addition",
+   "domain": "geo5.test",
+   "dns_ns": [
+    "ns.geo5.test"
+   ],
+   "dns_a": [
+    "89.160.20.115"
+   ],
+   "geoip": "Sweden"
+  },
+  {
+   "fuzzer": "addition",
+   "domain": "geo6.test",
+   "dns_ns": [
+    "ns.geo6.test"
+   ]
+  }
+ ],
+ "output": "[\n    {\n        \"dns_a\": [\n            \"175.16.199.1\"\n        ],\n        \"dns_ns\": [\n            \"ns.geo7.test\"\n        ],\n        \"domain\": \"geo7.test\",\n        \"fuzzer\": \"addition\",\n        \"geoip\": \"China\"\n    },\n    {\n        \"dns_a\": [\n            \"192.0.2.77\"\n        ],\n        \"dns_ns\": [\n            \"ns.geo4.test\"\n        ],\n        \"domain\": \"geo4.test\",\n        \"fuzzer\": \"addition\"\n    },\n    {\n        \"dns_a\": [\n            \"202.196.224.1\"\n        ],\n        \"dns_ns\": [\n            \"ns.geo8.test\"\n        ],\n        \"domain\": \"geo8.test\",\n        \"fuzzer\": \"addition\",\n        \"geoip\": \"Philippines\"\n    },\n    {\n        \"dns_a\": [\n            \"214.1.1.5\"\n        ],\n        \"dns_ns\": [\n            \"ns.geo3.test\"\n        ],\n        \"domain\": \"geo3.test\",\n        \"fuzzer\": \"addition\"\n    },\n    {\n        \"dns_a\": [\n            \"5.83.124.9\"\n        ],\n        \"dns_ns\": [\n            \"ns.geo2.test\"\n        ],\n        \"domain\": \"geo2.test\",\n        \"fuzzer\": \"addition\"\n    },\n    {\n        \"dns_a\": [\n            \"81.2.69.142\"\n        ],\n        \"dns_ns\": [\n            \"ns.geo1.test\"\n        ],\n        \"domain\": \"geo1.test\",\n        \"fuzzer\": \"addition\",\n        \"geoip\": \"United Kingdom\"\n    },\n    {\n        \"dns_a\": [\n            \"89.160.20.115\"\n        ],\n        \"dns_ns\": [\n            \"ns.geo5.test\"\n        ],\n        \"domain\": \"geo5.test\",\n        \"fuzzer\": \"addition\",\n        \"geoip\": \"Sweden\"\n    },\n    {\n        \"dns_ns\": [\n            \"ns.geo6.test\"\n        ],\n        \"domain\": \"geo6.test\",\n        \"fuzzer\": \"addition\"\n    }\n]",
+ "geoip_errors": [
+  [
+   "192.0.2.77",
+   "AddressNotFoundError"
+  ]
+ ]
+}

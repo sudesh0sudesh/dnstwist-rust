@@ -671,12 +671,18 @@ def load_scenario(path):
     return sc
 
 
-def use_geoip(M, kind):
-    """Point upstream's GeoIP at a vendored test database (Task 7) and
-    rebuild its ``geoip`` class as L95-99 defines it."""
+def use_geoip(M, kind, errors):
+    """Point upstream's GeoIP at a vendored MaxMind test database
+    (tests/data, see UPSTREAM-NOTICE.md) and rebuild its ``geoip`` class as
+    L95-99 defines it. On the City database geoip2's ``Reader.country()``
+    raises TypeError, so no row gets a country.
+
+    Every exception ``country_by_addr`` raises (each one reaches upstream's
+    ``_debug``) is appended to ``errors`` as ``[ip, exception class]``; a
+    lookup that returns no name raises nothing and is skipped silently."""
     path = REPO / "tests" / "data" / GEOIP_DBS[kind]
     if not path.exists():
-        raise SystemExit("GeoIP scenario needs %s (vendored in Task 7)" % path)
+        raise SystemExit("GeoIP scenario needs %s" % path)
     import geoip2.database
     M.GEOLITE2_MMDB = str(path)
 
@@ -685,7 +691,11 @@ def use_geoip(M, kind):
             self.reader = geoip2.database.Reader(M.GEOLITE2_MMDB)
 
         def country_by_addr(self, ipaddr):
-            return self.reader.country(ipaddr).country.name
+            try:
+                return self.reader.country(ipaddr).country.name
+            except Exception as e:
+                errors.append([ipaddr, type(e).__name__])
+                raise
 
     M.geoip = geoip
     M.MODULE_GEOIP = True
@@ -837,6 +847,7 @@ class ScanPatches:
         self.sc = sc
         self.pristine_whois = pristine_whois
         self.saved = {}
+        self.geoip_errors = []
 
     def __enter__(self):
         M = self.M
@@ -847,7 +858,7 @@ class ScanPatches:
         self.saved_whois = M.Whois.WHOIS_TLD
         M.Whois.WHOIS_TLD = dict(self.pristine_whois)
         if self.sc["geoip_db"]:
-            use_geoip(M, self.sc["geoip_db"])
+            use_geoip(M, self.sc["geoip_db"], self.geoip_errors)
         return self
 
     def __exit__(self, *exc):
@@ -868,7 +879,7 @@ def capture_scan(M, sc, pristine_whois):
     try:
         with fakes.FakeNet(sc) as net:
             guard = fakes.NetworkGuard(net)
-            with ScanPatches(M, sc, net.dns_ports, pristine_whois), guard:
+            with ScanPatches(M, sc, net.dns_ports, pristine_whois) as patches, guard:
                 rows, output = run_scan(M, sc)
             guard.check(net)
     finally:
@@ -879,6 +890,9 @@ def capture_scan(M, sc, pristine_whois):
         ",".join("%s:%d" % d for d in sorted(set(guard.denied))) or "-"), file=sys.stderr)
 
     fixture = {"scenario": sc["name"], "tunables": SCAN_TUNABLES, "rows": rows, "output": output}
+    if sc["geoip_db"]:
+        # the lookups that raised (upstream _debug); a falsy name is silent
+        fixture["geoip_errors"] = sorted(patches.geoip_errors)
     expected = rust_rows(sc, rows)
     expected_output = rust_format(M, expected, sc["options"]["format"])
     if expected != rows or expected_output != output:
@@ -899,9 +913,6 @@ def gen_scan(M, out, only=None):
     for path in paths:
         sc = load_scenario(path)
         if only and sc["name"] not in only:
-            continue
-        if sc["geoip_db"] and not (REPO / "tests" / "data" / GEOIP_DBS[sc["geoip_db"]]).exists():
-            print("  %-24s skipped (GeoIP DB arrives in Task 7)" % sc["name"], file=sys.stderr)
             continue
         fixture = capture_scan(M, sc, pristine_whois)
         assert ("rows_expected_rust" in fixture) == (sc["name"] in EXPECT_RUST_DIFF), sc["name"]
