@@ -263,15 +263,12 @@ pub fn valid_fqdn(s: &str) -> bool {
     if !(4..=253).contains(&n) || body.contains('\n') {
         return false;
     }
-    let labels: Vec<&str> = body.split('.').collect();
-    let Some((last, init)) = labels.split_last() else {
+    // At least one `label.`, then the final label.
+    let Some((init, last)) = body.rsplit_once('.') else {
         return false;
     };
-    if init.is_empty() {
-        return false;
-    }
     let len_in = |l: &str, lo: usize, hi: usize| (lo..=hi).contains(&l.chars().count());
-    init.iter().all(|l| {
+    init.split('.').all(|l| {
         len_in(l, 1, 63) && l.chars().all(is_label_char) && !l.starts_with('-') && !l.ends_with('-')
     }) && len_in(last, 2, 63)
         && last.chars().all(is_label_char)

@@ -15,6 +15,7 @@ name = "dnstwist-rust"
 path = "src/main.rs"
 
 [dependencies]
+libc = "0.2"
 unicode-normalization = "0.1.26"
 
 [dev-dependencies]

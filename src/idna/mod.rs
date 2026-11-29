@@ -89,6 +89,17 @@ pub fn encode(s: &str) -> Result<String, IdnaError> {
     if len > MAX_INPUT_LENGTH || !valid_string_length(len, true) {
         return Err(IdnaError::TooLong);
     }
+    if !s.is_empty() && !s.contains(DOTS) {
+        // One label: the general path below without its allocations.
+        let a = alabel(s)?;
+        if a.is_empty() {
+            return Err(IdnaError::Empty);
+        }
+        if !valid_string_length(a.len(), false) {
+            return Err(IdnaError::TooLong);
+        }
+        return Ok(a);
+    }
     let (labels, trailing_dot) = split_labels(s)?;
     let mut result = Vec::with_capacity(labels.len() + 1);
     for label in labels {
@@ -194,8 +205,9 @@ fn alabel_full(label: &str) -> Result<String, IdnaError> {
     }
     let chars: Vec<char> = label.chars().collect();
     check_label(&chars)?;
-    let cps: Vec<u32> = chars.iter().map(|&c| u32::from(c)).collect();
-    let out = format!("{ALABEL_PREFIX}{}", punycode::encode(&cps));
+    let mut out = String::with_capacity(ALABEL_PREFIX.len() + chars.len() + 16);
+    out.push_str(ALABEL_PREFIX);
+    punycode::encode_into(&mut out, &chars);
     if !valid_label_length(out.len()) {
         return Err(IdnaError::TooLong);
     }
@@ -246,8 +258,16 @@ fn check_label(label: &[char]) -> Result<(), IdnaError> {
         return Err(IdnaError::TooLong);
     }
     // check_nfc
-    let text: String = label.iter().collect();
-    if !unicode_normalization::is_nfc(&text) {
+    // `is_nfc` on the collected string, skipping the collection when the
+    // quick check decides (`is_nfc` runs the same quick check first).
+    let nfc = match unicode_normalization::is_nfc_quick(label.iter().copied()) {
+        unicode_normalization::IsNormalized::Yes => true,
+        unicode_normalization::IsNormalized::No => false,
+        unicode_normalization::IsNormalized::Maybe => {
+            unicode_normalization::is_nfc(&label.iter().collect::<String>())
+        }
+    };
+    if !nfc {
         return Err(IdnaError::NotNfc);
     }
     // check_hyphen_ok
@@ -259,7 +279,7 @@ fn check_label(label: &[char]) -> Result<(), IdnaError> {
         return Err(IdnaError::InitialCombiner);
     }
     for (pos, &cp) in label.iter().enumerate() {
-        if in_ranges(PVALID, cp) {
+        if is_ascii_ldh(cp) || in_ranges(PVALID, cp) {
             continue;
         }
         if in_ranges(CONTEXTJ, cp) {
@@ -342,7 +362,19 @@ fn valid_contexto(label: &[char], pos: usize) -> bool {
 /// on code points that passed the PVALID/CONTEXT checks, all of which the
 /// table covers.
 fn bidi(cp: char) -> &'static str {
-    lookup(BIDI, cp).unwrap_or("")
+    match cp {
+        'a'..='z' => "L",
+        '0'..='9' => "EN",
+        '-' => "ES",
+        _ => lookup(BIDI, cp).unwrap_or(""),
+    }
+}
+
+/// `a-z`, `0-9` or `-`: the ASCII code points that are PVALID. A fast path
+/// ahead of the table searches in `check_label` and `bidi`; the
+/// `ascii_fast_paths_match_tables` test pins it to the tables.
+fn is_ascii_ldh(cp: char) -> bool {
+    matches!(cp, 'a'..='z' | '0'..='9' | '-')
 }
 
 /// `idna.check_bidi(label)` (RFC 5893).
@@ -458,6 +490,17 @@ fn final_sigma(chars: &[char], i: usize) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ascii_fast_paths_match_tables() {
+        for b in 0u8..0x80 {
+            let c = char::from(b);
+            assert_eq!(is_ascii_ldh(c), in_ranges(PVALID, c), "{c:?}");
+            if is_ascii_ldh(c) {
+                assert_eq!(bidi(c), lookup(BIDI, c).unwrap_or(""), "{c:?}");
+            }
+        }
+    }
 
     /// xorshift64* so the property test needs no extra dependency.
     struct Rng(u64);

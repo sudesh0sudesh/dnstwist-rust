@@ -133,7 +133,7 @@ impl SuffixList {
 /// Python `str.splitlines(keepends=True)`, which is how iterating a
 /// `codecs.open` file splits lines (\n, \r, \r\n, \v, \f, \x1c-\x1e, \x85,
 /// \u2028, \u2029).
-fn py_lines(text: &str) -> Vec<&str> {
+pub(crate) fn py_lines(text: &str) -> Vec<&str> {
     let mut out = Vec::new();
     let mut start = 0;
     let mut iter = text.char_indices().peekable();

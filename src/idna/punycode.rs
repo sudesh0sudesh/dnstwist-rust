@@ -25,31 +25,50 @@ fn adapt(delta: u64, first: bool, numchars: u64) -> u64 {
 }
 
 /// `str.encode("punycode")`, decoded as ASCII.
-pub(crate) fn encode(text: &[u32]) -> String {
-    // 3.1 Basic code point segregation
-    let base: String = text
-        .iter()
-        .filter(|&&c| c < 0x80)
-        .map(|&c| char::from(c as u8))
-        .collect();
-    let mut extended: Vec<u32> = text.iter().copied().filter(|&c| c >= 0x80).collect();
-    extended.sort_unstable();
-    extended.dedup();
+///
+/// Python's three phases (segregation, insertion unsort coding, then
+/// variable-length integers with bias adaptation) are fused into one pass
+/// that writes a single buffer: each delta is encoded as soon as it is
+/// known, which is the order Python encodes them in.
+pub(crate) fn encode<T: Copy + Into<u32>>(text: &[T]) -> String {
+    let mut out = String::with_capacity(text.len() + 16);
+    encode_into(&mut out, text);
+    out
+}
 
-    // 3.2 Insertion unsort coding
-    let mut deltas = Vec::new();
+/// [`encode`], appending to `out`.
+pub(crate) fn encode_into<T: Copy + Into<u32>>(out: &mut String, text: &[T]) {
+    let cp = |i: usize| -> u32 { text[i].into() };
+    let cps = || (0..text.len()).map(cp);
+    // 3.1 Basic code point segregation
+    let start = out.len();
+    out.extend(cps().filter(|&c| c < 0x80).map(|c| char::from(c as u8)));
+    let baselen = (out.len() - start) as u64;
+    if baselen > 0 {
+        out.push('-');
+    }
+
+    // 3.2 Insertion unsort coding over the distinct extended code points in
+    // ascending order, each delta then encoded per 3.3/3.4.
+    let mut bias = 72;
+    let mut points: u64 = 0;
     let mut oldchar = 0x80i64;
     let mut oldindex: i64 = -1;
-    for &c in &extended {
-        let curlen = text.iter().filter(|&&x| x < c).count() as i64;
+    let mut prev = 0x7f;
+    while let Some(c) = cps().filter(|&x| x > prev).min() {
+        prev = c;
+        let curlen = cps().filter(|&x| x < c).count() as i64;
         let mut delta = (curlen + 1) * (i64::from(c) - oldchar);
         // selective_find: index counts characters <= c, pos all characters.
         let mut index: i64 = -1;
-        for &x in text {
+        for x in cps() {
             if x == c {
                 index += 1;
                 delta += index - oldindex;
-                deltas.push((delta - 1) as u64);
+                let d = (delta - 1) as u64;
+                push_varint(out, d, bias);
+                bias = adapt(d, points == 0, baselen + points + 1);
+                points += 1;
                 oldindex = index;
                 delta = 0;
             } else if x < c {
@@ -58,30 +77,21 @@ pub(crate) fn encode(text: &[u32]) -> String {
         }
         oldchar = i64::from(c);
     }
+}
 
-    // 3.4 Bias adaptation with 3.3 generalized variable-length integers
-    let mut out = Vec::new();
-    let mut bias = 72;
-    for (points, &delta) in deltas.iter().enumerate() {
-        let mut n = delta;
-        let mut j = 0;
-        loop {
-            let tt = t(j, bias);
-            if n < tt {
-                out.push(DIGITS[n as usize]);
-                break;
-            }
-            out.push(DIGITS[(tt + (n - tt) % (36 - tt)) as usize]);
-            n = (n - tt) / (36 - tt);
-            j += 1;
+/// 3.3 Generalized variable-length integer for `delta` at `bias`.
+fn push_varint(out: &mut String, delta: u64, bias: u64) {
+    let mut n = delta;
+    let mut j = 0;
+    loop {
+        let tt = t(j, bias);
+        if n < tt {
+            out.push(char::from(DIGITS[n as usize]));
+            return;
         }
-        bias = adapt(delta, points == 0, base.len() as u64 + points as u64 + 1);
-    }
-    let extended = String::from_utf8(out).expect("punycode digits are ASCII");
-    if base.is_empty() {
-        extended
-    } else {
-        format!("{base}-{extended}")
+        out.push(char::from(DIGITS[(tt + (n - tt) % (36 - tt)) as usize]));
+        n = (n - tt) / (36 - tt);
+        j += 1;
     }
 }
 
@@ -167,5 +177,92 @@ mod tests {
             decode("zzzzzzzzzzzzzza"),
             Some(vec![0x885e, 0x9ce5, 0x7ba5, 0x9ce9, 0x7cea, 0x7e16])
         );
+    }
+
+    /// The previous, phase-by-phase transcription of Python's encoder, kept
+    /// as an oracle for the fused single-pass `encode`.
+    fn encode_reference(text: &[u32]) -> String {
+        let base: String = text
+            .iter()
+            .filter(|&&c| c < 0x80)
+            .map(|&c| char::from(c as u8))
+            .collect();
+        let mut extended: Vec<u32> = text.iter().copied().filter(|&c| c >= 0x80).collect();
+        extended.sort_unstable();
+        extended.dedup();
+        let mut deltas = Vec::new();
+        let mut oldchar = 0x80i64;
+        let mut oldindex: i64 = -1;
+        for &c in &extended {
+            let curlen = text.iter().filter(|&&x| x < c).count() as i64;
+            let mut delta = (curlen + 1) * (i64::from(c) - oldchar);
+            let mut index: i64 = -1;
+            for &x in text {
+                if x == c {
+                    index += 1;
+                    delta += index - oldindex;
+                    deltas.push((delta - 1) as u64);
+                    oldindex = index;
+                    delta = 0;
+                } else if x < c {
+                    index += 1;
+                }
+            }
+            oldchar = i64::from(c);
+        }
+        let mut out = Vec::new();
+        let mut bias = 72;
+        for (points, &delta) in deltas.iter().enumerate() {
+            let mut n = delta;
+            let mut j = 0;
+            loop {
+                let tt = t(j, bias);
+                if n < tt {
+                    out.push(DIGITS[n as usize]);
+                    break;
+                }
+                out.push(DIGITS[(tt + (n - tt) % (36 - tt)) as usize]);
+                n = (n - tt) / (36 - tt);
+                j += 1;
+            }
+            bias = adapt(delta, points == 0, base.len() as u64 + points as u64 + 1);
+        }
+        let extended = String::from_utf8(out).unwrap();
+        if base.is_empty() {
+            extended
+        } else {
+            format!("{base}-{extended}")
+        }
+    }
+
+    #[test]
+    fn fused_encode_matches_reference() {
+        // xorshift64*; code points drawn from ASCII, Latin, CJK and astral
+        // ranges, with repeats, so every phase is exercised.
+        let mut s: u64 = 0x9E37_79B9_7F4A_7C15;
+        let mut next = || {
+            s ^= s >> 12;
+            s ^= s << 25;
+            s ^= s >> 27;
+            s.wrapping_mul(0x2545_F491_4F6C_DD1D)
+        };
+        let pools: [(u32, u32); 5] = [
+            (0x61, 26),
+            (0x30, 10),
+            (0xC0, 0x180),
+            (0x4E00, 64),
+            (0x1F600, 40),
+        ];
+        for _ in 0..20_000 {
+            let len = (next() % 24) as usize;
+            let text: Vec<u32> = (0..len)
+                .map(|_| {
+                    let (start, span) = pools[(next() % 5) as usize];
+                    start + (next() % u64::from(span)) as u32
+                })
+                .collect();
+            assert_eq!(encode(&text), encode_reference(&text), "{text:x?}");
+        }
+        assert_eq!(encode::<u32>(&[]), encode_reference(&[]));
     }
 }
