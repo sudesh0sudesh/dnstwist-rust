@@ -614,3 +614,170 @@ fn psl_file_changes_whois_query() {
     assert_eq!(rows[0].whois_registrar.as_deref(), Some("Under b.test"));
     assert_eq!(whois.queries("whois.iana.org"), ["b.test", "a.b.test"]);
 }
+
+// ------------------------------------------------------------ fix round 1
+
+/// Counts how many requests a handler is serving at once.
+#[derive(Clone, Default)]
+struct Concurrency {
+    now: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    max: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+}
+
+impl Concurrency {
+    fn enter(&self) {
+        use std::sync::atomic::Ordering::SeqCst;
+        let n = self.now.fetch_add(1, SeqCst) + 1;
+        self.max.fetch_max(n, SeqCst);
+    }
+
+    fn leave(&self) {
+        self.now.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    fn max(&self) -> usize {
+        self.max.load(std::sync::atomic::Ordering::SeqCst)
+    }
+}
+
+#[test]
+fn whois_runs_at_most_four_at_once() {
+    use std::io::{Read, Write};
+    let seen = Concurrency::default();
+    let s = seen.clone();
+    let server = support::fakes::ScriptedTcp::start(move |mut conn, _stopper| {
+        s.enter();
+        let mut buf = [0u8; 256];
+        let _ = conn.read(&mut buf);
+        std::thread::sleep(Duration::from_millis(150));
+        let _ = conn.write_all(b"x\nRegistrar: Slow Registry\n");
+        s.leave();
+    });
+    let rdap = no_rdap();
+    let hooks = TestHooks {
+        connect_map: Some(vec![(
+            ("whois.verisign-grs.com".to_string(), 43),
+            server.addr,
+        )]),
+        rdap_bootstrap_url: Some(rdap.bootstrap_url.clone()),
+        ..TestHooks::default()
+    };
+    let reg = Registration::new(&tunables(1.0), SuffixList::embedded(), &hooks);
+    let mut rows: Vec<Permutation> = (0..12).map(|i| registered(&format!("d{i}.com"))).collect();
+    fill_registration(&mut rows, &reg, &CancelToken::new(), 8);
+    assert!(
+        rows.iter()
+            .all(|r| r.whois_registrar.as_deref() == Some("Slow Registry"))
+    );
+    assert_eq!(dnstwist::MAX_WHOIS_AT_ONCE, 4);
+    let max = seen.max();
+    assert!((2..=4).contains(&max), "{max} WHOIS connections at once");
+}
+
+#[test]
+fn rdap_uses_every_thread() {
+    use support::fakes::{FakeHttp, HttpReply};
+    let seen = Concurrency::default();
+    let s = seen.clone();
+    let base = std::sync::Arc::new(std::sync::Mutex::new(String::new()));
+    let b = base.clone();
+    let http = FakeHttp::start(move |req| {
+        if req.target == "/dns.json" {
+            let body = serde_json::json!({
+                "services": [[["com"], [format!("{}/rdap/", b.lock().unwrap())]]]
+            })
+            .to_string();
+            return HttpReply::Bytes(http_response(
+                200,
+                "OK",
+                "application/json",
+                body.as_bytes(),
+            ));
+        }
+        s.enter();
+        std::thread::sleep(Duration::from_millis(150));
+        s.leave();
+        let name = req.target.trim_start_matches("/rdap/domain/");
+        let body = rdap_domain(name, Some("Fast"), None);
+        HttpReply::Bytes(http_response(
+            200,
+            "OK",
+            "application/rdap+json",
+            body.as_bytes(),
+        ))
+    });
+    *base.lock().unwrap() = format!("http://{}", http.addr);
+    let whois = Whois::start(&["whois.verisign-grs.com"], &[]);
+    let hooks = TestHooks {
+        connect_map: Some(whois.map()),
+        rdap_bootstrap_url: Some(format!("http://{}/dns.json", http.addr)),
+        ..TestHooks::default()
+    };
+    let reg = Registration::new(&tunables(2.0), SuffixList::embedded(), &hooks);
+    let mut rows: Vec<Permutation> = (0..12).map(|i| registered(&format!("d{i}.com"))).collect();
+    fill_registration(&mut rows, &reg, &CancelToken::new(), 8);
+    assert!(
+        rows.iter()
+            .all(|r| r.whois_registrar.as_deref() == Some("Fast"))
+    );
+    assert!(seen.max() > 4, "{} RDAP requests at once", seen.max());
+    assert_eq!(whois.total(), 0);
+}
+
+#[test]
+fn whois_reads_the_first_mib_of_a_huge_reply() {
+    const MIB: usize = 1024 * 1024;
+    let mut early = String::from("x\nRegistrar: Early\nCreated: 2001-02-03\n");
+    early.push_str(&"y".repeat(2 * MIB));
+    let mut late = String::from("x\n");
+    late.push_str(&"y".repeat(MIB));
+    late.push_str("\nRegistrar: Late\n");
+    let whois = Whois::start(
+        &["whois.verisign-grs.com"],
+        &[
+            ("whois.verisign-grs.com early.com", &early),
+            ("whois.verisign-grs.com late.com", &late),
+        ],
+    );
+    let rdap = no_rdap();
+    let reg = Registration::new(
+        &tunables(1.0),
+        SuffixList::embedded(),
+        &hooks(&whois, Some(&rdap)),
+    );
+    // Parsed, not dropped: the data in the first MiB is used ...
+    assert_eq!(lookup(&reg, "early.com"), some("Early", "2001-02-03"));
+    // ... and nothing past it is read.
+    assert_eq!(lookup(&reg, "late.com"), (None, None));
+}
+
+#[test]
+fn a_slow_bootstrap_does_not_block_a_cancelled_lookup() {
+    // One lookup fetches a bootstrap that never answers; another, whose
+    // token is cancelled meanwhile, returns at once instead of waiting
+    // for that fetch, and does not fetch the bootstrap a second time.
+    let rdap = FakeRdap::start(&["com"], Some(RdapReply::Silent), vec![]);
+    let whois = Whois::start(&["whois.verisign-grs.com"], &[]);
+    let reg = std::sync::Arc::new(Registration::new(
+        &tunables(1.0),
+        SuffixList::embedded(),
+        &hooks(&whois, Some(&rdap)),
+    ));
+    let r = reg.clone();
+    let fetcher = std::thread::spawn(move || r.lookup("a.com", &CancelToken::new()));
+    std::thread::sleep(Duration::from_millis(200));
+    let cancel = CancelToken::new();
+    let c = cancel.clone();
+    let start = Instant::now();
+    let canceller = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(200));
+        c.cancel();
+    });
+    assert_eq!(reg.lookup("b.com", &cancel), (None, None));
+    let waited = start.elapsed();
+    assert!(waited < Duration::from_millis(600), "{waited:?}");
+    assert!(!fetcher.is_finished(), "the fetch is still running");
+    canceller.join().unwrap();
+    let _ = fetcher.join().unwrap();
+    assert_eq!(rdap.hits("/dns.json"), 1);
+}

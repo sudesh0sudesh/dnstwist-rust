@@ -447,7 +447,9 @@ decisions where the Rust side needs a choice.
   - **Database path.** `$GEOLITE2_MMDB`; otherwise
     `GeoLite2-Country.mmdb` next to the executable (my call, mirroring
     upstream's `dirname(__file__)`).
-  - **No size cap.** The file is memory-mapped.
+  - **No size cap.** The file is loaded once per run (read into
+    memory, not memory-mapped, so a database replaced on disk during a
+    run cannot fault the process).
   - **Missing database or library** gives the L1448 error message,
     exit 2.
   - The legacy `GeoIP` C library fallback is not ported (deviation 3).
@@ -691,7 +693,7 @@ Features and data are off unless requested.
     answered. MX is still sent only when NS returned records.
   - Reuse HTTP connections per worker.
   - Fetch the RDAP bootstrap file once per run.
-  - Memory-map the GeoIP database.
+  - Load the GeoIP database once per run.
 - **Streaming results (library).** `Scanner` and `run` accept an
   optional per-row callback or channel. It fires as soon as each domain
   is fully scanned, so monitoring tools can act before the run ends. The

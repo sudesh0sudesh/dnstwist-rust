@@ -8,6 +8,10 @@
 //! list (so `--psl-file` applies), and sets `whois_registrar` and
 //! `whois_created` (`%Y-%m-%d`) where an answer has them. Lookups run on
 //! up to `threads` threads; the result does not depend on their order.
+//! Upstream asks WHOIS one domain at a time; here at most
+//! [`MAX_WHOIS_AT_ONCE`] (4) port-43 lookups run at once per
+//! [`Registration`], whatever `threads` is, so registries that rate-limit
+//! by client see few parallel queries. RDAP requests use every thread.
 //!
 //! # RDAP
 //!
@@ -19,8 +23,9 @@
 //! read, 4 times that in all (deviation 4), and at most 512 KiB of body.
 //! A `200` reply must be a `domain` object whose `ldhName` is the name.
 //!
-//! - the registrar is the `fn` of the first entity whose roles include
-//!   `registrar`;
+//! - the registrar is the `fn` of the first top-level entity whose roles
+//!   include `registrar` (entities nested inside other entities are not
+//!   searched, and later registrar entities are ignored);
 //! - the creation date is the `eventDate` of the first `registration`
 //!   event, as written (its `YYYY-MM-DD` prefix, which must be a date).
 //!
@@ -45,7 +50,7 @@ use crate::fuzzer::Permutation;
 use crate::tld::{SuffixList, domain_tld_with};
 use serde_json::Value;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::thread;
 use std::time::{Duration, Instant};
 use whois::{WhoisClient, WhoisError};
@@ -56,6 +61,11 @@ const RDAP_BOOTSTRAP: &str = "https://data.iana.org/rdap/dns.json";
 const RDAP_LIMIT: u64 = 512 * 1024;
 /// The largest bootstrap file read (IANA's is about 40 KiB).
 const BOOTSTRAP_LIMIT: u64 = 4 * 1024 * 1024;
+/// The most port-43 WHOIS lookups one [`Registration`] runs at once
+/// (upstream runs one at a time).
+pub const MAX_WHOIS_AT_ONCE: usize = 4;
+/// How often a wait for the bootstrap or a WHOIS slot checks the token.
+const WAIT_SLICE: Duration = Duration::from_millis(100);
 
 /// A registrar and a creation date (`%Y-%m-%d`).
 type Fields = (Option<String>, Option<String>);
@@ -69,21 +79,44 @@ type Services = Vec<(Vec<String>, Vec<String>)>;
 /// The bootstrap file, once fetched.
 enum Bootstrap {
     NotFetched,
+    /// One lookup is fetching it (without holding the lock); the others
+    /// wait on `Registration::bootstrap_ready`, checking their tokens.
+    Fetching,
     /// `None`: no usable bootstrap; RDAP is off for this run.
     Fetched(Option<Arc<Services>>),
+}
+
+/// The run's suffix list: the embedded one by reference, any other one
+/// shared, so the trie is never copied.
+enum Suffixes {
+    Embedded(&'static SuffixList),
+    Shared(Arc<SuffixList>),
+}
+
+impl Suffixes {
+    fn get(&self) -> &SuffixList {
+        match self {
+            Suffixes::Embedded(list) => list,
+            Suffixes::Shared(list) => list,
+        }
+    }
 }
 
 /// Registration lookups for one run: the RDAP bootstrap and the WHOIS
 /// server cache live here, not in global state.
 pub struct Registration {
-    suffixes: SuffixList,
+    suffixes: Suffixes,
     http_timeout: Duration,
     /// `None`: RDAP is off (test hooks without a bootstrap URL).
     bootstrap_url: Option<String>,
     allow_http: bool,
     bootstrap: Mutex<Bootstrap>,
+    bootstrap_ready: Condvar,
     agent: ureq::Agent,
     whois: WhoisClient,
+    /// Free WHOIS slots, out of [`MAX_WHOIS_AT_ONCE`].
+    whois_slots: Mutex<usize>,
+    whois_slot_freed: Condvar,
     /// Where WHOIS errors go (upstream's `_debug(e)` in run()).
     on_debug: Option<Box<DebugFn>>,
 }
@@ -96,7 +129,28 @@ impl Registration {
     /// bootstrap comes from `rdap_bootstrap_url` (plain `http` allowed);
     /// with a connect map but no bootstrap URL, RDAP is off, so a test
     /// never reaches IANA.
+    ///
+    /// The embedded list is used by reference; any other list is copied
+    /// once (use [`new_shared`](Self::new_shared) to share it instead).
     pub fn new(tunables: &Tunables, suffixes: &SuffixList, hooks: &TestHooks) -> Registration {
+        let suffixes = if std::ptr::eq(suffixes, SuffixList::embedded()) {
+            Suffixes::Embedded(SuffixList::embedded())
+        } else {
+            Suffixes::Shared(Arc::new(suffixes.clone()))
+        };
+        Registration::build(tunables, suffixes, hooks)
+    }
+
+    /// [`new`](Self::new) with a shared suffix list (`--psl-file`).
+    pub fn new_shared(
+        tunables: &Tunables,
+        suffixes: Arc<SuffixList>,
+        hooks: &TestHooks,
+    ) -> Registration {
+        Registration::build(tunables, Suffixes::Shared(suffixes), hooks)
+    }
+
+    fn build(tunables: &Tunables, suffixes: Suffixes, hooks: &TestHooks) -> Registration {
         let http_timeout = tunables.http_timeout();
         let (bootstrap_url, allow_http) = match (&hooks.rdap_bootstrap_url, &hooks.connect_map) {
             (Some(url), _) => (Some(url.clone()), true),
@@ -116,13 +170,16 @@ impl Registration {
             .timeout_per_write(Some(http_timeout))
             .build();
         Registration {
-            suffixes: suffixes.clone(),
+            suffixes,
             http_timeout,
             bootstrap_url,
             allow_http,
             bootstrap: Mutex::new(Bootstrap::NotFetched),
+            bootstrap_ready: Condvar::new(),
             agent: ureq::Agent::new_with_config(config),
             whois: WhoisClient::new(hooks.clone(), false),
+            whois_slots: Mutex::new(MAX_WHOIS_AT_ONCE),
+            whois_slot_freed: Condvar::new(),
             on_debug: None,
         }
     }
@@ -153,7 +210,9 @@ impl Registration {
         if let Some(found) = self.rdap(domain, cancel)? {
             return Some(found);
         }
-        match self.whois.whois(&self.suffixes, domain, cancel) {
+        // At most MAX_WHOIS_AT_ONCE port-43 lookups at a time.
+        let _slot = self.whois_slot(cancel)?;
+        match self.whois.whois(self.suffixes.get(), domain, cancel) {
             Ok((registrar, created)) => Some((registrar, created.map(|d| d.ymd()))),
             Err(WhoisError::Cancelled) => None,
             // run() passes the exception to _debug and moves on.
@@ -166,26 +225,70 @@ impl Registration {
         }
     }
 
+    /// One of the [`MAX_WHOIS_AT_ONCE`] WHOIS slots, held until the
+    /// returned guard drops; `None` when cancelled while waiting.
+    fn whois_slot(&self, cancel: &CancelToken) -> Option<WhoisSlot<'_>> {
+        let mut free = lock(&self.whois_slots);
+        loop {
+            if cancel.is_cancelled() {
+                return None;
+            }
+            if *free > 0 {
+                *free -= 1;
+                return Some(WhoisSlot(self));
+            }
+            free = self
+                .whois_slot_freed
+                .wait_timeout(free, WAIT_SLICE)
+                .unwrap_or_else(|e| e.into_inner())
+                .0;
+        }
+    }
+
     /// The bootstrap services, fetched on first use. `None` when
     /// cancelled; `Some(None)` when RDAP is off.
+    ///
+    /// The lock is never held across the fetch: one caller fetches while
+    /// the others wait on a condition variable in 100 ms slices, so each
+    /// waiter still notices its own cancel token. A cancelled fetch leaves
+    /// the bootstrap unfetched for the next caller.
     fn services(&self, cancel: &CancelToken) -> Option<Option<Arc<Services>>> {
-        let mut state = self.bootstrap.lock().unwrap_or_else(|e| e.into_inner());
-        if let Bootstrap::Fetched(services) = &*state {
-            return Some(services.clone());
+        let mut state = lock(&self.bootstrap);
+        loop {
+            match &*state {
+                Bootstrap::Fetched(services) => return Some(services.clone()),
+                Bootstrap::Fetching => {
+                    if cancel.is_cancelled() {
+                        return None;
+                    }
+                    state = self
+                        .bootstrap_ready
+                        .wait_timeout(state, WAIT_SLICE)
+                        .unwrap_or_else(|e| e.into_inner())
+                        .0;
+                }
+                Bootstrap::NotFetched => break,
+            }
         }
         let Some(url) = &self.bootstrap_url else {
             *state = Bootstrap::Fetched(None);
             return Some(None);
         };
-        let body = match self.get(url, BOOTSTRAP_LIMIT, "application/json", cancel) {
-            Err(net::WaitError::Cancelled) => return None,
-            Err(_) => None,
-            Ok(Ok((200, body))) => Some(body),
-            Ok(_) => None,
+        *state = Bootstrap::Fetching;
+        drop(state);
+        let fetched = match self.get(url, BOOTSTRAP_LIMIT, "application/json", cancel) {
+            Err(net::WaitError::Cancelled) => None,
+            Err(_) => Some(None),
+            Ok(Ok((200, body))) => Some(parse_bootstrap(&body).map(Arc::new)),
+            Ok(_) => Some(None),
         };
-        let services = body.and_then(|b| parse_bootstrap(&b)).map(Arc::new);
-        *state = Bootstrap::Fetched(services.clone());
-        Some(services)
+        let mut state = lock(&self.bootstrap);
+        *state = match &fetched {
+            Some(services) => Bootstrap::Fetched(services.clone()),
+            None => Bootstrap::NotFetched,
+        };
+        self.bootstrap_ready.notify_all();
+        fetched
     }
 
     /// RDAP for `name`: `Some(Some(fields))` when it gave at least one
@@ -231,6 +334,21 @@ impl Registration {
             Ok((status, body))
         })
     }
+}
+
+/// A held WHOIS slot; dropping it frees the slot.
+struct WhoisSlot<'a>(&'a Registration);
+
+impl Drop for WhoisSlot<'_> {
+    fn drop(&mut self) {
+        *lock(&self.0.whois_slots) += 1;
+        self.0.whois_slot_freed.notify_one();
+    }
+}
+
+/// A lock that survives a poisoning panic elsewhere.
+fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|e| e.into_inner())
 }
 
 /// `services` from an RFC 9224 bootstrap file; `None` if it has none.
@@ -326,7 +444,10 @@ fn rdap_fields(body: &[u8], name: &str) -> Option<Fields> {
             .filter(|s| !s.trim().is_empty() && s.len() <= 1024 && !s.contains(char::is_control))
             .map(str::to_string)
     };
-    let list = |v: &Value| v.as_array().cloned().unwrap_or_default();
+    fn list(v: &Value) -> &[Value] {
+        v.as_array().map_or(&[], Vec::as_slice)
+    }
+    // The first top-level entity with the registrar role, only.
     let registrar = list(&data["entities"])
         .iter()
         .find(|e| {
@@ -363,8 +484,9 @@ fn rfc3339_date(s: &str) -> Option<String> {
 }
 
 /// Fills `whois_registrar` and `whois_created` for the registered rows
-/// (run() L1587-1603), with up to `threads` lookups at a time. Rows not
-/// looked up before `cancel` fired keep their fields.
+/// (run() L1587-1603), with up to `threads` lookups at a time, of which
+/// at most [`MAX_WHOIS_AT_ONCE`] use WHOIS. Rows not looked up before
+/// `cancel` fired keep their fields.
 pub fn fill_registration(
     rows: &mut [Permutation],
     reg: &Registration,
@@ -376,7 +498,7 @@ pub fn fill_registration(
         .enumerate()
         .filter(|(_, row)| row.is_registered())
         .map(|(i, row)| {
-            let parts = domain_tld_with(&reg.suffixes, &row.domain);
+            let parts = domain_tld_with(reg.suffixes.get(), &row.domain);
             (i, format!("{}.{}", parts.domain, parts.tld))
         })
         .collect();
@@ -399,7 +521,7 @@ pub fn fill_registration(
                 break;
             };
             match reg.lookup_inner(name, cancel) {
-                Some(found) => *results[n].lock().unwrap_or_else(|e| e.into_inner()) = Some(found),
+                Some(found) => *lock(&results[n]) = Some(found),
                 None => break,
             }
         }

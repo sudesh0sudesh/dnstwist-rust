@@ -58,7 +58,7 @@ pub(crate) mod registration;
 
 pub use geoip::default_geoip_path;
 pub use options::{ScanOptions, Tunables};
-pub use registration::{Registration, fill_registration};
+pub use registration::{MAX_WHOIS_AT_ONCE, Registration, fill_registration};
 
 use crate::fuzzer::{DnsStatus, Permutation};
 use crate::url::Url;
@@ -495,17 +495,24 @@ pub struct Scanner {
 }
 
 impl Scanner {
-    /// Builds the resolver upstream's workers build (L1001-1012):
+    /// Opens the `options.geoip` database, if set (`GeoipDatabase` when it
+    /// cannot be opened; first, as upstream checks it while parsing its
+    /// arguments), then builds the resolver upstream's workers build
+    /// (L1001-1012):
     ///
     /// - non-empty test-hook `dns_servers`: exactly those (Do53);
     /// - else non-empty `nameservers`: those, each an IP address or an
     ///   `https` URL, else `InvalidNameserver`;
     /// - else the system's `/etc/resolv.conf`, else `NoResolvers`
     ///   (deviation 18).
-    ///
-    /// Then opens the `options.geoip` database, if set (`GeoipDatabase`
-    /// when it cannot be opened).
     pub fn new(options: ScanOptions, origin: &Url) -> Result<Scanner, ScanError> {
+        let geoip: Option<Box<GeoLookup>> = match &options.geoip {
+            Some(path) => {
+                let db = geoip::GeoIp::open(path)?;
+                Some(Box::new(move |ip| db.lookup(ip)))
+            }
+            None => None,
+        };
         let hooks = &options.test_hooks;
         let mut resolver = if !hooks.dns_servers.is_empty() {
             Resolver::with_nameservers(hooks.dns_servers.iter().map(|a| NsAddr::Udp(*a)).collect())
@@ -524,13 +531,6 @@ impl Scanner {
         resolver
             .set_upstream_timeouts(options.tunables.dns_timeout(), options.tunables.dns_retries);
         resolver.shuffle_seed = hooks.shuffle_seed;
-        let geoip: Option<Box<GeoLookup>> = match &options.geoip {
-            Some(path) => {
-                let db = geoip::GeoIp::open(path)?;
-                Some(Box::new(move |ip| db.lookup(ip)))
-            }
-            None => None,
-        };
         Ok(Scanner {
             origin_domain: origin.domain.clone(),
             origin_tld: crate::tld::domain_tld(&origin.domain).tld,
@@ -1109,6 +1109,20 @@ mod tests {
                 assert_eq!(b.max(*a), *a);
             }
         }
+    }
+
+    #[test]
+    fn geoip_error_comes_before_resolver_errors() {
+        let options = ScanOptions {
+            nameservers: vec!["not-an-ip".into()],
+            geoip: Some("/nonexistent/GeoLite2-Country.mmdb".into()),
+            ..ScanOptions::default()
+        };
+        let origin = Url::parse("origin.test").unwrap();
+        assert!(matches!(
+            Scanner::new(options, &origin).err(),
+            Some(ScanError::GeoipDatabase(_))
+        ));
     }
 
     #[test]

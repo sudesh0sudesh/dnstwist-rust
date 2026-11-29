@@ -21,8 +21,8 @@ pub use fuzzer::{
 };
 pub use idna::{IdnaError, decode, encode};
 pub use scanner::{
-    CancelToken, Progress, Registration, ScanCallbacks, ScanError, ScanOptions, ScanReport,
-    Scanner, Tunables, default_geoip_path, fill_registration,
+    CancelToken, MAX_WHOIS_AT_ONCE, Progress, Registration, ScanCallbacks, ScanError, ScanOptions,
+    ScanReport, Scanner, Tunables, default_geoip_path, fill_registration,
 };
 pub use tld::{DomainParts, SuffixList, domain_tld, domain_tld_with};
 pub use url::{Url, UrlError, valid_fqdn};

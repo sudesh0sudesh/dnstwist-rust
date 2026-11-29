@@ -22,7 +22,7 @@ It comes as a cancellable, streaming library `Scanner` plus `run(Options)`. The 
   - `hickory-proto` (wire encode and decode only; default features off);
   - `ureq` 3.x with rustls (blocking HTTPS for RDAP and DoH);
   - `serde_json` (RDAP JSON);
-  - `maxminddb` with the `mmap` feature;
+  - `maxminddb` (database loaded once per run; no `mmap`, ruling R12);
   - `getrandom` (query IDs and nameserver shuffle);
   - `signal-hook` (CLI only);
   - `serde`, optional, behind feature `serde`.
@@ -87,7 +87,7 @@ src/scanner/dns/wire.rs      hickory-proto adapters; rrset merge/dedup; to_text 
 src/scanner/dns/transport.rs UDP (unconnected, ignore-errors), TCP (2-byte framing), DoH (deviation 16)
 src/scanner/dns/resolver.rs  port of dnspython 2.9.2 Resolver.resolve / _Resolution / Answer / resolve_chaining; resolv.conf
 src/scanner/banner.rs        _banner_http, _banner_smtp, _mxcheck (deviations 11, 17)
-src/scanner/geoip.rs         country_by_addr over maxminddb (mmap)
+src/scanner/geoip.rs         country_by_addr over maxminddb (loaded once per run)
 src/scanner/registration.rs  RDAP (bootstrap per run) then Whois port; Python strptime subset
 src/scanner/health.rs        resolver health: control probes, circuit breakers, pause/requeue, DnsStatus (deviation 20)
 tools/live_compare.py        opt-in side-by-side Rust vs upstream on user-chosen, authorised domains (never in CI)
@@ -381,7 +381,7 @@ Do **not** salvage `src/lookup/banner.rs`.
 - [ ] **Step 4: Implement.**
   - **RDAP:** salvage from 8a7cb89 `src/lookup.rs` with an injectable bootstrap URL (default `https://data.iana.org/rdap/dns.json`). Use `ureq` with rustls, a body cap, `http_timeout` and no redirects. Fetch the bootstrap once per `Registration`.
   - **WHOIS:** port L193-271 exactly, with the cache per `Registration` (not global) and referral recursion capped at 8 (deviation 7).
-  - **GeoIP:** use `maxminddb::Reader::open_mmap`. Return a country only for databases whose type contains `Country`; City gives `None`, mirroring geoip2. Return `country.names.en`, `.split(',')[0]`.
+  - **GeoIP:** use `maxminddb::Reader::open_readfile` (ruling R12: not `open_mmap`). Return a country only for databases whose type contains `Country`; City gives `None`, mirroring geoip2. Return `country.names.en`, `.split(',')[0]`.
 - [ ] **Step 5: Run** `cargo test --test registration --test golden_scan`. Expected: PASS.
 - [ ] **Step 6: Commit** with the message `feat(scanner): RDAP-first registration with WHOIS fallback; GeoIP`.
 

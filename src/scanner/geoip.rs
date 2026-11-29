@@ -1,5 +1,7 @@
 //! GeoIP country lookups: upstream's `geoip` class (L78-103) over geoip2's
-//! `Reader.country(ip).country.name`, on a memory-mapped MaxMind DB.
+//! `Reader.country(ip).country.name`, on a MaxMind DB read into memory
+//! once per run (ruling R12: no memory map, so a database file changed
+//! on disk during the run cannot fault the process).
 //!
 //! geoip2 refuses `country()` on a database whose type does not contain
 //! `Country` (a City database raises `TypeError`), raises
@@ -13,10 +15,7 @@
 use super::ScanError;
 use maxminddb::{Reader, path};
 use std::ffi::OsString;
-use std::fs::File;
-use std::io;
 use std::net::{IpAddr, Ipv4Addr};
-use std::os::fd::AsRawFd;
 use std::path::{Path, PathBuf};
 
 /// The GeoIP database the CLI uses: `$GEOLITE2_MMDB`, else
@@ -44,19 +43,15 @@ fn geoip_path_from(var: Option<OsString>, exe: Option<PathBuf>) -> PathBuf {
 
 /// An open GeoIP database.
 pub(crate) struct GeoIp {
-    reader: Reader<Mapped>,
+    reader: Reader<Vec<u8>>,
 }
 
 impl GeoIp {
-    /// Opens and memory-maps `path`, failing as `geoip2.database.Reader`
-    /// does on a missing or malformed file.
+    /// Reads `path` into memory, failing as `geoip2.database.Reader` does
+    /// on a missing or malformed file.
     pub(crate) fn open(path: &Path) -> Result<GeoIp, ScanError> {
-        let fail = |e: &dyn std::fmt::Display| {
-            ScanError::GeoipDatabase(format!("{}: {e}", path.display()))
-        };
-        let file = File::open(path).map_err(|e| fail(&e))?;
-        let mapped = Mapped::new(&file).map_err(|e| fail(&e))?;
-        let reader = Reader::from_source(mapped).map_err(|e| fail(&e))?;
+        let reader = Reader::open_readfile(path)
+            .map_err(|e| ScanError::GeoipDatabase(format!("{}: {e}", path.display())))?;
         Ok(GeoIp { reader })
     }
 
@@ -89,61 +84,6 @@ impl GeoIp {
         let name = self.lookup(ip).ok().flatten()?;
         let first = name.split(',').next().unwrap_or_default();
         (!name.is_empty()).then(|| first.to_string())
-    }
-}
-
-/// A read-only private memory mapping of a whole file.
-struct Mapped {
-    ptr: *mut libc::c_void,
-    len: usize,
-}
-
-// SAFETY: the mapping is read-only and owned; nothing mutates it.
-unsafe impl Send for Mapped {}
-// SAFETY: as above; shared reads of immutable memory are fine.
-unsafe impl Sync for Mapped {}
-
-impl Mapped {
-    fn new(file: &File) -> io::Result<Mapped> {
-        let len = usize::try_from(file.metadata()?.len())
-            .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "file too large"))?;
-        if len == 0 {
-            return Err(io::Error::new(io::ErrorKind::InvalidData, "empty file"));
-        }
-        // SAFETY: a fresh read-only private mapping of `len` bytes of an
-        // open file; the result is checked against MAP_FAILED. As with
-        // memmap2 (maxminddb's `open_mmap`), the file must not be
-        // truncated while mapped.
-        let ptr = unsafe {
-            libc::mmap(
-                std::ptr::null_mut(),
-                len,
-                libc::PROT_READ,
-                libc::MAP_PRIVATE,
-                file.as_raw_fd(),
-                0,
-            )
-        };
-        if ptr == libc::MAP_FAILED {
-            return Err(io::Error::last_os_error());
-        }
-        Ok(Mapped { ptr, len })
-    }
-}
-
-impl AsRef<[u8]> for Mapped {
-    fn as_ref(&self) -> &[u8] {
-        // SAFETY: `ptr` maps `len` readable bytes for the life of `self`.
-        unsafe { std::slice::from_raw_parts(self.ptr.cast::<u8>(), self.len) }
-    }
-}
-
-impl Drop for Mapped {
-    fn drop(&mut self) {
-        // SAFETY: unmaps exactly the mapping made in `new`.
-        unsafe {
-            libc::munmap(self.ptr, self.len);
-        }
     }
 }
 

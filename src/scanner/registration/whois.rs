@@ -24,9 +24,10 @@
 //! - **21 (ruling R11):** every connection, to referral servers named by
 //!   the (attacker-influenced) reply too, goes through the guarded
 //!   `net::connect`: first IPv4 address only, non-public targets refused.
-//! - **4:** one exchange never takes longer than 4 x 2.0 s, and a reply
-//!   over 1 MiB counts as a timeout (empty), so a hostile server can hold
-//!   neither a worker nor memory.
+//! - **4:** one exchange never takes longer than 4 x 2.0 s, and at most
+//!   the first 1 MiB of a reply is read (the rest is dropped and the
+//!   connection closed; upstream reads it all), so a hostile server can
+//!   hold neither a worker nor memory.
 //!
 //! # Extraction
 //!
@@ -60,8 +61,8 @@ pub(crate) const WHOIS_IANA: &str = "whois.iana.org";
 const TIMEOUT: Duration = Duration::from_secs(2);
 /// Referrals followed at most (deviation 7).
 pub(crate) const MAX_REFERRALS: usize = 8;
-/// The largest reply read (deviation 4).
-const MAX_REPLY: usize = 1024 * 1024;
+/// The most of a reply that is read (deviation 4).
+pub(crate) const MAX_REPLY: usize = 1024 * 1024;
 /// `sock.recv(4096)`.
 const RECV: usize = 4096;
 
@@ -177,8 +178,8 @@ impl WhoisClient {
         self.whois_tld.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    /// Connect, send the query, read until EOF. `Timeout` for any socket
-    /// timeout, the deviation-4 ceiling and an oversized reply.
+    /// Connect, send the query, read until EOF or [`MAX_REPLY`] bytes.
+    /// `Timeout` for any socket timeout and the deviation-4 ceiling.
     fn exchange(
         &self,
         server: &str,
@@ -191,16 +192,15 @@ impl WhoisClient {
         let request = format!("{query}\r\n");
         send_all(&mut stream, request.as_bytes(), TIMEOUT, ceiling, cancel)?;
         let mut response = Vec::new();
-        loop {
-            let chunk = recv_once(&mut stream, RECV, TIMEOUT, ceiling, cancel)?;
+        while response.len() < MAX_REPLY {
+            let want = RECV.min(MAX_REPLY - response.len());
+            let chunk = recv_once(&mut stream, want, TIMEOUT, ceiling, cancel)?;
             if chunk.is_empty() {
-                return Ok(response);
+                break;
             }
             response.extend_from_slice(&chunk);
-            if response.len() > MAX_REPLY {
-                return Err(WaitError::Timeout);
-            }
         }
+        Ok(response)
     }
 }
 
