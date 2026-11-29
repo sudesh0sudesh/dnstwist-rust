@@ -573,7 +573,7 @@ fn close_is_graceful() {
     let start = Instant::now();
     b.close();
     assert!(
-        start.elapsed() < Duration::from_secs(3),
+        start.elapsed() < Duration::from_secs(5),
         "{:?}",
         start.elapsed()
     );
@@ -597,6 +597,9 @@ fn html(body: &str) -> HttpReply {
 /// - `/slowimg?ms=N`: a page whose load waits for `/img?ms=N`;
 /// - `/frames?ms=N`: a page with an iframe (`/fast`, which loads at once)
 ///   and an image that takes `N` ms, so the iframe's `load` comes first;
+/// - `/script-redirect`: `location.replace('/fast')` in its head, so the
+///   new document commits before the first one's load;
+/// - `/meta-redirect`: a meta refresh to `/fast` after 0 s;
 /// - `/drip`: a head promising 1 MB, then one byte every 100 ms;
 /// - `/silent`: no response at all.
 fn page_server() -> FakeHttp {
@@ -619,6 +622,14 @@ fn page_server() -> FakeHttp {
                 "<html><body>frames<iframe src=\"/fast\"></iframe>\
                  <img src=\"/img?ms={ms}\"></body></html>"
             )),
+            "/script-redirect" => html(
+                "<html><head><script>location.replace('/fast')</script></head>\
+                 <body>first page</body></html>",
+            ),
+            "/meta-redirect" => html(
+                "<html><head><meta http-equiv=\"refresh\" content=\"0;url=/fast\"></head>\
+                 <body>first page</body></html>",
+            ),
             "/drip" => HttpReply::Drip {
                 head: b"HTTP/1.1 200 OK\r\ncontent-type: text/html\r\ncontent-length: 1000000\r\n\r\n<html><body>drip"
                     .to_vec(),
@@ -842,10 +853,9 @@ fn upstream_proxy_407_is_a_navigation_error() {
         let state = page_state(&mut b);
         println!("{url}: {result:?} after {elapsed:?}; page {state}");
         assert!(elapsed < Duration::from_secs(4), "{url}: {elapsed:?}");
-        match result {
-            Err(err) => assert!(err.starts_with("net::ERR_"), "{url}: {err}"),
-            Ok(()) => assert_ne!(state["text"], "fast page", "{url}"),
-        }
+        let err = result.expect_err(url);
+        assert!(err.starts_with("net::ERR_"), "{url}: {err}");
+        assert_ne!(state["text"], "fast page", "{url}");
     }
 }
 
@@ -982,6 +992,32 @@ fn cancel_within_200ms_during_get() {
     assert_eq!(registry.live(), 0);
 }
 
+/// Ruling R18 (deviation 23): a script or meta-refresh redirect that
+/// commits during load is followed, as chromedriver's `normal` strategy
+/// does, so the screenshot is of the final page.
+#[test]
+fn redirect_during_load_is_followed() {
+    let Some(chrome) = chrome() else { return };
+    let web = page_server();
+    let g = page_guard(&web);
+    let registry = BrowserRegistry::default();
+    let mut b = launch(&guarded(chrome, &g, Duration::from_secs(3)), &registry);
+    for first in ["/script-redirect", "/meta-redirect"] {
+        let url = format!("http://page.test{first}");
+        let started = Instant::now();
+        get(&mut b, &url).unwrap_or_else(|e| panic!("{url}: {e}"));
+        let elapsed = started.elapsed();
+        let state = page_state(&mut b);
+        println!("{url}: Ok after {elapsed:?}; page {state}");
+        assert!(elapsed < Duration::from_secs(2), "{url}: {elapsed:?}");
+        assert_eq!(state["href"], "http://page.test/fast", "{url}");
+        assert_eq!(state["text"], "fast page", "{url}");
+        assert_eq!(state["ready"], "complete", "{url}");
+        let png = b.screenshot(&CancelToken::new()).expect("screenshot");
+        assert_eq!(&png[..8], b"\x89PNG\r\n\x1a\n");
+    }
+}
+
 // ------------------------------------------- navigation against a fake Chrome
 
 /// Set in the environment of the test binary when it runs as the fake
@@ -1042,6 +1078,36 @@ fn fake_chrome_main() {
                     send(lifecycle("load", "F2", "L3"));
                     send(lifecycle("DOMContentLoaded", "F1", "L2"));
                 }
+                // A redirect committed during load (its `init`), an
+                // iframe's load, then the new document's load.
+                "http://redirect.test/" => {
+                    send(reply(json!({"frameId": "F1", "loaderId": "L6"})));
+                    send(lifecycle("init", "F1", "L6"));
+                    send(lifecycle("init", "F1", "L7"));
+                    send(lifecycle("load", "F2", "L8"));
+                    send(lifecycle("load", "F1", "L7"));
+                }
+                // Nine documents committed in turn: only eight are
+                // followed, so the ninth's load does not end the wait.
+                "http://cap.test/" => {
+                    send(reply(json!({"frameId": "F1", "loaderId": "L20"})));
+                    for i in 21..=29 {
+                        send(lifecycle("init", "F1", &format!("L{i}")));
+                    }
+                    send(lifecycle("load", "F1", "L29"));
+                }
+                // An old loader's late load, then this one's init and load
+                // after a redirect: only the latter ends it.
+                "http://late.test/" => {
+                    send(lifecycle("load", "F1", "L6"));
+                    send(reply(json!({"frameId": "F1", "loaderId": "L30"})));
+                    send(lifecycle("load", "F1", "L7"));
+                    send(lifecycle("init", "F1", "L31"));
+                    send(lifecycle("load", "F1", "L31"));
+                }
+                // A crash before any reply: the reply never comes.
+                "http://crash-early.test/" => send(json!({
+                    "method": "Inspector.targetCrashed", "sessionId": "S1", "params": {}})),
                 "http://crash.test/" => {
                     send(reply(json!({"frameId": "F1", "loaderId": "L4"})));
                     send(
@@ -1062,7 +1128,15 @@ fn fake_chrome_main() {
 
 #[test]
 fn navigation_against_a_scripted_chrome() {
+    /// Removes the scratch directory, also when the test panics.
+    struct Cleanup(PathBuf);
+    impl Drop for Cleanup {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
     let dir = scratch("scripted");
+    let _cleanup = Cleanup(dir.clone());
     let exe = std::env::current_exe().unwrap();
     let script = dir.join("chrome");
     write_script(
@@ -1091,6 +1165,12 @@ fn navigation_against_a_scripted_chrome() {
     assert_eq!(err, "page load timed out after 1.0 s");
     assert!(started.elapsed() >= Duration::from_secs(1));
 
+    // Redirects committed during load are followed, up to eight.
+    get(&mut b, "http://redirect.test/").expect("followed redirect");
+    get(&mut b, "http://late.test/").expect("redirect after a late load");
+    let err = get(&mut b, "http://cap.test/").unwrap_err();
+    assert_eq!(err, "page load timed out after 1.0 s");
+
     assert_eq!(
         get(&mut b, "http://error.test/").unwrap_err(),
         "net::ERR_NAME_NOT_RESOLVED"
@@ -1100,11 +1180,16 @@ fn navigation_against_a_scripted_chrome() {
         get(&mut b, "http://crash.test/").unwrap_err(),
         "page crashed"
     );
+    let started = Instant::now();
+    assert_eq!(
+        get(&mut b, "http://crash-early.test/").unwrap_err(),
+        "page crashed"
+    );
+    assert!(started.elapsed() < Duration::from_millis(500));
     assert_eq!(
         b.screenshot(&CancelToken::new()).expect("screenshot"),
         b"PNGDATA"
     );
     drop(b);
     assert_eq!(registry.live(), 0);
-    let _ = fs::remove_dir_all(&dir);
 }

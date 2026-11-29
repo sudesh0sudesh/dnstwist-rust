@@ -904,12 +904,18 @@ Kept short and listed in the README:
 
 23. **Browser differences** (Plan 3: pHash's `HeadlessBrowser`; Tasks
     7-9).
-    - **Script redirects.** `get` returns at the `load` of the navigation
-      it started. chromedriver's `normal` strategy also waits for a
-      navigation scheduled during load (a JS or meta-refresh redirect), so
-      the port screenshots the first page where upstream may screenshot
-      the second. HTTP redirects are the same navigation and are followed.
-      Task 11 measures it.
+    - **Script redirects** (ruling R18). `get` follows script and
+      meta-refresh redirects that commit during load, like chromedriver's
+      `normal` strategy: a new document committed in the navigated frame
+      after `Page.navigate` (its lifecycle `init` with a new loader id)
+      becomes the loader whose `load` is awaited, up to 8 times; after
+      that it waits for the last one followed, until the page-load
+      timeout. Events of other loaders (iframes, or a previous
+      navigation's late events, which cannot be a new `init`) never end
+      the wait. A redirect scheduled to start after the page's `load` (a
+      timer, a meta refresh with a delay) is not followed; chromedriver
+      may catch some of those. HTTP redirects are the same navigation and
+      are followed. Task 11 measures it.
     - **Protocol.** Chrome is driven over the DevTools protocol through a
       pipe (`--remote-debugging-pipe`, fds 3 and 4), not through
       chromedriver. It gets:

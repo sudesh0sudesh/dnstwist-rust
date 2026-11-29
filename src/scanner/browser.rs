@@ -169,6 +169,9 @@ const SESSION_EVENTS: &[&str] = &[
     "Inspector.targetCrashed",
 ];
 const LIFECYCLE_EVENT: &str = "Page.lifecycleEvent";
+/// How many documents committed during load [`Browser::get`] follows
+/// (ruling R18).
+pub const MAX_FOLLOWS: usize = 8;
 /// How long `Page.stopLoading` may take after a page-load timeout.
 const STOP_TIMEOUT: Duration = Duration::from_secs(1);
 /// Browser-level target events kept when they name our target or session.
@@ -865,70 +868,90 @@ impl Browser {
     }
 
     /// Navigates the page to `url` and waits for its load (upstream's
-    /// `driver.get`; chromedriver's `normal` page-load strategy, but see
-    /// deviation 23 on script redirects).
+    /// `driver.get`, like chromedriver's `normal` page-load strategy).
     ///
     /// - `Page.navigate` failing (`errorText`, such as
     ///   `net::ERR_CONNECTION_REFUSED`) fails with that text.
     /// - A reply without a `loaderId` (a same-document navigation, such as
     ///   a `#fragment`) returns at once.
     /// - Otherwise it waits for the `Page.lifecycleEvent` named `load` of
-    ///   that frame and loader. Events of other loaders (an iframe's, or a
-    ///   previous navigation's arriving late) never end the wait. Every
-    ///   event from the moment `Page.navigate` is sent is kept, since the
-    ///   new loader's events may come before the reply.
-    /// - The whole call is bounded by `pageload_timeout`: past it, the load
-    ///   is stopped (`Page.stopLoading`) and the call fails with
+    ///   that frame and loader. Every event from the moment `Page.navigate`
+    ///   is sent is kept, since the new loader's events may come before the
+    ///   reply, and they are read in arrival order.
+    /// - A new document committed in that frame after the navigation (its
+    ///   `init` with another loader: a script or meta-refresh redirect
+    ///   during load) becomes the awaited loader, up to
+    ///   [`MAX_FOLLOWS`] times (ruling R18; deviation 23). Other events
+    ///   (an iframe's, or a previous navigation's arriving late, which can
+    ///   never be an `init`) never end the wait.
+    /// - The whole call, the first call's `Page.enable` and
+    ///   `Page.setLifecycleEventsEnabled` included, is bounded by
+    ///   `pageload_timeout`: past it, the load is stopped
+    ///   (`Page.stopLoading`) and the call fails with
     ///   `page load timed out after <s> s`.
-    /// - A crashed or detached page fails it at once.
+    /// - A crashed or detached page fails it at once, also while waiting
+    ///   for the navigate reply.
     pub fn get(&mut self, url: &str, cancel: &CancelToken) -> Result<(), BrowserError> {
+        let deadline = Instant::now() + self.pageload_timeout();
         if !self.page_events {
-            self.call("Page.enable", json!({}), cancel)?;
-            self.call(
+            self.page_request("Page.enable", json!({}), deadline, cancel)?;
+            self.page_request(
                 "Page.setLifecycleEventsEnabled",
                 json!({"enabled": true}),
+                deadline,
                 cancel,
             )?;
             self.page_events = true;
         }
-        let deadline = Instant::now() + self.pageload_timeout();
         // Earlier navigations' lifecycle events are of no use; from here
         // on every event is kept until this navigation has its `load`.
         self.inbox
             .lock()
             .drop_events(|e| e["method"] == LIFECYCLE_EVENT);
-        let session = std::mem::take(&mut self.session);
-        let reply = self.request(
-            "Page.navigate",
-            json!({ "url": url }),
-            Some(&session),
-            deadline,
-            cancel,
-        );
-        self.session = session;
-        let reply = match reply {
-            Ok(reply) => reply,
-            Err(Wait::Timeout) => return Err(self.page_load_timed_out(cancel)),
-            Err(Wait::Failed(e)) => return Err(e),
-        };
+        let reply = self.page_request("Page.navigate", json!({ "url": url }), deadline, cancel)?;
         if let Some(text) = reply["errorText"].as_str().filter(|t| !t.is_empty()) {
             return Err(error(text));
         }
-        let Some(loader) = reply["loaderId"].as_str().map(str::to_string) else {
+        let Some(loader) = reply["loaderId"].as_str() else {
             return Ok(());
         };
-        let frame = reply["frameId"].as_str().map(str::to_string);
+        let mut wait = LoadWait::new(reply["frameId"].as_str(), loader);
         let outcome = self.wait_for(deadline, cancel, |st| {
-            if let Some(e) = st.take_event(|e| e["method"] != LIFECYCLE_EVENT) {
-                return Some(Err(page_gone(&e)));
+            while let Some(e) = st.take_event(|_| true) {
+                if e["method"] != LIFECYCLE_EVENT {
+                    return Some(Err(page_gone(&e)));
+                }
+                if wait.feed(&e) {
+                    return Some(Ok(()));
+                }
             }
-            let done = st.take_event(|e| is_load_of(e, frame.as_deref(), &loader));
-            // Nothing else this navigation could use: drop it as it comes.
-            st.drop_events(|e| e["method"] == LIFECYCLE_EVENT);
-            done.map(|_| Ok(()))
+            None
         });
         match outcome {
             Ok(result) => result,
+            Err(Wait::Timeout) => Err(self.page_load_timed_out(cancel)),
+            Err(Wait::Failed(e)) => Err(e),
+        }
+    }
+
+    /// A page-session command for [`get`](Self::get): a timeout is the
+    /// page-load timeout, and a queued crash or detach event fails it at
+    /// once.
+    fn page_request(
+        &mut self,
+        method: &str,
+        params: Value,
+        deadline: Instant,
+        cancel: &CancelToken,
+    ) -> Result<Value, BrowserError> {
+        let session = std::mem::take(&mut self.session);
+        let reply = self.request_or(method, params, Some(&session), deadline, cancel, |st| {
+            st.take_event(|e| e["method"] != LIFECYCLE_EVENT)
+                .map(|e| page_gone(&e))
+        });
+        self.session = session;
+        match reply {
+            Ok(reply) => Ok(reply),
             Err(Wait::Timeout) => Err(self.page_load_timed_out(cancel)),
             Err(Wait::Failed(e)) => Err(e),
         }
@@ -989,6 +1012,20 @@ impl Browser {
         deadline: Instant,
         cancel: &CancelToken,
     ) -> Result<Value, Wait> {
+        self.request_or(method, params, session, deadline, cancel, |_| None)
+    }
+
+    /// [`request`](Self::request), failing early with what `abort` finds
+    /// in the inbox while the reply is awaited.
+    fn request_or(
+        &mut self,
+        method: &str,
+        params: Value,
+        session: Option<&str>,
+        deadline: Instant,
+        cancel: &CancelToken,
+        mut abort: impl FnMut(&mut InboxState) -> Option<BrowserError>,
+    ) -> Result<Value, Wait> {
         self.next_id += 1;
         let id = self.next_id;
         let mut message = json!({"id": id, "method": method, "params": params});
@@ -1007,7 +1044,13 @@ impl Browser {
         }
         let result = self
             .write(&bytes, deadline, cancel)
-            .and_then(|()| self.wait_for(deadline, cancel, |st| st.replies.remove(&id)));
+            .and_then(|()| {
+                self.wait_for(deadline, cancel, |st| match st.replies.remove(&id) {
+                    Some(reply) => Some(Ok(reply)),
+                    None => abort(st).map(Err),
+                })
+            })
+            .and_then(|r| r.map_err(Wait::Failed));
         {
             // A reply that arrived after the wait gave up must not linger.
             let mut st = self.inbox.lock();
@@ -1115,14 +1158,49 @@ impl Browser {
     }
 }
 
-/// Whether `event` is the `load` lifecycle event of `loader` (in `frame`,
-/// when the navigate reply named one).
-fn is_load_of(event: &Value, frame: Option<&str>, loader: &str) -> bool {
-    let p = &event["params"];
-    event["method"] == LIFECYCLE_EVENT
-        && p["name"] == "load"
-        && p["loaderId"].as_str() == Some(loader)
-        && frame.is_none_or(|f| p["frameId"].as_str() == Some(f))
+/// The loader [`Browser::get`] awaits the `load` of: the navigation's own,
+/// or a document committed after it in the same frame (ruling R18).
+struct LoadWait {
+    frame: Option<String>,
+    loader: String,
+    follows: usize,
+}
+
+impl LoadWait {
+    fn new(frame: Option<&str>, loader: &str) -> LoadWait {
+        LoadWait {
+            frame: frame.map(str::to_string),
+            loader: loader.to_string(),
+            follows: 0,
+        }
+    }
+
+    /// Takes the next lifecycle event, in arrival order; true when it is
+    /// the awaited `load`. An `init` in the navigation's frame with another
+    /// loader (a new document committed there: a script or meta-refresh
+    /// redirect) becomes the awaited loader, at most [`MAX_FOLLOWS`] times.
+    fn feed(&mut self, event: &Value) -> bool {
+        let p = &event["params"];
+        if event["method"] != LIFECYCLE_EVENT {
+            return false;
+        }
+        if let Some(frame) = &self.frame
+            && p["frameId"].as_str() != Some(frame)
+        {
+            return false;
+        }
+        let Some(loader) = p["loaderId"].as_str() else {
+            return false;
+        };
+        if loader == self.loader {
+            return p["name"] == "load";
+        }
+        if p["name"] == "init" && self.frame.is_some() && self.follows < MAX_FOLLOWS {
+            self.loader = loader.to_string();
+            self.follows += 1;
+        }
+        false
+    }
 }
 
 /// The error for a kept event other than a lifecycle event: the page
@@ -1268,26 +1346,46 @@ mod tests {
                 json!({"name": name, "frameId": frame, "loaderId": loader}),
             )
         };
-        assert!(is_load_of(&lifecycle("load", "F", "L2"), Some("F"), "L2"));
-        assert!(is_load_of(&lifecycle("load", "F", "L2"), None, "L2"));
-        // An earlier navigation's late load, an iframe's, other names.
-        assert!(!is_load_of(&lifecycle("load", "F", "L1"), Some("F"), "L2"));
-        assert!(!is_load_of(&lifecycle("load", "IF", "L2"), Some("F"), "L2"));
-        assert!(!is_load_of(
-            &lifecycle("DOMContentLoaded", "F", "L2"),
-            Some("F"),
-            "L2"
-        ));
-        assert!(!is_load_of(
-            &event("Page.loadEventFired", Some("S1"), json!({"name": "load"})),
-            None,
-            "L2"
-        ));
-        assert!(!is_load_of(
-            &event("Page.lifecycleEvent", Some("S1"), json!({"name": "load"})),
-            None,
-            "L2"
-        ));
+        let mut w = LoadWait::new(Some("F"), "L2");
+        // An earlier navigation's late load, an iframe's, other names,
+        // other methods, a missing loader.
+        assert!(!w.feed(&lifecycle("load", "F", "L1")));
+        assert!(!w.feed(&lifecycle("load", "IF", "L2")));
+        assert!(!w.feed(&lifecycle("init", "IF", "L9")));
+        assert!(!w.feed(&lifecycle("DOMContentLoaded", "F", "L2")));
+        assert!(!w.feed(&event(
+            "Page.loadEventFired",
+            Some("S1"),
+            json!({"name": "load", "frameId": "F", "loaderId": "L2"})
+        )));
+        assert!(!w.feed(&event(
+            "Page.lifecycleEvent",
+            Some("S1"),
+            json!({"name": "load", "frameId": "F"})
+        )));
+        assert!(w.feed(&lifecycle("load", "F", "L2")));
+
+        // A document committed during load (its `init`) is followed, and
+        // the replaced one's load no longer counts.
+        let mut w = LoadWait::new(Some("F"), "L2");
+        assert!(!w.feed(&lifecycle("init", "F", "L3")));
+        assert!(!w.feed(&lifecycle("load", "F", "L2")));
+        assert!(w.feed(&lifecycle("load", "F", "L3")));
+
+        // At most MAX_FOLLOWS follows; then the last followed one is kept.
+        let mut w = LoadWait::new(Some("F"), "L0");
+        for i in 1..=MAX_FOLLOWS + 1 {
+            assert!(!w.feed(&lifecycle("init", "F", &format!("L{i}"))));
+        }
+        assert!(!w.feed(&lifecycle("load", "F", &format!("L{}", MAX_FOLLOWS + 1))));
+        assert!(w.feed(&lifecycle("load", "F", &format!("L{MAX_FOLLOWS}"))));
+
+        // Without a frame in the reply, nothing is followed.
+        let mut w = LoadWait::new(None, "L2");
+        assert!(!w.feed(&lifecycle("init", "F", "L3")));
+        assert!(!w.feed(&lifecycle("load", "F", "L3")));
+        assert!(w.feed(&lifecycle("load", "F", "L2")));
+
         assert_eq!(
             page_gone(&event("Inspector.targetCrashed", Some("S1"), json!({}))).to_string(),
             "page crashed"
