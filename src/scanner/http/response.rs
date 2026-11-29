@@ -270,7 +270,9 @@ pub(super) fn begin(w: &mut Wire) -> Result<Head, ReadFail> {
         }
     };
     let code = status.code;
-    if code == 204 || code == 304 || (100..200).contains(&code) {
+    // `read()` checks `chunked` before `length`, so the zero length of
+    // these statuses only matters for a body that is not chunked
+    if !chunked && (code == 204 || code == 304 || (100..200).contains(&code)) {
         framing = Framing::Length(0);
     }
     let status = Status {

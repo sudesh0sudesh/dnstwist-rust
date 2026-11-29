@@ -6,7 +6,7 @@
 mod support;
 
 use dnstwist::testing::{
-    CancelToken, FetchError, Hop, Proxies, TestHooks, errno_text, gai_reason, http_get,
+    CancelToken, FetchError, Hop, Proxies, TestHooks, errno_text, gai_reason, http_get, http_open,
 };
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
@@ -420,6 +420,15 @@ fn private_targets_are_refused() {
     )
     .unwrap_err();
     assert_eq!(err.to_string(), refused_text());
+    // the same through `http_open` (`OpenResponse` is `Debug`)
+    let err = http_open(
+        &hop(&format!("http://127.0.0.1:{port}/"), false, true, None),
+        t,
+        &TestHooks::default(),
+        &CancelToken::new(),
+    )
+    .unwrap_err();
+    assert_eq!(err.to_string(), refused_text());
     // an unlisted name fails as getaddrinfo's EAI_NONAME
     let err = http_get(
         &hop("http://other.test/", false, true, None),
@@ -628,4 +637,31 @@ fn cancel_within_200ms() {
         returned.duration_since(cancelled_at)
     );
     drop(held.join());
+}
+
+/// `HTTPResponse.read()` checks `chunked` before the zero length of 204,
+/// 304 and 1xx: such a response with `Transfer-Encoding: chunked` reads
+/// its chunked body (values from CPython 3.12.16).
+#[test]
+fn chunked_wins_over_zero_length_statuses() {
+    for status in ["204 No Content", "304 Not Modified", "101 Switching"] {
+        for (body, want) in [
+            ("3\r\nabc\r\n0\r\n\r\n", Ok(b"abc".to_vec())),
+            ("", Err("IncompleteRead(0 bytes read)".to_string())),
+        ] {
+            let fakes = start_one(json!({
+                "kind": "http",
+                "response": format!("HTTP/1.1 {status}\r\nTransfer-Encoding: chunked\r\n\r\n{body}"),
+            }));
+            let got = http_get(
+                &hop("http://www.example.test/", false, true, None),
+                Duration::from_secs(1),
+                &connect_hooks(&fakes),
+                &CancelToken::new(),
+            )
+            .map(|r| r.body)
+            .map_err(|e| e.to_string());
+            assert_eq!(got, want, "{status} {body:?}");
+        }
+    }
 }

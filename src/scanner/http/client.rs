@@ -106,6 +106,16 @@ pub struct OpenResponse {
     framing: Framing,
 }
 
+impl fmt::Debug for OpenResponse {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("OpenResponse")
+            .field("code", &self.code)
+            .field("reason", &self.reason)
+            .field("headers", &self.headers)
+            .finish_non_exhaustive()
+    }
+}
+
 impl OpenResponse {
     /// `r.read()`: the whole body, within the size cap and the ceiling.
     pub fn read_body(mut self) -> Result<Vec<u8>, FetchError> {

@@ -781,6 +781,11 @@ Kept short and listed in the README:
     - **Size caps** (deviation 4): the body is capped at 16 MiB as read
       and at 16 MiB after gzip decompression. Over either cap the fetch
       fails with `response too large`.
+    - **Absurd numbers saturate:** a `Content-Length`, chunk size or port
+      too large for a 64-bit (chunk sizes: 128-bit) integer is clamped
+      instead of raising Python's `OverflowError` or `MemoryError`, so
+      such a response fails on the size cap or as `IncompleteRead(...)`
+      with the clamped count.
     - **Time ceiling:** each hop has a wall-clock ceiling of 4 ×
       `http_timeout` (deviation 4), connect, TLS and body included; past it
       the hop fails with `timed out` (`<urlopen error timed out>` while

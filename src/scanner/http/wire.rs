@@ -88,6 +88,10 @@ impl Wire {
         let Stream::Plain(tcp) = self.stream else {
             unreachable!("TLS is started once, on a plain connection");
         };
+        // A host rustls cannot use as a server name fails here with
+        // rustls's text (`<urlopen error invalid dns name>`), under
+        // deviation 22's "TLS error text is rustls's"; Python would still
+        // attempt the handshake.
         let name = ServerName::try_from(server_name.to_string())
             .map_err(|e| IoFail::Io(io::Error::new(io::ErrorKind::InvalidInput, e)))?;
         let conn = ClientConnection::new(client_config(verify), name)
