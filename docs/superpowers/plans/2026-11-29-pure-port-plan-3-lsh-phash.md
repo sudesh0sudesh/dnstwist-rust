@@ -483,7 +483,7 @@ tests/golden/{lsh,phash,page}/, tests/golden/proxy.json, tests/golden/scan/lsh_*
   - An absolute-form request gets its client connection closed with no response; Chrome reports a navigation error such as `net::ERR_EMPTY_RESPONSE`.
   - Neither may render a page. Task 8 verifies both with Chrome.
 - **Bounds:**
-  - at most 256 concurrent connections (more wait);
+  - at most `min(256, max(16, soft RLIMIT_NOFILE / 8))` concurrent connections, per guard (more wait; ruling R12);
   - a request head of at most 64 KiB;
   - a connect timeout of `timeout`, which the scanner sets to `pageload_timeout`, because Chrome itself would wait that long;
   - idle connections closed after 60 s.

@@ -226,7 +226,16 @@ src/
   - It always returns rows in the defined sort order, including for the
     `list` format. Upstream returns an unsorted set there.
 - Errors are a typed enum, not strings. Option-validation errors carry
-  upstream's `parser.error` message text.
+  upstream's `parser.error` message text. `Error` (non-exhaustive):
+  `Usage` (a `parser.error`; the CLI exits 2; the `--phash` browser
+  probe's failure is one), `Input` (an unreadable list or suffix file),
+  `Scan` (the scan cannot start), `Fetch(FetchError)` (the LSH reference
+  could not be fetched; the CLI prints it and exits 1), `Browser(BrowserError)`
+  (the pHash reference could not be rendered; exit 1), `Cancelled`, and
+  `Unsupported`, kept for compatibility but no longer returned.
+  `FetchError::kind()` gives a stable `FetchErrorKind` (`Timeout`,
+  `Connect`, `Tls`, `HttpStatus(code)`, `Protocol`, `Decode`, `TooLarge`,
+  `Cancelled`) so callers need not parse error text.
 
 The API is versioned with semver from the first release; anything not
 re-exported from `lib.rs` is private.
@@ -560,6 +569,14 @@ decisions where the Rust side needs a choice.
 
 ### Intentional deviations from upstream
 
+**How parity is judged** (Plan 3 ruling R23). Parity is judged on bytes
+hashed, final URL, success/failure and error class, row outcome, and exit
+code. Error text and request formatting are informational: a change needs
+a reason but is not a defect. A difference is recorded as a deviation only
+if a user can observe it in results, CLI output, resource use or
+security. The text of the reference-fetch error the CLI prints before
+exiting 1 is still checked exactly (`tests/golden/run_cli`).
+
 Kept short and listed in the README:
 
 1. Per-domain errors never abort the run (upstream mostly already behaves
@@ -572,7 +589,7 @@ Kept short and listed in the README:
    indefinitely; only such pathological servers see a different result.
    A page fetch (`fetch_page`: every redirect and meta refresh of one
    `UrlOpener` call) also ends at 12× `REQUEST_TIMEOUT_HTTP` in all (60 s
-   at the default 5 s, ruling R10); past it the current hop fails as a
+   at the default 5 s, Plan 3 ruling R10); past it the current hop fails as a
    socket timeout would at that point (`<urlopen error timed out>` while
    connecting, `timed out` after) and the error goes to the caller.
    Upstream also has no size caps; the port adds them: a WHOIS reply is
@@ -580,7 +597,8 @@ Kept short and listed in the README:
    RDAP body up to 512 KiB (a larger one falls back to WHOIS), the RDAP
    bootstrap file up to 4 MiB and a DoH response up to 65535 bytes. A PNG
    is decoded for its pHash only up to 8192x8192 pixels and a 256 MiB
-   decode allocation; Pillow refuses an image only above 178,956,970
+   decode allocation (the `png` decoder's internal buffers have a
+   separate budget of their own, also 256 MiB); Pillow refuses an image only above 178,956,970
    pixels (`DecompressionBombError`). Every screenshot, the
    `--phash-url` reference's included, is the viewport of upstream's
    1366x768 window (`--window-size`): 1366x681 in headless Chrome 158,
@@ -762,14 +780,14 @@ Kept short and listed in the README:
         scheme (`https` for `CONNECT`, `http` for absolute-form), the
         request is chained to that proxy (`CONNECT` through it, or
         absolute-form to it). The proxy URL's credentials are never sent
-        (ruling R11; deviation 23). Upstream's `--proxy-server` gives
+        (Plan 3 ruling R11; deviation 23). Upstream's `--proxy-server` gives
         Chrome no bypass list, so the guard applies none. Only `http` proxies (or a
         proxy URL without a scheme) chain, and the guard refuses a request
         whose entry has another scheme (`https://`, `socks5://`). A
         `socks` entry, which Chromium uses as the fallback for every
         scheme, or any entry (the `no` bypass list aside) whose proxy URL
         has a scheme other than `http`, means the guard is not used at all
-        for that scan (rulings R7, R7b: Chrome gets upstream's
+        for that scan (Plan 3 rulings R7, R7b: Chrome gets upstream's
         `--proxy-server` string unchanged). An entry the guard cannot
         parse keeps the guard, which refuses it: those renders fail
         closed. Otherwise the host
@@ -783,9 +801,12 @@ Kept short and listed in the README:
       - **Bounds.** At most `min(256, max(16, soft RLIMIT_NOFILE / 8))`
         concurrent client connections (more wait; 32 under macOS's
         default limit of 256, 128 under Linux's 1024). Each holds two
-        descriptors (client and target socket, never duplicated), so the
-        guard uses at most a quarter of the limit, which it reads at start
-        and never changes (it is process-wide). A request head of at most 64 KiB (a response head: 256 KiB, as
+        descriptors (client and target socket, never duplicated), so with
+        a soft limit of 128 or more the guard uses at most a quarter of
+        it (below 128 the floor of 16 connections, 32 descriptors, is
+        more). It reads the limit at start and never changes it (it is
+        process-wide). The cap is per guard: each scan call that renders
+        starts its own, so concurrent scans in one process add up. A request head of at most 64 KiB (a response head: 256 KiB, as
         Chrome's own limit), a connect timeout of
         `WEBDRIVER_PAGELOAD_TIMEOUT` (Chrome would wait that long), and
         idle connections closed after 60 s. Each scan call owns its guard;
@@ -822,7 +843,7 @@ Kept short and listed in the README:
       With no upstream proxy it reaches only public addresses, never
       private ones. With one, it reaches whatever that proxy reaches,
       private networks included, but unauthenticated: it never sends the
-      user's proxy credentials (ruling R11).
+      user's proxy credentials (Plan 3 ruling R11).
     - **Addresses tried.** Banner, SMTP and WHOIS connections follow
       upstream's `AF_INET` `connect`: only the first IPv4 address the
       system resolver returns is tried. Page fetches follow
@@ -864,7 +885,7 @@ Kept short and listed in the README:
       URL. An `http` URL whose proxy URL is `https://` goes to that proxy
       over TLS, as upstream; upstream's handler would then also look up
       an `https` proxy for the proxy itself, which the port does not.
-    - **Proxy credentials stay with the proxy** (ruling R9). CPython's
+    - **Proxy credentials stay with the proxy** (Plan 3 ruling R9). CPython's
       `ProxyHandler` adds `Proxy-authorization` to the request itself, so
       `HTTPRedirectHandler` copies it to the redirected request, which
       sends it even when that request bypasses the proxy (`no_proxy`): a
@@ -872,7 +893,7 @@ Kept short and listed in the README:
       user's proxy credentials. The port does not copy it; each hop that
       goes through a proxy gets it from its own proxy step. Only that
       header differs, never page content.
-    - **Proxy credentials never reach a text** (ruling R13). The
+    - **Proxy credentials never reach a text** (Plan 3 ruling R13). The
       `ValueError` for a proxy URL with no authority shows the URL with
       its credentials hidden (`proxy URL with no authority:
       'http:/proxy'` as upstream, but `'***'` for a value with an `@` in
@@ -908,7 +929,7 @@ Kept short and listed in the README:
 
 23. **Browser differences** (Plan 3: pHash's `HeadlessBrowser`; Tasks
     7-9).
-    - **Script redirects** (ruling R18). `get` follows script and
+    - **Script redirects** (Plan 3 ruling R18). `get` follows script and
       meta-refresh redirects that commit during load, like chromedriver's
       `normal` strategy: a new document committed in the navigated frame
       after `Page.navigate` (its lifecycle `init` with a new loader id)
@@ -990,16 +1011,37 @@ Kept short and listed in the README:
     - **Proxy credentials.** Through the guard proxy (deviation 21), a
       proxy URL's userinfo (`http://user:pass@proxy`) is never sent: the
       guard is an unauthenticated local listener and must not lend the
-      user's proxy identity to other local users (ruling R11). A proxy
+      user's proxy identity to other local users (Plan 3 ruling R11). A proxy
       that requires authentication answers `407`: relayed for plain
       `http`, a `502` for a `CONNECT` tunnel. Either way the page does not
       render and the row gets no `phash`. Upstream's Chrome does not use
       `--proxy-server` userinfo either.
+    - **Ctrl-C during the browser probe.** Upstream installs its
+      SIGINT/SIGTERM handler after validation, so a Ctrl-C during the
+      `--phash` browser probe ends it with a Python traceback (what
+      becomes of chromedriver's Chrome then is up to selenium's cleanup;
+      not measured). The CLI installs its handler before
+      the probe when `--phash` is given: it prints `KeyboardInterrupt`,
+      kills the probe's Chrome and dies by SIGINT, as it does later in
+      the run.
 
-**Plan 2 status (scanner): complete.** Deviations 1, 3, 4, 6, 7 (WHOIS
-referral cap), 10, 11 and 16-21 are observable. Only LSH and pHash
-(`--lsh`, `-p`, and the meta-refresh cap in 7) wait for Plan 3: both print
-`LSH and pHash are not available yet` and exit 1.
+24. **`using proxy:` line** (Plan 3, Task 10). Upstream prints
+    `' '.join(set(proxies.values()))`, whose order changes between runs
+    (string hashing is randomised). The port prints the distinct values
+    in first-seen order (`getproxies()` order).
+
+**Plan 3 status (LSH and pHash): complete.** `--lsh` (ssdeep, TLSH),
+`--lsh-url`, `-p/--phash`, `--phash-url` and `--screenshots` work in the
+CLI and in `run(Options)`. The CLI prints upstream's `using proxy:`,
+`fetching content from:`, `> <url> [<n> KB]` and `rendering web page:`
+lines on a terminal; a reference fetch or render that fails prints
+`str(e)` on stderr and exits 1 (`Error::Fetch`, `Error::Browser` in the
+library; `Error::Unsupported` is kept but no longer returned). The
+`--phash` browser probe runs during validation, for `-f list` too, and a
+probe failure is a usage error (exit 2). All deviations, 1-24, are
+observable. One `BrowserRegistry` per CLI run holds the probe's, the
+reference's and the scan's browsers, so the signal handler kills them
+all before the process dies; the proxy settings are read once per run.
 
 ### Improvements beyond upstream (agreed 2026-11-29)
 

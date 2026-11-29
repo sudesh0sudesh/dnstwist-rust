@@ -8,17 +8,13 @@ listed deviations below.
 
 ## Current state
 
-Everything except LSH and pHash is live: domain splitting, IDNA, all
-permutation generators and dictionary readers, the scanner (DNS with
-dnspython's resolver semantics including DoH, GeoIP, HTTP and SMTP banners,
-`mx_spy`, RDAP and WHOIS), the `json`, `csv`, `list` and `cli` formatters,
-the argparse-compatible command line, and the library's one-call
-`run(Options)`.
-
-- **Not yet (Plan 3): LSH and pHash.** `--lsh` (ssdeep, tlsh) and `-p/--phash`
-  (local Chrome) print `LSH and pHash are not available yet` and exit 1.
-  The browser/ssdeep/tlsh availability probes behind them, and the
-  `--screenshots` directory access check, arrive with them.
+Everything is live: domain splitting, IDNA, all permutation generators and
+dictionary readers, the scanner (DNS with dnspython's resolver semantics
+including DoH, GeoIP, HTTP and SMTP banners, `mx_spy`, RDAP and WHOIS,
+LSH web page similarity with ssdeep or TLSH, and pHash screenshot
+similarity through a local Chrome), the `json`, `csv`, `list` and `cli`
+formatters, the argparse-compatible command line, and the library's
+one-call `run(Options)`.
 
 ## Build
 
@@ -47,7 +43,52 @@ WHOIS/RDAP traffic) for every candidate: use it only on domains you are
 authorised to test. `--psl-file FILE` replaces the embedded public suffix
 list for the run (deviation 14). It is hidden from `--help`, as are
 `--strict-parity`, `--dns-status`, `--dns-outage-budget SECONDS` (deviation
-20) and `--allow-private-targets` (deviation 21).
+20), `--allow-private-targets` (deviation 21) and `--chrome PATH`
+(deviation 23).
+
+### LSH and pHash
+
+`--lsh [ssdeep|tlsh]` fetches the reference page (`--lsh-url URL`, else
+the domain) and then every candidate's page, and gives each row an
+`ssdeep` or `tlsh` similarity (0-100). `-p/--phash` renders the reference
+page (`--phash-url URL`, else the domain) and every candidate's page in
+headless Chrome and gives each row a `phash` similarity; `--screenshots
+DIR` also saves each candidate's screenshot there.
+
+```sh
+target/release/dnstwist-rust --lsh tlsh -r -f json example.com
+target/release/dnstwist-rust -p --screenshots /tmp/shots -r -f json example.com
+```
+
+- **Chrome is required for `-p`.** It is never downloaded (upstream's
+  Selenium Manager would fetch Chrome for Testing). The port looks for
+  `google-chrome`, `google-chrome-stable`, `chromium` and
+  `chromium-browser` on `PATH` (on macOS: `Google Chrome.app` and
+  `Chromium.app` in `/Applications` and `~/Applications`). The hidden flag
+  `--chrome PATH` names the binary instead; a path that is not an
+  executable file is an error, never a silent fallback. Without a usable
+  Chrome, `-p` is a usage error at startup (exit 2, with the reason), as
+  upstream's browser probe is, for `-f list` too.
+- **Docker.** Install Chrome or Chromium in the image (for example
+  Debian's `chromium` package, which puts `chromium` on `PATH`), or pass
+  `--chrome`. Upstream's browser flags, which the port uses unchanged,
+  already include `--headless`, `--no-sandbox` and
+  `--disable-dev-shm-usage`, so Chrome runs as root and with a small
+  `/dev/shm` without extra options.
+- **Proxies** are read once per run, as `urllib.request.getproxies()`
+  does: from the `*_proxy` environment variables (`http_proxy`,
+  `https_proxy`, `no_proxy`, any case) on Linux; on macOS from the
+  environment, then from the system proxy settings (`scutil --proxy`) when
+  the environment has none. When `--lsh` or `-p` is given and proxies are
+  set, a terminal shows `using proxy: <values>` (deviation 24). The
+  reference fetch and render and the candidates' fetches use them; Chrome
+  gets them through the SSRF guard (deviation 21).
+- A reference page that cannot be fetched or rendered ends the run with
+  upstream's message on stderr and exit 1 (for example `HTTP Error 404:
+  Not Found`). A blank or nearly empty reference page silently turns LSH
+  off (no row gets `ssdeep`/`tlsh`), as upstream does.
+- Ctrl-C at any point kills every Chrome the run started and removes its
+  profile directory before the process dies.
 
 ### Bundled dictionaries
 
@@ -122,8 +163,23 @@ settings. `RunOutput` has the sorted `rows` and a `report` (`ScanReport`:
   finished earlier have already reached `on_row`).
 - Validation is two-phase, as upstream's is around opening `-o`:
   `validate_pre_output` (option checks, dictionaries) and then
-  `validate_post_output` (GeoIP database, domain parse) give a `Validated`
-  whose `generate()` returns the candidates. `run` does both for you.
+  `validate_post_output` (the `--lsh-url` parse; with `phash`, the browser
+  probe, which launches Chrome once, the `screenshots` access check and
+  the `phash_url` parse; the GeoIP database; the domain parse) give a
+  `Validated` whose `generate()` returns the candidates. `run` does both
+  for you.
+- **LSH and pHash.** Set `Options::lsh` (`"ssdeep"` or `"tlsh"`),
+  `lsh_url`, `phash`, `phash_url` and `screenshots`, and
+  `ScanOptions::chrome_path` if Chrome is not in a standard location.
+  `run` fetches and renders the references before the scan; a failure is
+  `Error::Fetch(FetchError)` or `Error::Browser(BrowserError)`.
+  `FetchError::kind()` gives a stable `FetchErrorKind` (`Timeout`,
+  `Connect`, `Tls`, `HttpStatus(code)`, `Protocol`, `Decode`, `TooLarge`,
+  `Cancelled`), so callers need not parse the text. For your own scans:
+  `lsh_reference` and `phash_reference` compute the references,
+  `Scanner::with_page_references(PageReferences)` adds the per-row steps,
+  and `probe_browser` checks Chrome. `Error::Unsupported` is no longer
+  returned.
 - `Registration::new(&Tunables, &SuffixList)` (or `new_shared` with an
   `Arc<SuffixList>`) and `fill_registration` add RDAP/WHOIS data to rows
   you scanned yourself.
@@ -201,10 +257,17 @@ use the `ScanCallbacks` methods).
    Upstream also has no size caps; the port adds them: a WHOIS reply is
    read up to 1 MiB (the first 1 MiB is parsed, the rest dropped), an
    RDAP body up to 512 KiB (a larger one falls back to WHOIS), the RDAP
-   bootstrap file up to 4 MiB and a DoH response up to 65535 bytes. At
-   most 4 port-43 WHOIS lookups run at once (ruling R13), however many
-   threads there are, and each GeoIP database is loaded into memory
-   once per run (ruling R12).
+   bootstrap file up to 4 MiB and a DoH response up to 65535 bytes. A page
+   fetch (LSH) has the same 4x ceiling per hop and 12x
+   `REQUEST_TIMEOUT_HTTP` in all (60 s at the default 5 s) over its
+   redirects and meta refreshes, and its body is capped at 16 MiB as read
+   and 16 MiB after gzip (`response too large`). A screenshot PNG is
+   decoded for its pHash only up to 8192x8192 pixels and a 256 MiB decode
+   allocation (the `png` decoder's internal buffers have a separate
+   256 MiB budget of their own); Pillow refuses only above 178,956,970
+   pixels. At most 4 port-43 WHOIS lookups run at once (ruling R13),
+   however many threads there are, and each GeoIP database is loaded
+   into memory once per run (ruling R12).
 5. Any upstream bug found during porting is fixed only if the fix cannot
    change a correct result; each such fix is added to this list.
 6. `-w/--whois` queries RDAP first and uses port-43 WHOIS only as the
@@ -344,12 +407,25 @@ use the `ScanCallbacks` methods).
     reporting its own host's services as the candidate's.
     - **Why.** A candidate's A and MX records are attacker-controlled and
       can point at loopback, private or metadata addresses. So are WHOIS
-      replies, whose `refer:` lines name the next server to ask.
+      replies, whose `refer:` lines name the next server to ask, and the
+      redirects and subresources of a candidate's web page.
     - **What it covers.** The HTTP banner, SMTP banner and mxcheck
-      connections, and every WHOIS connection, including the referral
-      servers named by `refer:` lines (ruling R11); in Plan 3, page
-      fetches too. The target address is checked after resolution and
-      before connecting.
+      connections; every WHOIS connection, including the referral servers
+      named by `refer:` lines (ruling R11); every hop of a candidate's LSH
+      page fetch (each redirect and meta refresh); and Chrome's candidate
+      renders. The target address is checked after resolution and before
+      connecting; a refused page fetch fails like a refused connection.
+    - **Chrome.** Chrome renders candidates through an in-process guard
+      proxy on 127.0.0.1 (`--proxy-server`, with WebRTC kept on the
+      proxy), which applies the same check to every connection: a refused
+      target gives a navigation error, so the row gets no `phash`. The
+      guard chains to the user's `http` proxies but never sends their
+      credentials; with a `socks` proxy, or one whose URL scheme is not
+      `http`, the guard is not used and Chrome gets upstream's
+      `--proxy-server` unchanged. It serves at most
+      `min(256, max(16, soft RLIMIT_NOFILE / 8))` connections at once,
+      two descriptors each; the cap is per guard (each scan call that
+      renders starts its own), so concurrent scans in one process add up.
     - **Refused IPv4.** Unspecified and "this network" 0/8, loopback
       127/8, RFC 1918 (10/8, 172.16/12, 192.168/16), CGNAT 100.64/10,
       link-local 169.254/16 (including 169.254.169.254), IETF protocol
@@ -362,16 +438,55 @@ use the `ScanCallbacks` methods).
       IPv4-mapped, IPv4-compatible, NAT64 (64:ff9b::/96) and 6to4
       (2002::/16) forms of a refused IPv4 address.
     - **Outcome.** A refused connection behaves like an unreachable host:
-      the banner or `mx_spy` field is left absent, and a WHOIS lookup
-      fails as on a connection error (the error goes to `on_debug`).
+      the banner, `mx_spy`, `ssdeep`/`tlsh` or `phash` field is left
+      absent, and a WHOIS lookup fails as on a connection error (the
+      error goes to `on_debug`).
     - **Opt-out.** `ScanOptions::allow_private_targets` (hidden CLI flag
-      `--allow-private-targets`) lifts it for banners, mxcheck and WHOIS.
-      It is independent of `--strict-parity`, which does not re-enable
-      private targets.
-    - **Not covered.** DNS resolvers, which are user-configured.
-    - **Addresses tried.** Connections follow upstream's `AF_INET`
-      `connect`: only the first IPv4 address the system resolver returns
-      is tried.
+      `--allow-private-targets`) lifts it for banners, mxcheck, WHOIS,
+      page fetches and Chrome. It is independent of `--strict-parity`,
+      which does not re-enable private targets.
+    - **Not covered.** DNS resolvers, which are user-configured; the
+      reference pages (the domain, `--lsh-url`, `--phash-url`), their
+      redirects and subresources, so internal sites keep working; and
+      requests sent through a user-configured proxy, which that proxy
+      resolves.
+    - **Known limitation.** While a pHash scan runs, the guard is an
+      unauthenticated proxy on 127.0.0.1 that other local users could use:
+      with no upstream proxy it reaches only public addresses; with one,
+      whatever that proxy reaches, without the user's credentials. In a
+      container with no other users this does not arise.
+    - **Addresses tried.** Banner, SMTP and WHOIS connections follow
+      upstream's `AF_INET` `connect`: only the first IPv4 address the
+      system resolver returns is tried. Page fetches follow
+      `create_connection`: every address (IPv4 and IPv6), in order.
+22. **Page fetches (LSH).** TLS 1.2 and later only (rustls); the reference
+    page is verified against the Mozilla roots, candidates are not
+    verified, as upstream's `verify=False`. TLS error text is rustls's
+    inside urllib's `<urlopen error ...>`. An `ftp:` redirect or meta
+    refresh, and a redirect to a non-ASCII host, fail
+    (`<urlopen error ftp not supported>`, `... non-ASCII host not
+    supported>`). Proxy credentials are never carried to a redirect's next
+    hop and never appear in error text. Everything else (requests,
+    headers, redirect handling, error text) follows urllib.
+23. **Browser (pHash).** Chrome is driven over the DevTools protocol
+    through a pipe, not through chromedriver, with upstream's
+    `WEBDRIVER_ARGUMENTS` and the switches chromedriver adds. Each scan
+    worker launches its browser when a row first needs it; after three
+    failed launches it scans its remaining rows without pHash, and a
+    crashed browser is relaunched on the next row. Script and
+    meta-refresh redirects that commit during load are followed (up to 8),
+    like chromedriver's `normal` page-load strategy. Error text is the
+    DevTools error (`net::ERR_CONNECTION_REFUSED`, `page load timed out
+    after 12.0 s`), not selenium's. Screenshots of rows that end
+    `NotScanned` (deviation 20) are deleted. A Ctrl-C during the startup
+    browser probe prints `KeyboardInterrupt` and kills Chrome (upstream
+    dies there with a traceback).
+24. **`using proxy:` line.** Upstream joins `set(proxies.values())`, whose
+    order changes between runs; the port prints the distinct values in
+    first-seen order.
+
+The full text of each deviation is in the design spec
+(`docs/superpowers/specs/2026-11-29-pure-port-rebuild-design.md`).
 
 ## Reference harness
 
@@ -386,8 +501,12 @@ tools/reference/setup.sh /path/to/ref
 ```
 
 Partial regeneration: `--scan-only` (only `tests/golden/scan/`, optionally
-`--scenario NAME`), `--cli-only` (only `tests/golden/cli/`) and
-`--signals-only` (only `tests/golden/signals.json`).
+`--scenario NAME`), `--cli-only` (only `tests/golden/cli/`),
+`--run-cli-only` (only `tests/golden/run_cli/`: upstream's real `run()`
+for `--lsh` and the `--phash` checks), `--page-only`, `--lsh-only`,
+`--phash-only` (under the `venv-phash` the setup script builds),
+`--proxy-only` (macOS only) and `--signals-only` (only
+`tests/golden/signals.json`).
 
 The scan fixtures are produced without any real network traffic: each
 scenario in `tools/reference/scenarios/*.json` runs upstream's `Scanner`
