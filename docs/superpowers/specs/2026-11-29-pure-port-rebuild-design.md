@@ -241,14 +241,24 @@ yet known in detail, so the API must suit both sync and async callers):
 - Blocking API that owns its own worker threads and **never starts or
   requires an async runtime** (no tokio inside; use blocking HTTP/DoH
   crates). Async consumers call it from `spawn_blocking`.
-- Cancellable: `Scanner`/`run` accept a cancellation handle; cancelling
-  stops workers promptly and returns what has been filled so far.
+- Cancellable: `Scanner::scan` and `run` take a `CancelToken`;
+  cancelling stops the workers within about 100 ms (ruling R16).
+  `Scanner::scan` then returns normally, with the rows finished before
+  the cancel filled in and the others left as they were. `run` returns
+  `Err(Error::Cancelled)`, with no partial result; the rows finished
+  before the cancel have already been delivered through the `on_row`
+  streaming callback.
 - Re-entrant: several runs may execute concurrently in one process; no
   global mutable state (WHOIS server cache is per run; Chrome instances
   are per run).
-- Tunables live in an options struct. Its defaults are read from
-  upstream's environment variables, so the CLI behaves like upstream,
-  while library callers can override per call.
+- Tunables live in an options struct (ruling R18). The library's
+  defaults (`Options::new`, `ScanOptions::default()`) are upstream's
+  explicit defaults and do **not** read `REQUEST_TIMEOUT_DNS`,
+  `REQUEST_RETRIES_DNS`, `REQUEST_TIMEOUT_HTTP` or
+  `REQUEST_TIMEOUT_SMTP`, so a host process's environment cannot change
+  a library scan behind its back. `ScanOptions::from_env()` (or
+  `Tunables::from_env()`) is the explicit opt-in. The CLI reads the
+  variables, with upstream's fallback on bad values, as upstream does.
 
 ### CLI
 
@@ -505,8 +515,9 @@ decisions where the Rust side needs a choice.
   - **Screenshots.** `--screenshots DIR` requires write and execute
     access. Files are named `'{:08x}_{domain}.png'` from a random per-run
     id, as upstream.
-- **Config.** Honour upstream's environment variables, with the same
-  fallback-on-bad-value behaviour: `REQUEST_TIMEOUT_DNS`,
+- **Config.** The CLI honours upstream's environment variables (the
+  library only on request: see "Runtime shape", ruling R18), with the
+  same fallback-on-bad-value behaviour: `REQUEST_TIMEOUT_DNS`,
   `REQUEST_RETRIES_DNS`, `REQUEST_TIMEOUT_HTTP`, `REQUEST_TIMEOUT_SMTP`,
   `WEBDRIVER_PAGELOAD_TIMEOUT`, `GEOLITE2_MMDB` and `DEBUG` (debug
   messages to stderr).
@@ -603,7 +614,8 @@ Kept short and listed in the README:
 13. `--nameservers` also accepts IPv6 addresses. Upstream rejects them
     with "invalid nameserver".
 14. `--psl-file FILE` (opt-in) replaces the embedded suffix list for the
-    run. Without it, behaviour is unchanged.
+    run: the fuzzers, the WHOIS registrable names and the DNS health
+    recursion check's suffix. Without it, behaviour is unchanged.
 16. DoH nameservers work as in dnspython 2.9.2 *with* its `doh` extra
     (`httpx2`, `h2`) installed: POST `application/dns-message` carrying
     the attempt's random query ID (dnspython sets a fresh ID before every
@@ -690,9 +702,9 @@ Kept short and listed in the README:
       not change it). `-u/--unregistered` leaves out `NotScanned` rows
       (never looked up, so not known to be unregistered). Hidden flags:
       `--strict-parity` (health handling off); `--dns-status` (print
-      `dns_status`; `json` and `csv` only, the other formats ignore it; refused with
-      `--strict-parity` as a usage error, exit 2); `--dns-outage-budget
-      SECONDS` (finite, not negative; default 60).
+      `dns_status`; `json` and `csv` only, the other formats ignore it;
+      refused with `--strict-parity` as a usage error, exit 2);
+      `--dns-outage-budget SECONDS` (finite, not negative; default 60).
     - **Parity.** With healthy DNS, rows and output are byte-identical to
       upstream, including bursts of dead candidate domains, which stay
       `Timeout` exactly as upstream leaves them. `strict_parity` sends no
@@ -700,7 +712,38 @@ Kept short and listed in the README:
     - **Cancel.** Rows that had finished but still awaited a verdict are
       kept and reported with what they found.
 
-21. **SSRF guard** (like deviation 17, it also stops the scanner reporting its own host's services as the candidate's). A candidate's A and MX records are attacker-controlled and can point at loopback, private or metadata addresses, so the HTTP banner, SMTP banner and mxcheck connections (and, in Plan 3, page fetches) refuse any non-public target address after resolution and before connecting: unspecified, loopback (127/8, ::1), RFC 1918 (10/8, 172.16/12, 192.168/16), CGNAT 100.64/10, link-local (169.254/16 including 169.254.169.254, fe80::/10), unique-local fc00::/7, multicast (224/4, ff00::/8), broadcast, "this network" 0/8, documentation (192.0.2/24, 198.51.100/24, 203.0.113/24, 2001:db8::/32), benchmarking 198.18/15, reserved 240/4, and the IPv4-mapped and IPv4-compatible IPv6 forms of those. A refused connection behaves like an unreachable host: the field is left absent. Opt out with `ScanOptions::allow_private_targets` (hidden CLI flag `--allow-private-targets`). It is independent of `--strict-parity`, which does not re-enable private targets. DNS resolvers are user-configured and not subject to it. Connections also follow upstream's `AF_INET` `connect`: only the first IPv4 address the system resolver returns is tried.
+21. **SSRF guard.** Like deviation 17, it also stops the scanner
+    reporting its own host's services as the candidate's.
+    - **Why.** A candidate's A and MX records are attacker-controlled and
+      can point at loopback, private or metadata addresses. So are WHOIS
+      replies, whose `refer:` lines name the next server to ask.
+    - **What it covers.** The HTTP banner, SMTP banner and mxcheck
+      connections, and every WHOIS connection, including the referral
+      servers named by `refer:` lines (ruling R11); in Plan 3, page
+      fetches too. The target address is checked after resolution and
+      before connecting.
+    - **Refused IPv4.** Unspecified and "this network" 0/8, loopback
+      127/8, RFC 1918 (10/8, 172.16/12, 192.168/16), CGNAT 100.64/10,
+      link-local 169.254/16 (including 169.254.169.254), IETF protocol
+      assignments 192.0.0/24, documentation (192.0.2/24, 198.51.100/24,
+      203.0.113/24), 6to4 relay anycast 192.88.99/24, benchmarking
+      198.18/15, multicast 224/4, reserved 240/4 and broadcast.
+    - **Refused IPv6.** `::`, `::1`, link-local fe80::/10, site-local
+      fec0::/10, unique-local fc00::/7, multicast ff00::/8, discard-only
+      100::/64, Teredo 2001::/32, documentation 2001:db8::/32, and the
+      IPv4-mapped, IPv4-compatible, NAT64 (64:ff9b::/96) and 6to4
+      (2002::/16) forms of a refused IPv4 address.
+    - **Outcome.** A refused connection behaves like an unreachable host:
+      the banner or `mx_spy` field is left absent, and a WHOIS lookup
+      fails as on a connection error (the error goes to `on_debug`).
+    - **Opt-out.** `ScanOptions::allow_private_targets` (hidden CLI flag
+      `--allow-private-targets`) lifts it for banners, mxcheck and WHOIS.
+      It is independent of `--strict-parity`, which does not re-enable
+      private targets.
+    - **Not covered.** DNS resolvers, which are user-configured.
+    - **Addresses tried.** Connections follow upstream's `AF_INET`
+      `connect`: only the first IPv4 address the system resolver returns
+      is tried.
 
 **Plan 2 status (scanner): complete.** Deviations 1, 3, 4, 6, 7 (WHOIS
 referral cap), 10, 11 and 16-21 are observable. Only LSH and pHash

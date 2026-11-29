@@ -3,7 +3,7 @@
 //! This sends real DNS queries for every permutation of the domain. Only
 //! run it on domains you are authorised to test. `cargo test` only builds it.
 
-use dnstwist::{CancelToken, Error, Format, Options, Progress, ScanCallbacks, Scanner, Url};
+use dnstwist::{CancelToken, Error, Format, Options, Progress, ScanCallbacks};
 use dnstwist::{validate_post_output, validate_pre_output};
 
 fn main() -> Result<(), Error> {
@@ -26,11 +26,10 @@ fn main() -> Result<(), Error> {
     };
     let mut on_progress = |p: Progress| eprintln!("{}/{}", p.completed, p.total);
     let on_debug = |msg: &str| eprintln!("debug: {msg}");
-    let callbacks = ScanCallbacks {
-        on_row: Some(&mut on_row),
-        on_progress: Some(&mut on_progress),
-        on_debug: Some(&on_debug),
-    };
+    let callbacks = ScanCallbacks::new()
+        .on_row(&mut on_row)
+        .on_progress(&mut on_progress)
+        .on_debug(&on_debug);
     let output = dnstwist::run(&options, &cancel, callbacks)?;
     println!("{}", Format::new(&output.rows).json());
     if output.report.outage_exceeded || output.report.servfail_outage {
@@ -41,11 +40,11 @@ fn main() -> Result<(), Error> {
     // (before and after opening any output file), then a `Scanner`.
     let prepared = validate_pre_output(&options)?; // option checks, dictionaries
     // ... the caller opens its output file here ...
-    let validated = validate_post_output(&options, prepared)?; // GeoIP, domain
+    let validated = validate_post_output(&options, prepared)?; // opens GeoIP, parses the domain
     let mut rows = validated.generate()?;
-    let url = Url::parse(&domain).expect("validated above");
-    let scanner = Scanner::new(options.scan.clone(), &url)?;
-    let report = scanner.scan(&mut rows, &cancel, ScanCallbacks::default());
+    // Reuses the parsed domain, the open GeoIP database and the suffix list.
+    let scanner = validated.scanner(options.scan.clone())?;
+    let report = scanner.scan(&mut rows, &cancel, ScanCallbacks::new());
     println!("{} rows, {} timeouts", rows.len(), report.timeouts);
     Ok(())
 }

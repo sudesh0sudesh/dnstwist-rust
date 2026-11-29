@@ -93,7 +93,9 @@ pub struct Options {
 
 impl Options {
     /// Upstream's defaults for `domain`: every fuzzer, no filters, a scan
-    /// with [`ScanOptions::default`].
+    /// with [`ScanOptions::default`] (whose timeouts are upstream's
+    /// defaults, not read from the environment: use
+    /// [`ScanOptions::from_env`] for that).
     pub fn new(domain: impl Into<String>) -> Options {
         Options {
             domain: domain.into(),
@@ -214,7 +216,8 @@ pub struct Validated {
     /// The parsed `lsh_url` (used once LSH arrives).
     #[allow(dead_code)]
     lsh_url: Option<Url>,
-    geoip: Option<GeoIp>,
+    /// Shared with every [`Scanner`] built from this.
+    geoip: Option<Arc<GeoIp>>,
 }
 
 impl fmt::Debug for Validated {
@@ -241,10 +244,18 @@ impl Validated {
             .unwrap_or_else(|| SuffixList::embedded())
     }
 
-    /// What a scan needs (the CLI drives the scan itself): the parsed
-    /// domain, the open GeoIP database and `psl_file`'s list.
-    pub(crate) fn into_scan_parts(self) -> (Url, Option<GeoIp>, Option<Arc<SuffixList>>) {
-        (self.url, self.geoip, self.prepared.suffixes)
+    /// A [`Scanner`] for this run, as [`run`] builds it: for the parsed
+    /// domain, with the GeoIP database validation opened (shared, not
+    /// opened again: `options.geoip` is not read) and the run's suffix list
+    /// (`psl_file`'s, else the embedded one) for the DNS health recursion
+    /// check. Pass the [`Options::scan`] that was validated.
+    pub fn scanner(&self, options: ScanOptions) -> Result<Scanner, ScanError> {
+        Scanner::with_geoip(options, &self.url, self.geoip.clone(), self.suffix_list())
+    }
+
+    /// `psl_file`'s list, shared; `None`: the embedded one.
+    pub(crate) fn shared_suffixes(&self) -> Option<Arc<SuffixList>> {
+        self.prepared.suffixes.clone()
     }
 
     /// The candidate rows, in generation order (L1455-1461): an
@@ -437,7 +448,13 @@ pub fn validate_post_output(o: &Options, p: Prepared) -> Result<Validated, Error
         lsh_url = Some(Url::parse(url).map_err(|_| invalid_domain(url))?);
     }
     // pHash (L1428-1444): not ported yet; run() refuses it.
-    let geoip = o.scan.geoip.as_deref().map(GeoIp::open).transpose()?;
+    let geoip = o
+        .scan
+        .geoip
+        .as_deref()
+        .map(GeoIp::open)
+        .transpose()?
+        .map(Arc::new);
     let url = Url::parse(&o.domain).map_err(|_| invalid_domain(&o.domain))?;
     Ok(Validated {
         prepared: p,
@@ -493,8 +510,7 @@ pub fn run(o: &Options, cancel: &CancelToken, cb: ScanCallbacks<'_>) -> Result<R
         ));
     }
 
-    let (url, geoip, suffixes) = validated.into_scan_parts();
-    let scanner = Scanner::with_geoip(o.scan.clone(), &url, geoip)?;
+    let scanner = validated.scanner(o.scan.clone())?;
     let on_debug = cb.on_debug;
     let report = scanner.scan(&mut rows, cancel, cb);
     if cancel.is_cancelled() {
@@ -503,7 +519,7 @@ pub fn run(o: &Options, cancel: &CancelToken, cb: ScanCallbacks<'_>) -> Result<R
     let mut rows = select_rows(&rows, o);
 
     if o.whois {
-        let reg = registration(o, suffixes);
+        let reg = registration(o, validated.shared_suffixes());
         fill_registration_debug(&mut rows, &reg, cancel, o.scan.threads, on_debug, None);
         if cancel.is_cancelled() {
             return Err(Error::Cancelled);
@@ -529,13 +545,8 @@ pub(crate) fn select_rows(rows: &[Permutation], o: &Options) -> Vec<Permutation>
 /// The registration lookups of a run: over `psl_file`'s list
 /// (`suffixes`) or the embedded one.
 pub(crate) fn registration(o: &Options, suffixes: Option<Arc<SuffixList>>) -> Registration {
-    let tunables = &o.scan.tunables;
-    let hooks = &o.scan.test_hooks;
-    match suffixes {
-        Some(list) => Registration::new_shared(tunables, list, hooks),
-        None => Registration::new(tunables, SuffixList::embedded(), hooks),
-    }
-    .allow_private_targets(o.scan.allow_private_targets)
+    Registration::for_run(&o.scan.tunables, suffixes, &o.scan.test_hooks)
+        .allow_private_targets(o.scan.allow_private_targets)
 }
 
 #[cfg(test)]

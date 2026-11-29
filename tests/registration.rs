@@ -205,7 +205,7 @@ fn rdap_first() {
             ),
         ],
     );
-    let reg = Registration::new(
+    let reg = Registration::with_hooks(
         &tunables(2.0),
         SuffixList::embedded(),
         &hooks(&whois, Some(&rdap)),
@@ -251,7 +251,7 @@ fn rdap_bootstrap_is_fetched_once_per_run() {
             })
             .collect(),
     );
-    let reg = Registration::new(
+    let reg = Registration::with_hooks(
         &tunables(2.0),
         SuffixList::embedded(),
         &hooks(&whois, Some(&rdap)),
@@ -319,7 +319,7 @@ fn rdap_failure_falls_back_to_whois() {
         ),
     ));
     let rdap = FakeRdap::start(&["test"], None, domains);
-    let reg = Registration::new(
+    let reg = Registration::with_hooks(
         &tunables(0.5),
         SuffixList::embedded(),
         &hooks(&whois, Some(&rdap)),
@@ -352,7 +352,7 @@ fn rdap_without_service_or_bootstrap_uses_whois() {
     );
     // The bootstrap knows only `test`.
     let rdap = FakeRdap::start(&["test"], None, vec![]);
-    let reg = Registration::new(
+    let reg = Registration::with_hooks(
         &tunables(1.0),
         SuffixList::embedded(),
         &hooks(&whois, Some(&rdap)),
@@ -372,7 +372,7 @@ fn rdap_without_service_or_bootstrap_uses_whois() {
         )),
     ] {
         let rdap = FakeRdap::start(&["example"], Some(broken), vec![]);
-        let reg = Registration::new(
+        let reg = Registration::with_hooks(
             &tunables(1.0),
             SuffixList::embedded(),
             &hooks(&whois, Some(&rdap)),
@@ -383,7 +383,8 @@ fn rdap_without_service_or_bootstrap_uses_whois() {
     }
 
     // Under test hooks without a bootstrap URL, RDAP is off (never IANA).
-    let reg = Registration::new(&tunables(1.0), SuffixList::embedded(), &hooks(&whois, None));
+    let reg =
+        Registration::with_hooks(&tunables(1.0), SuffixList::embedded(), &hooks(&whois, None));
     assert_eq!(lookup(&reg, "a.example"), some("Example NIC", "2005-06-07"));
 }
 
@@ -428,7 +429,7 @@ fn whois_referral_cap_8() {
     let servers_ref: Vec<&str> = servers.iter().map(String::as_str).collect();
     let whois = Whois::start(&servers_ref, &replies_ref);
     let rdap = no_rdap();
-    let reg = Registration::new(
+    let reg = Registration::with_hooks(
         &tunables(1.0),
         SuffixList::embedded(),
         &hooks(&whois, Some(&rdap)),
@@ -441,7 +442,7 @@ fn whois_referral_cap_8() {
     );
     // A ninth is not: the lookup fails, as upstream's endless recursion
     // ends in an error, after 1 + 8 connections.
-    let reg = Registration::new(
+    let reg = Registration::with_hooks(
         &tunables(1.0),
         SuffixList::embedded(),
         &hooks(&whois, Some(&rdap)),
@@ -471,7 +472,7 @@ fn whois_referral_cap_8() {
             ),
         ],
     );
-    let reg = Registration::new(
+    let reg = Registration::with_hooks(
         &tunables(1.0),
         SuffixList::embedded(),
         &hooks(&whois, Some(&rdap)),
@@ -494,7 +495,7 @@ fn whois_server_cache_is_per_registration() {
         ],
     );
     let rdap = no_rdap();
-    let reg = Registration::new(
+    let reg = Registration::with_hooks(
         &tunables(1.0),
         SuffixList::embedded(),
         &hooks(&whois, Some(&rdap)),
@@ -503,7 +504,7 @@ fn whois_server_cache_is_per_registration() {
     assert_eq!(lookup(&reg, "b.test").0.as_deref(), Some("B"));
     assert_eq!(whois.queries("whois.iana.org"), ["a.test"]);
     // A new Registration starts from upstream's table again.
-    let reg = Registration::new(
+    let reg = Registration::with_hooks(
         &tunables(1.0),
         SuffixList::embedded(),
         &hooks(&whois, Some(&rdap)),
@@ -528,7 +529,7 @@ fn whois_builtin_table_and_hostile_replies() {
         ],
     );
     let rdap = no_rdap();
-    let reg = Registration::new(
+    let reg = Registration::with_hooks(
         &tunables(1.0),
         SuffixList::embedded(),
         &hooks(&whois, Some(&rdap)),
@@ -558,7 +559,7 @@ fn whois_silent_server_times_out_and_cancel_is_prompt() {
         rdap_bootstrap_url: Some(rdap.bootstrap_url.clone()),
         ..TestHooks::default()
     };
-    let reg = Registration::new(&tunables(1.0), SuffixList::embedded(), &hooks);
+    let reg = Registration::with_hooks(&tunables(1.0), SuffixList::embedded(), &hooks);
     // Whois.TIMEOUT is 2.0 s: a silent server gives an empty reply.
     let start = Instant::now();
     assert_eq!(lookup(&reg, "quiet.com"), (None, None));
@@ -597,7 +598,7 @@ fn psl_file_changes_whois_query() {
 
     // Embedded list: `test` is not a public suffix here, so the
     // registrable name is `b.test`.
-    let reg = Registration::new(
+    let reg = Registration::with_hooks(
         &tunables(1.0),
         SuffixList::embedded(),
         &hooks(&whois, Some(&rdap)),
@@ -608,7 +609,7 @@ fn psl_file_changes_whois_query() {
 
     // --psl-file with `b.test` as a suffix: the query is `a.b.test`.
     let psl = SuffixList::parse("b.test\n");
-    let reg = Registration::new(&tunables(1.0), &psl, &hooks(&whois, Some(&rdap)));
+    let reg = Registration::with_hooks(&tunables(1.0), &psl, &hooks(&whois, Some(&rdap)));
     let mut rows = row();
     fill_registration(&mut rows, &reg, &CancelToken::new(), 1);
     assert_eq!(rows[0].whois_registrar.as_deref(), Some("Under b.test"));
@@ -662,7 +663,7 @@ fn whois_runs_at_most_four_at_once() {
         rdap_bootstrap_url: Some(rdap.bootstrap_url.clone()),
         ..TestHooks::default()
     };
-    let reg = Registration::new(&tunables(1.0), SuffixList::embedded(), &hooks);
+    let reg = Registration::with_hooks(&tunables(1.0), SuffixList::embedded(), &hooks);
     let mut rows: Vec<Permutation> = (0..12).map(|i| registered(&format!("d{i}.com"))).collect();
     fill_registration(&mut rows, &reg, &CancelToken::new(), 8);
     assert!(
@@ -713,7 +714,7 @@ fn rdap_uses_every_thread() {
         rdap_bootstrap_url: Some(format!("http://{}/dns.json", http.addr)),
         ..TestHooks::default()
     };
-    let reg = Registration::new(&tunables(2.0), SuffixList::embedded(), &hooks);
+    let reg = Registration::with_hooks(&tunables(2.0), SuffixList::embedded(), &hooks);
     let mut rows: Vec<Permutation> = (0..12).map(|i| registered(&format!("d{i}.com"))).collect();
     fill_registration(&mut rows, &reg, &CancelToken::new(), 8);
     assert!(
@@ -740,7 +741,7 @@ fn whois_reads_the_first_mib_of_a_huge_reply() {
         ],
     );
     let rdap = no_rdap();
-    let reg = Registration::new(
+    let reg = Registration::with_hooks(
         &tunables(1.0),
         SuffixList::embedded(),
         &hooks(&whois, Some(&rdap)),
@@ -758,7 +759,7 @@ fn a_slow_bootstrap_does_not_block_a_cancelled_lookup() {
     // for that fetch, and does not fetch the bootstrap a second time.
     let rdap = FakeRdap::start(&["com"], Some(RdapReply::Silent), vec![]);
     let whois = Whois::start(&["whois.verisign-grs.com"], &[]);
-    let reg = std::sync::Arc::new(Registration::new(
+    let reg = std::sync::Arc::new(Registration::with_hooks(
         &tunables(1.0),
         SuffixList::embedded(),
         &hooks(&whois, Some(&rdap)),

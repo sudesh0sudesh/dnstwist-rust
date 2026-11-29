@@ -43,12 +43,13 @@ mod whois;
 pub use strptime::{PyDateTime, brute_datetime, py_strptime};
 pub use whois::{whois_extract, whois_refer};
 
-use super::CancelToken;
 use super::net;
 use super::options::{TestHooks, Tunables};
+use super::{CancelToken, panic_message};
 use crate::fuzzer::Permutation;
 use crate::tld::{SuffixList, domain_tld_with};
 use serde_json::Value;
+use std::panic::{self, AssertUnwindSafe};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::thread;
@@ -94,6 +95,15 @@ enum Suffixes {
 }
 
 impl Suffixes {
+    /// The embedded list by reference, any other one copied.
+    fn of(list: &SuffixList) -> Suffixes {
+        if std::ptr::eq(list, SuffixList::embedded()) {
+            Suffixes::Embedded(SuffixList::embedded())
+        } else {
+            Suffixes::Shared(Arc::new(list.clone()))
+        }
+    }
+
     fn get(&self) -> &SuffixList {
         match self {
             Suffixes::Embedded(list) => list,
@@ -119,35 +129,52 @@ pub struct Registration {
     whois_slot_freed: Condvar,
     /// Where WHOIS errors go (upstream's `_debug(e)` in run()).
     on_debug: Option<Box<DebugFn>>,
+    /// Panics while looking up this name (the panic-isolation test).
+    #[cfg(test)]
+    panic_on: Option<String>,
 }
 
 impl Registration {
     /// A run's lookups. `suffixes` is the run's suffix list (`--psl-file`
     /// or the embedded one); `tunables.http_timeout` bounds RDAP.
     ///
-    /// With test hooks, WHOIS connects go through `connect_map` and the
-    /// bootstrap comes from `rdap_bootstrap_url` (plain `http` allowed);
-    /// with a connect map but no bootstrap URL, RDAP is off, so a test
-    /// never reaches IANA.
-    ///
     /// The embedded list is used by reference; any other list is copied
     /// once (use [`new_shared`](Self::new_shared) to share it instead).
-    pub fn new(tunables: &Tunables, suffixes: &SuffixList, hooks: &TestHooks) -> Registration {
-        let suffixes = if std::ptr::eq(suffixes, SuffixList::embedded()) {
-            Suffixes::Embedded(SuffixList::embedded())
-        } else {
-            Suffixes::Shared(Arc::new(suffixes.clone()))
-        };
-        Registration::build(tunables, suffixes, hooks)
+    pub fn new(tunables: &Tunables, suffixes: &SuffixList) -> Registration {
+        Registration::build(tunables, Suffixes::of(suffixes), &TestHooks::default())
     }
 
     /// [`new`](Self::new) with a shared suffix list (`--psl-file`).
-    pub fn new_shared(
+    pub fn new_shared(tunables: &Tunables, suffixes: Arc<SuffixList>) -> Registration {
+        Registration::build(tunables, Suffixes::Shared(suffixes), &TestHooks::default())
+    }
+
+    /// [`new`](Self::new) with test hooks. Not part of the public API.
+    ///
+    /// WHOIS connects go through `connect_map` and the bootstrap comes
+    /// from `rdap_bootstrap_url` (plain `http` allowed); with a connect map
+    /// but no bootstrap URL, RDAP is off, so a test never reaches IANA.
+    #[doc(hidden)]
+    pub fn with_hooks(
         tunables: &Tunables,
-        suffixes: Arc<SuffixList>,
+        suffixes: &SuffixList,
         hooks: &TestHooks,
     ) -> Registration {
-        Registration::build(tunables, Suffixes::Shared(suffixes), hooks)
+        Registration::build(tunables, Suffixes::of(suffixes), hooks)
+    }
+
+    /// The lookups of a run: over `suffixes` (`--psl-file`'s list), else
+    /// the embedded one; with the run's test hooks.
+    pub(crate) fn for_run(
+        tunables: &Tunables,
+        suffixes: Option<Arc<SuffixList>>,
+        hooks: &TestHooks,
+    ) -> Registration {
+        let suffixes = match suffixes {
+            Some(list) => Suffixes::Shared(list),
+            None => Suffixes::Embedded(SuffixList::embedded()),
+        };
+        Registration::build(tunables, suffixes, hooks)
     }
 
     fn build(tunables: &Tunables, suffixes: Suffixes, hooks: &TestHooks) -> Registration {
@@ -181,6 +208,8 @@ impl Registration {
             whois_slots: Mutex::new(MAX_WHOIS_AT_ONCE),
             whois_slot_freed: Condvar::new(),
             on_debug: None,
+            #[cfg(test)]
+            panic_on: None,
         }
     }
 
@@ -213,6 +242,10 @@ impl Registration {
         cancel: &CancelToken,
         extra: Option<&(dyn Fn(&str) + Sync)>,
     ) -> Option<Fields> {
+        #[cfg(test)]
+        if self.panic_on.as_deref() == Some(domain) {
+            panic!("injected panic for {domain}");
+        }
         if let Some(found) = self.rdap(domain, cancel)? {
             return Some(found);
         }
@@ -545,6 +578,10 @@ pub fn fill_registration(
 /// (which, unlike [`Registration::with_debug`]'s sink, may borrow), and
 /// each row's domain to `on_lookup` as its lookup starts (the CLI's WHOIS
 /// progress), in row order as far as the threads allow.
+///
+/// A panic while looking up one row is caught: that row keeps its fields,
+/// the panic goes to both debug sinks (a panic there is caught too), and
+/// the other lookups carry on (deviation 1), as in the scanner's workers.
 pub(crate) fn fill_registration_debug(
     rows: &mut [Permutation],
     reg: &Registration,
@@ -587,9 +624,25 @@ pub(crate) fn fill_registration_debug(
             if let Some(f) = on_lookup {
                 f(domain);
             }
-            match reg.lookup_inner(name, cancel, on_debug) {
-                Some(found) => *lock(&results[n]) = Some(found),
-                None => break,
+            let looked = panic::catch_unwind(AssertUnwindSafe(|| {
+                reg.lookup_inner(name, cancel, on_debug)
+            }));
+            match looked {
+                Ok(Some(found)) => *lock(&results[n]) = Some(found),
+                Ok(None) => break,
+                Err(payload) => {
+                    let msg = format!(
+                        "{domain}: registration lookup panicked: {}",
+                        panic_message(payload.as_ref())
+                    );
+                    let sinks = [
+                        reg.on_debug.as_deref().map(|f| f as &(dyn Fn(&str) + Sync)),
+                        on_debug,
+                    ];
+                    for f in sinks.into_iter().flatten() {
+                        let _ = panic::catch_unwind(AssertUnwindSafe(|| f(&msg)));
+                    }
+                }
             }
         }
     };
@@ -673,7 +726,7 @@ mod tests {
             rdap_bootstrap_url: Some("http://127.0.0.1:9/dns.json".into()),
             ..TestHooks::default()
         };
-        let reg = Registration::new(&Tunables::default(), SuffixList::embedded(), &hooks);
+        let reg = Registration::with_hooks(&Tunables::default(), SuffixList::embedded(), &hooks);
         let cancel = CancelToken::new();
         let waiter_cancel = CancelToken::new();
         let (started_tx, started_rx) = mpsc::channel();
@@ -703,6 +756,61 @@ mod tests {
         });
         assert_eq!(woke, Ok(true), "the waiter was not woken");
         assert!(matches!(*lock(&reg.bootstrap), Bootstrap::Fetched(None)));
+    }
+
+    #[test]
+    fn one_lookup_panic_does_not_abort() {
+        // RDAP off and WHOIS refused (empty connect map): every lookup
+        // fails without touching the network, except boom.test's panic.
+        let hooks = TestHooks {
+            connect_map: Some(Vec::new()),
+            ..TestHooks::default()
+        };
+        for threads in [1, 3] {
+            let mut reg =
+                Registration::with_hooks(&Tunables::default(), SuffixList::embedded(), &hooks);
+            reg.panic_on = Some("boom.test".to_string());
+            let mut rows: Vec<Permutation> = ["a.test", "boom.test", "c.test"]
+                .iter()
+                .map(|d| {
+                    let mut row = Permutation::new("addition", d);
+                    row.dns_a = Some(vec!["192.0.2.1".to_string()]);
+                    row
+                })
+                .collect();
+            let before = rows.clone();
+            let looked = Mutex::new(Vec::new());
+            let messages = Mutex::new(Vec::new());
+            let on_lookup = |d: &str| looked.lock().unwrap().push(d.to_string());
+            let on_debug = |m: &str| {
+                messages.lock().unwrap().push(m.to_string());
+                // A panicking sink is caught too.
+                if m.contains("panicked") {
+                    panic!("debug sink panicked");
+                }
+            };
+            fill_registration_debug(
+                &mut rows,
+                &reg,
+                &CancelToken::new(),
+                threads,
+                Some(&on_debug),
+                Some(&on_lookup),
+            );
+            assert_eq!(rows, before, "threads {threads}");
+            let mut looked = looked.into_inner().unwrap();
+            looked.sort();
+            assert_eq!(looked, ["a.test", "boom.test", "c.test"]);
+            let messages = messages.into_inner().unwrap();
+            let panics: Vec<_> = messages.iter().filter(|m| m.contains("panicked")).collect();
+            assert_eq!(panics.len(), 1, "{messages:?}");
+            assert!(
+                panics[0].starts_with("boom.test: ") && panics[0].contains("injected panic"),
+                "{messages:?}"
+            );
+            // The other two lookups ran on and reported their WHOIS errors.
+            assert_eq!(messages.len(), 3, "{messages:?}");
+        }
     }
 
     #[test]

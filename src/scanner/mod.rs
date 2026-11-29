@@ -42,11 +42,13 @@
 //! A panic while processing one domain is caught: that row is left as it
 //! was before (no half-filled rows), `on_row` still fires for it, the
 //! panic goes to `on_debug` (a panic there is caught too), and the other
-//! rows carry on (deviation 1). Once the cancel token fires, workers take
-//! no new rows and the resolution in progress returns within about
-//! 100 ms; a row interrupted this way is left as it was and gets no
-//! `on_row`. A row that had finished but still awaited a DNS health
-//! verdict is written back and reported with what it found.
+//! rows carry on (deviation 1). A panic in `on_row` or `on_progress`
+//! stops the scan as a cancel does and then propagates to the caller of
+//! `scan`. Once the cancel token fires, workers take no new rows and the
+//! resolution in progress returns within about 100 ms; a row interrupted
+//! this way is left as it was and gets no `on_row`. A row that had
+//! finished but still awaited a DNS health verdict is written back and
+//! reported with what it found.
 
 pub(crate) mod banner;
 pub(crate) mod dns;
@@ -62,6 +64,7 @@ pub(crate) use registration::fill_registration_debug;
 pub use registration::{MAX_WHOIS_AT_ONCE, Registration, fill_registration};
 
 use crate::fuzzer::{DnsStatus, Permutation};
+use crate::tld::SuffixList;
 use crate::url::Url;
 use banner::NetCx;
 use dns::resolver::{Answer, RType, ResolveError, Resolver, answer_to_list, enrich_nameserver};
@@ -144,6 +147,7 @@ impl std::fmt::Display for ScanError {
 impl std::error::Error for ScanError {}
 
 /// How far a scan has got, as upstream's progress line counts it.
+#[non_exhaustive]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Progress {
     /// Rows to scan.
@@ -178,19 +182,79 @@ pub struct ScanReport {
     pub servfail_outage: bool,
 }
 
-/// Callbacks for [`Scanner::scan`]. `on_row` and `on_progress` run on the
-/// thread that called `scan`; `on_debug` runs on the worker threads.
+/// Callbacks for [`Scanner::scan`] and [`run`](crate::run). `on_row` and
+/// `on_progress` run on the thread that called `scan`, so they need not
+/// be `Send`; `on_debug` runs on the worker threads.
+///
+/// Start from [`new`](Self::new) (or `default()`), which sets none, and
+/// add callbacks with the methods of the same names:
+///
+/// ```
+/// # use dnstwist::{Permutation, Progress, ScanCallbacks};
+/// let mut found = Vec::new();
+/// let mut on_row = |row: &Permutation| found.push(row.domain.clone());
+/// let mut on_progress = |p: Progress| eprintln!("{}/{}", p.completed, p.total);
+/// let on_debug = |msg: &str| eprintln!("debug: {msg}");
+/// let callbacks = ScanCallbacks::new()
+///     .on_row(&mut on_row)
+///     .on_progress(&mut on_progress)
+///     .on_debug(&on_debug);
+/// # drop(callbacks);
+/// ```
+///
+/// A panic in `on_row` or `on_progress` stops the scan (workers take no
+/// new rows) and then propagates to the caller of `scan`. A panic in
+/// `on_debug` is caught and treated as a failure of the row being
+/// processed (deviation 1).
+#[non_exhaustive]
 #[derive(Default)]
 pub struct ScanCallbacks<'a> {
     /// Called with each row once it is final, in the order rows finish.
-    pub on_row: Option<&'a mut (dyn FnMut(&Permutation) + Send)>,
+    pub on_row: Option<&'a mut dyn FnMut(&Permutation)>,
     /// Called after each final row, and when a DNS pause starts or ends.
-    pub on_progress: Option<&'a mut (dyn FnMut(Progress) + Send)>,
+    pub on_progress: Option<&'a mut dyn FnMut(Progress)>,
     /// Called with the text of each error upstream passes to `_debug`.
     pub on_debug: Option<&'a (dyn Fn(&str) + Sync)>,
 }
 
+impl<'a> ScanCallbacks<'a> {
+    /// No callbacks.
+    pub fn new() -> ScanCallbacks<'a> {
+        ScanCallbacks::default()
+    }
+
+    /// Sets `on_row`: called with each row once it is final.
+    pub fn on_row(mut self, f: &'a mut dyn FnMut(&Permutation)) -> ScanCallbacks<'a> {
+        self.on_row = Some(f);
+        self
+    }
+
+    /// Sets `on_progress`: called after each final row, and when a DNS
+    /// pause starts or ends.
+    pub fn on_progress(mut self, f: &'a mut dyn FnMut(Progress)) -> ScanCallbacks<'a> {
+        self.on_progress = Some(f);
+        self
+    }
+
+    /// Sets `on_debug`: called, from the worker threads, with the text of
+    /// each error upstream passes to `_debug`.
+    pub fn on_debug(mut self, f: &'a (dyn Fn(&str) + Sync)) -> ScanCallbacks<'a> {
+        self.on_debug = Some(f);
+        self
+    }
+}
+
 type Debug<'a> = Option<&'a (dyn Fn(&str) + Sync)>;
+
+/// The text of a caught panic (empty when it is neither `&str` nor
+/// `String`).
+pub(crate) fn panic_message(payload: &(dyn std::any::Any + Send)) -> String {
+    payload
+        .downcast_ref::<&str>()
+        .map(|s| (*s).to_string())
+        .or_else(|| payload.downcast_ref::<String>().cloned())
+        .unwrap_or_default()
+}
 
 fn debug(on_debug: Debug<'_>, msg: impl FnOnce() -> String) {
     if let Some(f) = on_debug {
@@ -424,12 +488,28 @@ impl Drop for ExitGuard<'_, '_> {
     }
 }
 
+/// Stops the scan when the calling thread unwinds (a panicking `on_row`
+/// or `on_progress`), so the workers take no new rows while the scope
+/// waits for them before the panic propagates.
+struct StopOnUnwind<'c, 's>(&'c Ctx<'s>);
+
+impl Drop for StopOnUnwind<'_, '_> {
+    fn drop(&mut self) {
+        if thread::panicking() {
+            self.0.stop.cancel();
+            if let Some(h) = &self.0.health {
+                h.notify();
+            }
+        }
+    }
+}
+
 /// The calling thread's side: writes final rows back and fires the
 /// callbacks.
 struct Sink<'r, 'c> {
     rows: &'r mut [Permutation],
-    on_row: Option<&'c mut (dyn FnMut(&Permutation) + Send)>,
-    on_progress: Option<&'c mut (dyn FnMut(Progress) + Send)>,
+    on_row: Option<&'c mut dyn FnMut(&Permutation)>,
+    on_progress: Option<&'c mut dyn FnMut(Progress)>,
     finals: Vec<bool>,
     completed: usize,
     found: usize,
@@ -520,21 +600,41 @@ impl Scanner {
     ///   `https` URL, else `InvalidNameserver`;
     /// - else the system's `/etc/resolv.conf`, else `NoResolvers`
     ///   (deviation 18).
+    ///
+    /// The DNS health recursion check asks under the origin's public
+    /// suffix in the embedded list; [`with_suffix_list`](Self::with_suffix_list)
+    /// takes another list (`psl_file`'s). After validation,
+    /// [`Validated::scanner`](crate::Validated::scanner) does that and
+    /// reuses the GeoIP database validation opened.
     pub fn new(options: ScanOptions, origin: &Url) -> Result<Scanner, ScanError> {
+        Scanner::with_suffix_list(options, origin, SuffixList::embedded())
+    }
+
+    /// [`new`](Self::new) with the run's suffix list (such as
+    /// [`Options::psl_file`](crate::Options::psl_file)'s), from which the
+    /// DNS health recursion check takes the origin's public suffix.
+    pub fn with_suffix_list(
+        options: ScanOptions,
+        origin: &Url,
+        suffixes: &SuffixList,
+    ) -> Result<Scanner, ScanError> {
         let db = options
             .geoip
             .as_deref()
             .map(geoip::GeoIp::open)
-            .transpose()?;
-        Scanner::with_geoip(options, origin, db)
+            .transpose()?
+            .map(Arc::new);
+        Scanner::with_geoip(options, origin, db, suffixes)
     }
 
-    /// [`new`](Self::new) with the GeoIP database already open (`run()`
-    /// opens it while validating); `options.geoip` is not read again.
+    /// [`with_suffix_list`](Self::with_suffix_list) with the GeoIP
+    /// database already open (validation opens it); `options.geoip` is not
+    /// read again.
     pub(crate) fn with_geoip(
         options: ScanOptions,
         origin: &Url,
-        db: Option<geoip::GeoIp>,
+        db: Option<Arc<geoip::GeoIp>>,
+        suffixes: &SuffixList,
     ) -> Result<Scanner, ScanError> {
         let geoip: Option<Box<GeoLookup>> = match db {
             Some(db) => Some(Box::new(move |ip| db.lookup(ip))),
@@ -560,7 +660,7 @@ impl Scanner {
         resolver.shuffle_seed = hooks.shuffle_seed;
         Ok(Scanner {
             origin_domain: origin.domain.clone(),
-            origin_tld: crate::tld::domain_tld(&origin.domain).tld,
+            origin_tld: crate::tld::domain_tld_with(suffixes, &origin.domain).tld,
             options,
             pool: ResolverPool::new(resolver),
             geoip,
@@ -640,6 +740,7 @@ impl Scanner {
         let inline = false;
 
         thread::scope(|s| {
+            let _stop_on_unwind = StopOnUnwind(&ctx);
             let mut spawned = 0;
             for n in 0..threads {
                 if inline {
@@ -726,11 +827,7 @@ impl Scanner {
                     break;
                 }
                 Err(payload) => {
-                    let msg = payload
-                        .downcast_ref::<&str>()
-                        .map(|s| (*s).to_string())
-                        .or_else(|| payload.downcast_ref::<String>().cloned())
-                        .unwrap_or_default();
+                    let msg = panic_message(payload.as_ref());
                     // The user's callback may panic too: that must not
                     // take the worker down with the row (deviation 1).
                     let _ = panic::catch_unwind(AssertUnwindSafe(|| {
@@ -932,6 +1029,15 @@ mod tests {
     /// stub transport (recording each query name in `queries`), and
     /// panics on `boom.test`.
     fn stub_scanner(threads: usize, queries: Option<Arc<Mutex<Vec<String>>>>) -> Scanner {
+        stub_scanner_slow(threads, queries, Duration::ZERO)
+    }
+
+    /// [`stub_scanner`] whose every answer takes `delay`.
+    fn stub_scanner_slow(
+        threads: usize,
+        queries: Option<Arc<Mutex<Vec<String>>>>,
+        delay: Duration,
+    ) -> Scanner {
         let options = ScanOptions {
             threads,
             test_hooks: TestHooks {
@@ -947,6 +1053,9 @@ mod tests {
             .template
             .set_exchange(Arc::new(move |_, query: &Message, _, _, _| {
                 let q = query.queries[0].clone();
+                if !delay.is_zero() {
+                    thread::sleep(delay);
+                }
                 if let Some(log) = &queries {
                     log.lock().unwrap().push(format!("query {}", q.name()));
                 }
@@ -996,11 +1105,7 @@ mod tests {
             scanner.scan(
                 &mut rows,
                 &CancelToken::new(),
-                ScanCallbacks {
-                    on_row: Some(&mut on_row),
-                    on_progress: None,
-                    on_debug: Some(&on_debug),
-                },
+                ScanCallbacks::new().on_row(&mut on_row).on_debug(&on_debug),
             );
             for row in &rows {
                 if row.domain == "boom.test" {
@@ -1040,11 +1145,7 @@ mod tests {
             scanner.scan(
                 &mut rows,
                 &CancelToken::new(),
-                ScanCallbacks {
-                    on_row: Some(&mut on_row),
-                    on_progress: None,
-                    on_debug: Some(&on_debug),
-                },
+                ScanCallbacks::new().on_row(&mut on_row).on_debug(&on_debug),
             );
             streamed.sort();
             assert_eq!(streamed, NAMES, "threads {threads}");
@@ -1066,11 +1167,7 @@ mod tests {
         scanner.scan(
             &mut rows,
             &CancelToken::new(),
-            ScanCallbacks {
-                on_row: Some(&mut on_row),
-                on_progress: None,
-                on_debug: None,
-            },
+            ScanCallbacks::new().on_row(&mut on_row),
         );
         let log = log.lock().unwrap().clone();
         let at = |entry: &str| log.iter().position(|e| e == entry).expect(entry);
@@ -1087,17 +1184,73 @@ mod tests {
             seen += 1;
             cancel.cancel();
         };
-        scanner.scan(
-            &mut rows,
-            &cancel,
-            ScanCallbacks {
-                on_row: Some(&mut on_row),
-                on_progress: None,
-                on_debug: None,
-            },
-        );
+        scanner.scan(&mut rows, &cancel, ScanCallbacks::new().on_row(&mut on_row));
         assert_eq!(seen, 1);
         assert!(rows[1..].iter().all(|r| !r.is_registered()));
+    }
+
+    #[test]
+    fn panicking_row_callback_stops_the_scan() {
+        // 40 rows at about 60 ms each on 2 workers would take over a
+        // second; the first row's panic must stop the workers at once.
+        for strict_parity in [false, true] {
+            for progress in [false, true] {
+                let log = Arc::new(Mutex::new(Vec::new()));
+                let mut scanner =
+                    stub_scanner_slow(2, Some(log.clone()), Duration::from_millis(20));
+                scanner.panic_on = None;
+                scanner.options.strict_parity = strict_parity;
+                let mut rows: Vec<Permutation> = (0..40)
+                    .map(|i| Permutation::new("addition", &format!("r{i}.test")))
+                    .collect();
+                let mut on_row = |_: &Permutation| panic!("row callback panicked");
+                let mut on_progress = |_: Progress| panic!("progress callback panicked");
+                let callbacks = if progress {
+                    ScanCallbacks::new().on_progress(&mut on_progress)
+                } else {
+                    ScanCallbacks::new().on_row(&mut on_row)
+                };
+                let result = panic::catch_unwind(AssertUnwindSafe(|| {
+                    scanner.scan(&mut rows, &CancelToken::new(), callbacks)
+                }));
+                assert!(result.is_err());
+                let names: std::collections::BTreeSet<String> = log
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .filter_map(|e| e.strip_prefix("query r").map(str::to_string))
+                    .collect();
+                assert!(
+                    names.len() <= 6,
+                    "strict {strict_parity}, progress {progress}: {} rows scanned",
+                    names.len()
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn callbacks_need_not_be_send() {
+        use std::cell::{Cell, RefCell};
+        use std::rc::Rc;
+        let mut scanner = stub_scanner(3, None);
+        scanner.panic_on = None;
+        let mut rows = plain_rows();
+        let seen = Rc::new(RefCell::new(Vec::new()));
+        let completed = Rc::new(Cell::new(0));
+        let seen_in = Rc::clone(&seen);
+        let mut on_row = move |p: &Permutation| seen_in.borrow_mut().push(p.domain.clone());
+        let completed_in = Rc::clone(&completed);
+        let mut on_progress = move |p: Progress| completed_in.set(p.completed);
+        scanner.scan(
+            &mut rows,
+            &CancelToken::new(),
+            ScanCallbacks::new()
+                .on_row(&mut on_row)
+                .on_progress(&mut on_progress),
+        );
+        assert_eq!(seen.borrow().len(), NAMES.len());
+        assert_eq!(completed.get(), NAMES.len());
     }
 
     #[test]

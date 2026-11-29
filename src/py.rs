@@ -27,6 +27,12 @@ pub(crate) fn is_space(c: char) -> bool {
     )
 }
 
+/// Python `str.split()` with no argument: split at runs of
+/// [`is_space`] characters, no empty tokens.
+pub(crate) fn split(s: &str) -> Vec<&str> {
+    s.split(is_space).filter(|t| !t.is_empty()).collect()
+}
+
 /// Python `str.strip()` with no argument.
 pub(crate) fn strip(s: &str) -> &str {
     s.trim_matches(is_space)

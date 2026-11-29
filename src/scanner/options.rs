@@ -116,12 +116,13 @@ pub struct ScanOptions {
     /// Check whether mail servers accept any recipient (upstream
     /// `--mxcheck`).
     pub mxcheck: bool,
-    /// Allow banners and mxcheck to connect to non-public addresses
-    /// (loopback, private, link-local, CGNAT, multicast, documentation,
-    /// reserved ...). Off by default (deviation 21): a candidate domain's
-    /// A and MX records are attacker-controlled and would otherwise point
-    /// the scanner at the operator's own network. Independent of
-    /// `strict_parity`.
+    /// Allow banners, mxcheck and WHOIS (referral servers included) to
+    /// connect to non-public addresses (loopback, private, link-local,
+    /// CGNAT, multicast, documentation, reserved ...). Off by default
+    /// (deviation 21): a candidate domain's A and MX records, and the
+    /// `refer:` lines of WHOIS replies, are attacker-controlled and would
+    /// otherwise point the scanner at the operator's own network.
+    /// Independent of `strict_parity`.
     pub allow_private_targets: bool,
     /// The HTTP `User-Agent` (upstream `--useragent`).
     pub useragent: String,
@@ -164,7 +165,9 @@ impl Default for ScanOptions {
 
 impl ScanOptions {
     /// [`default`](Self::default) with the tunables read from the
-    /// environment ([`Tunables::from_env`]).
+    /// environment ([`Tunables::from_env`]), as the CLI and upstream do.
+    /// The library reads the environment only through this (or
+    /// `Tunables::from_env`).
     pub fn from_env() -> ScanOptions {
         ScanOptions {
             tunables: Tunables::from_env(),

@@ -76,15 +76,6 @@ impl GeoIp {
             .decode_path::<String>(&path!["country", "names", "en"])
             .map_err(|e| e.to_string())
     }
-
-    /// The country for `ip` as upstream stores it (`.split(',')[0]`), or
-    /// `None` for no name or a failed lookup.
-    #[allow(dead_code)] // the scan pipeline uses `lookup`
-    pub(crate) fn country(&self, ip: Ipv4Addr) -> Option<String> {
-        let name = self.lookup(ip).ok().flatten()?;
-        let first = name.split(',').next().unwrap_or_default();
-        (!name.is_empty()).then(|| first.to_string())
-    }
 }
 
 #[cfg(test)]
@@ -114,8 +105,7 @@ mod tests {
             geo.lookup(ip("192.0.2.77")),
             Err("The address 192.0.2.77 is not in the database.".into())
         );
-        assert_eq!(geo.country(ip("89.160.20.115")).as_deref(), Some("Sweden"));
-        assert_eq!(geo.country(ip("192.0.2.77")), None);
+        assert_eq!(geo.lookup(ip("89.160.20.115")), Ok(Some("Sweden".into())));
     }
 
     #[test]
@@ -125,7 +115,6 @@ mod tests {
             geo.lookup(ip("81.2.69.142")),
             Err("The country method cannot be used with the GeoIP2-City database".into())
         );
-        assert_eq!(geo.country(ip("81.2.69.142")), None);
     }
 
     #[test]

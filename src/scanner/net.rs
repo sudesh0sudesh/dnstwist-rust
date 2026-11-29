@@ -145,9 +145,11 @@ pub const CANCELLED: &str = "cancelled";
 
 /// Whether `ip` is a global unicast address worth connecting to for a
 /// candidate domain (deviation 21). Refuses unspecified, loopback,
-/// private, CGNAT, link-local, unique-local, multicast, broadcast,
-/// "this network", documentation, benchmarking and reserved ranges, and
-/// the IPv4-mapped and IPv4-compatible IPv6 forms of the IPv4 ones.
+/// private, CGNAT, link-local, unique-local, site-local, multicast,
+/// broadcast, "this network", IETF protocol assignments, 6to4 relay
+/// anycast, documentation, benchmarking, discard-only, Teredo and
+/// reserved ranges, and the IPv4-mapped, IPv4-compatible, NAT64 and 6to4
+/// IPv6 forms of the IPv4 ones.
 pub(crate) fn is_public_target(ip: IpAddr) -> bool {
     match ip {
         IpAddr::V4(v4) => is_public_v4(v4),
@@ -165,9 +167,18 @@ pub(crate) fn is_public_target(ip: IpAddr) -> bool {
             if seg[..6] == [0x64, 0xff9b, 0, 0, 0, 0] {
                 return is_public_v4(embedded(&seg));
             }
+            // 2002::/16 (6to4) carries one in its second and third groups.
+            if seg[0] == 0x2002 {
+                let [a, b] = seg[1].to_be_bytes();
+                let [c, d] = seg[2].to_be_bytes();
+                return is_public_v4(Ipv4Addr::new(a, b, c, d));
+            }
             !(seg[0] & 0xffc0 == 0xfe80 // link-local fe80::/10
+                || seg[0] & 0xffc0 == 0xfec0 // site-local fec0::/10 (deprecated)
                 || seg[0] & 0xfe00 == 0xfc00 // unique local fc00::/7
                 || seg[0] & 0xff00 == 0xff00 // multicast ff00::/8
+                || seg[..4] == [0x100, 0, 0, 0] // discard-only 100::/64
+                || seg[0] == 0x2001 && seg[1] == 0 // Teredo 2001::/32
                 || seg[0] == 0x2001 && seg[1] == 0x0db8) // documentation
         }
     }
@@ -182,7 +193,9 @@ fn is_public_v4(ip: Ipv4Addr) -> bool {
         || (a == 169 && b == 254)
         || (a == 172 && (16..=31).contains(&b))
         || (a == 192 && b == 168)
+        || (a == 192 && b == 0 && c == 0) // IETF protocol assignments
         || (a == 192 && b == 0 && c == 2)
+        || (a == 192 && b == 88 && c == 99) // 6to4 relay anycast
         || (a == 198 && b == 51 && c == 100)
         || (a == 203 && b == 0 && c == 113)
         || (a == 198 && (18..=19).contains(&b)) // benchmarking
@@ -264,7 +277,14 @@ mod tests {
             "2a00:1450:4001::1",
             "::ffff:8.8.8.8",
             "2001:db9::1",
-            "fec0::1",
+            "2001:1::1",
+            "192.0.1.1",
+            "192.88.98.1",
+            "192.88.100.1",
+            "2002:808:808::1",
+            "100::1:0:0:0:1",
+            "101::1",
+            "fe00::1",
             "64:ff9b::808:808",
         ] {
             assert!(public(ip), "{ip} should be public");
@@ -309,6 +329,20 @@ mod tests {
             "::10.1.2.3",
             "64:ff9b::7f00:1",
             "64:ff9b::a00:1",
+            "192.0.0.1",
+            "192.0.0.255",
+            "192.88.99.1",
+            "::ffff:192.88.99.1",
+            "2002:7f00:1::1",
+            "2002:a00:1::",
+            "2002:a9fe:a9fe::1",
+            "2002:c0a8:101::1",
+            "2001::1",
+            "2001:0:ffff::1",
+            "100::",
+            "100::ffff:ffff:ffff:ffff",
+            "fec0::1",
+            "feff::1",
         ] {
             assert!(!public(ip), "{ip} should be refused");
         }

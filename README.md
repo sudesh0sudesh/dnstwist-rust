@@ -97,29 +97,46 @@ nameservers, GeoIP database, banners, mxcheck, timeouts and DNS health
 settings. `RunOutput` has the sorted `rows` and a `report` (`ScanReport`:
 `timeouts`, `not_scanned`, `outage_exceeded`, `servfail_outage`).
 
+- **Timeouts and the environment.** `Options::new` and
+  `ScanOptions::default()` use upstream's default timeouts and never read
+  `REQUEST_TIMEOUT_DNS`, `REQUEST_RETRIES_DNS`, `REQUEST_TIMEOUT_HTTP` or
+  `REQUEST_TIMEOUT_SMTP`. To honour them as the CLI does, start from
+  `ScanOptions::from_env()` (or set `tunables` to `Tunables::from_env()`).
 - `Scanner::new(ScanOptions, &Url)` scans rows you generated yourself with
-  `Scanner::scan(&mut rows, &cancel, callbacks) -> ScanReport`.
-- `ScanCallbacks` has three optional hooks. `on_row` streams every row as
-  soon as it is final, in completion order and **before** any
-  `registered`/`unregistered` filter or `all` cut (and without WHOIS data,
-  which `run` adds afterwards). `on_progress` gets `Progress` (`total`,
-  `completed`, `found`, `paused`). `on_debug` gets the text of each error
-  upstream would pass to `_debug`.
+  `Scanner::scan(&mut rows, &cancel, callbacks) -> ScanReport`; with
+  `--psl-file`'s list, use `Scanner::with_suffix_list`. After validation,
+  `Validated::scanner(ScanOptions)` builds it from the parsed domain, the
+  GeoIP database validation already opened and the run's suffix list.
+- `ScanCallbacks` has three optional hooks, set with
+  `ScanCallbacks::new().on_row(&mut f).on_progress(&mut g).on_debug(&h)`.
+  `on_row` streams every row as soon as it is final, in completion order
+  and **before** any `registered`/`unregistered` filter or `all` cut (and
+  without WHOIS data, which `run` adds afterwards). `on_progress` gets
+  `Progress` (`total`, `completed`, `found`, `paused`). Both run on the
+  calling thread, so they need not be `Send`; a panic in either stops the
+  scan and propagates. `on_debug` gets the text of each error upstream
+  would pass to `_debug`, from the worker threads (`Sync`).
 - `CancelToken` is cloneable; `cancel()` from any thread stops a scan or
-  registration lookup within about 100 ms. `run` then returns
-  `Error::Cancelled` (rows finished earlier have already reached `on_row`).
+  registration lookup within about 100 ms. `Scanner::scan` returns with
+  the rows finished so far; `run` returns `Error::Cancelled` (rows
+  finished earlier have already reached `on_row`).
 - Validation is two-phase, as upstream's is around opening `-o`:
   `validate_pre_output` (option checks, dictionaries) and then
   `validate_post_output` (GeoIP database, domain parse) give a `Validated`
   whose `generate()` returns the candidates. `run` does both for you.
+- `Registration::new(&Tunables, &SuffixList)` (or `new_shared` with an
+  `Arc<SuffixList>`) and `fill_registration` add RDAP/WHOIS data to rows
+  you scanned yourself.
 - The `serde` feature derives `serde::Serialize` for `Permutation`, with
-  upstream's JSON field names.
+  upstream's JSON field names. `dns_status` (snake_case, as
+  `DnsStatus::as_str`) is included only when set, so rows from a
+  `strict_parity` scan have upstream's keys.
 
 This example is `examples/scan.rs`, which `cargo test` builds. Running it
 sends real DNS queries: use domains you are authorised to test.
 
 ```rust
-use dnstwist::{CancelToken, Error, Format, Options, Progress, ScanCallbacks, Scanner, Url};
+use dnstwist::{CancelToken, Error, Format, Options, Progress, ScanCallbacks};
 use dnstwist::{validate_post_output, validate_pre_output};
 
 fn main() -> Result<(), Error> {
@@ -142,11 +159,10 @@ fn main() -> Result<(), Error> {
     };
     let mut on_progress = |p: Progress| eprintln!("{}/{}", p.completed, p.total);
     let on_debug = |msg: &str| eprintln!("debug: {msg}");
-    let callbacks = ScanCallbacks {
-        on_row: Some(&mut on_row),
-        on_progress: Some(&mut on_progress),
-        on_debug: Some(&on_debug),
-    };
+    let callbacks = ScanCallbacks::new()
+        .on_row(&mut on_row)
+        .on_progress(&mut on_progress)
+        .on_debug(&on_debug);
     let output = dnstwist::run(&options, &cancel, callbacks)?;
     println!("{}", Format::new(&output.rows).json());
     if output.report.outage_exceeded || output.report.servfail_outage {
@@ -157,18 +173,19 @@ fn main() -> Result<(), Error> {
     // (before and after opening any output file), then a `Scanner`.
     let prepared = validate_pre_output(&options)?; // option checks, dictionaries
     // ... the caller opens its output file here ...
-    let validated = validate_post_output(&options, prepared)?; // GeoIP, domain
+    let validated = validate_post_output(&options, prepared)?; // opens GeoIP, parses the domain
     let mut rows = validated.generate()?;
-    let url = Url::parse(&domain).expect("validated above");
-    let scanner = Scanner::new(options.scan.clone(), &url)?;
-    let report = scanner.scan(&mut rows, &cancel, ScanCallbacks::default());
+    // Reuses the parsed domain, the open GeoIP database and the suffix list.
+    let scanner = validated.scanner(options.scan.clone())?;
+    let report = scanner.scan(&mut rows, &cancel, ScanCallbacks::new());
     println!("{} rows, {} timeouts", rows.len(), report.timeouts);
     Ok(())
 }
 ```
 
-`Options` and `ScanOptions` are `#[non_exhaustive]`: start from `new()` or
-`default()` and set fields.
+`Options`, `ScanOptions`, `ScanCallbacks` and `Progress` are
+`#[non_exhaustive]`: start from `new()` or `default()` and set fields (or
+use the `ScanCallbacks` methods).
 
 
 ## Deviations from upstream
@@ -219,7 +236,8 @@ fn main() -> Result<(), Error> {
 13. `--nameservers` also accepts IPv6 addresses. Upstream rejects them with
     "invalid nameserver".
 14. `--psl-file FILE` (opt-in) replaces the embedded suffix list for the
-    run. Without it, behaviour is unchanged.
+    run: the fuzzers, the WHOIS registrable names and the DNS health
+    recursion check's suffix. Without it, behaviour is unchanged.
 15. In the `cli` table format, C0 and C1 control characters (U+0000 to
     U+001F, U+007F, U+0080 to U+009F) in server-supplied fields are shown
     as `\xNN` escapes. Those fields are `banner_http`, `banner_smtp`,
@@ -313,16 +331,47 @@ fn main() -> Result<(), Error> {
       not change it). `-u/--unregistered` leaves out `NotScanned` rows
       (never looked up, so not known to be unregistered). Hidden flags:
       `--strict-parity` (health handling off); `--dns-status` (print
-      `dns_status`; `json` and `csv` only, the other formats ignore it; refused with
-      `--strict-parity` as a usage error, exit 2); `--dns-outage-budget
-      SECONDS` (finite, not negative; default 60).
+      `dns_status`; `json` and `csv` only, the other formats ignore it;
+      refused with `--strict-parity` as a usage error, exit 2);
+      `--dns-outage-budget SECONDS` (finite, not negative; default 60).
     - **Parity.** With healthy DNS, rows and output are byte-identical to
       upstream, including bursts of dead candidate domains, which stay
       `Timeout` exactly as upstream leaves them. `strict_parity` sends no
       probes and changes nothing; its report counts only timeouts.
     - **Cancel.** Rows that had finished but still awaited a verdict are
       kept and reported with what they found.
-21. **SSRF guard** (like deviation 17, it also stops the scanner reporting its own host's services as the candidate's). A candidate's A and MX records are attacker-controlled and can point at loopback, private or metadata addresses, so the HTTP banner, SMTP banner and mxcheck connections (and, in Plan 3, page fetches) refuse any non-public target address after resolution and before connecting: unspecified, loopback (127/8, ::1), RFC 1918 (10/8, 172.16/12, 192.168/16), CGNAT 100.64/10, link-local (169.254/16 including 169.254.169.254, fe80::/10), unique-local fc00::/7, multicast (224/4, ff00::/8), broadcast, "this network" 0/8, documentation (192.0.2/24, 198.51.100/24, 203.0.113/24, 2001:db8::/32), benchmarking 198.18/15, reserved 240/4, and the IPv4-mapped and IPv4-compatible IPv6 forms of those. A refused connection behaves like an unreachable host: the field is left absent. Opt out with `ScanOptions::allow_private_targets` (hidden CLI flag `--allow-private-targets`). It is independent of `--strict-parity`, which does not re-enable private targets. DNS resolvers are user-configured and not subject to it. Connections also follow upstream's `AF_INET` `connect`: only the first IPv4 address the system resolver returns is tried.
+21. **SSRF guard.** Like deviation 17, it also stops the scanner
+    reporting its own host's services as the candidate's.
+    - **Why.** A candidate's A and MX records are attacker-controlled and
+      can point at loopback, private or metadata addresses. So are WHOIS
+      replies, whose `refer:` lines name the next server to ask.
+    - **What it covers.** The HTTP banner, SMTP banner and mxcheck
+      connections, and every WHOIS connection, including the referral
+      servers named by `refer:` lines (ruling R11); in Plan 3, page
+      fetches too. The target address is checked after resolution and
+      before connecting.
+    - **Refused IPv4.** Unspecified and "this network" 0/8, loopback
+      127/8, RFC 1918 (10/8, 172.16/12, 192.168/16), CGNAT 100.64/10,
+      link-local 169.254/16 (including 169.254.169.254), IETF protocol
+      assignments 192.0.0/24, documentation (192.0.2/24, 198.51.100/24,
+      203.0.113/24), 6to4 relay anycast 192.88.99/24, benchmarking
+      198.18/15, multicast 224/4, reserved 240/4 and broadcast.
+    - **Refused IPv6.** `::`, `::1`, link-local fe80::/10, site-local
+      fec0::/10, unique-local fc00::/7, multicast ff00::/8, discard-only
+      100::/64, Teredo 2001::/32, documentation 2001:db8::/32, and the
+      IPv4-mapped, IPv4-compatible, NAT64 (64:ff9b::/96) and 6to4
+      (2002::/16) forms of a refused IPv4 address.
+    - **Outcome.** A refused connection behaves like an unreachable host:
+      the banner or `mx_spy` field is left absent, and a WHOIS lookup
+      fails as on a connection error (the error goes to `on_debug`).
+    - **Opt-out.** `ScanOptions::allow_private_targets` (hidden CLI flag
+      `--allow-private-targets`) lifts it for banners, mxcheck and WHOIS.
+      It is independent of `--strict-parity`, which does not re-enable
+      private targets.
+    - **Not covered.** DNS resolvers, which are user-configured.
+    - **Addresses tried.** Connections follow upstream's `AF_INET`
+      `connect`: only the first IPv4 address the system resolver returns
+      is tried.
 
 ## Reference harness
 

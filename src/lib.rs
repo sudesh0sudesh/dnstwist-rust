@@ -51,5 +51,29 @@ pub mod testing {
     pub use crate::scanner::{CancelToken, ScanError};
 }
 
+// The public types are `Send + Sync`: callers share them across threads
+// (a `Scanner` or `Registration` behind an `Arc`, results sent to another
+// thread, `run` from `spawn_blocking`). Losing that is a breaking change,
+// so it fails the build here.
+const _: () = {
+    const fn send_sync<T: Send + Sync>() {}
+    send_sync::<Scanner>();
+    send_sync::<Registration>();
+    send_sync::<Options>();
+    send_sync::<ScanOptions>();
+    send_sync::<Error>();
+    send_sync::<ScanError>();
+    send_sync::<RunOutput>();
+    send_sync::<CancelToken>();
+    send_sync::<Validated>();
+    send_sync::<Prepared>();
+    send_sync::<ScanReport>();
+    send_sync::<Progress>();
+    send_sync::<Permutation>();
+    send_sync::<DnsStatus>();
+    send_sync::<SuffixList>();
+    send_sync::<Url>();
+};
+
 /// The upstream dnstwist version this crate reproduces.
 pub const VERSION: &str = "20250130";

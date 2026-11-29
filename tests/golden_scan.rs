@@ -50,11 +50,7 @@ fn run_scenario_debug(
     let mut rows = scenario_rows(scenario);
     let messages = Mutex::new(Vec::<String>::new());
     let on_debug = |m: &str| messages.lock().unwrap().push(m.to_string());
-    let callbacks = ScanCallbacks {
-        on_row: None,
-        on_progress: None,
-        on_debug: Some(&on_debug),
-    };
+    let callbacks = ScanCallbacks::new().on_debug(&on_debug);
     scanner.scan(&mut rows, &CancelToken::new(), callbacks);
     let mut rows = permutations(
         &rows,
@@ -70,7 +66,7 @@ fn run_scenario_debug(
             rdap_bootstrap_url: Some(rdap.bootstrap_url.clone()),
             ..TestHooks::default()
         };
-        let reg = Registration::new(&tunables, SuffixList::embedded(), &hooks);
+        let reg = Registration::with_hooks(&tunables, SuffixList::embedded(), &hooks);
         fill_registration(&mut rows, &reg, &CancelToken::new(), threads);
         assert_eq!(rdap.http.requests().len(), 1, "only the bootstrap");
     }
@@ -313,11 +309,9 @@ fn streaming_fires_per_row() {
     let mut progress: Vec<Progress> = Vec::new();
     let mut on_row = |p: &Permutation| streamed.push(p.clone());
     let mut on_progress = |p: Progress| progress.push(p);
-    let callbacks = ScanCallbacks {
-        on_row: Some(&mut on_row),
-        on_progress: Some(&mut on_progress),
-        on_debug: None,
-    };
+    let callbacks = ScanCallbacks::new()
+        .on_row(&mut on_row)
+        .on_progress(&mut on_progress);
     let report = scanner.scan(&mut rows, &CancelToken::new(), callbacks);
     assert_eq!(report.timeouts, 0);
 
@@ -394,11 +388,7 @@ fn debug_callback_receives_dns_errors() {
     let (_fakes, scanner, mut rows) = basic();
     let messages = Mutex::new(Vec::<String>::new());
     let on_debug = |m: &str| messages.lock().unwrap().push(m.to_string());
-    let callbacks = ScanCallbacks {
-        on_row: None,
-        on_progress: None,
-        on_debug: Some(&on_debug),
-    };
+    let callbacks = ScanCallbacks::new().on_debug(&on_debug);
     scanner.scan(&mut rows, &CancelToken::new(), callbacks);
     let messages = messages.into_inner().unwrap();
     // examplea.test has no AAAA and no MX: two NoAnswer errors.
@@ -453,15 +443,7 @@ fn cancel_stops_promptly() {
         }
     };
     let start = Instant::now();
-    scanner.scan(
-        &mut rows,
-        &cancel,
-        ScanCallbacks {
-            on_row: Some(&mut on_row),
-            on_progress: None,
-            on_debug: None,
-        },
-    );
+    scanner.scan(&mut rows, &cancel, ScanCallbacks::new().on_row(&mut on_row));
     let returned = Instant::now();
     let cancelled_at = cancelled_at.into_inner().unwrap().expect("a row finished");
     assert!(

@@ -114,11 +114,9 @@ fn scan_hooked(
     let report = scanner.scan(
         &mut rows,
         &CancelToken::new(),
-        ScanCallbacks {
-            on_row: Some(&mut on_row),
-            on_progress: Some(&mut on_progress),
-            on_debug: None,
-        },
+        ScanCallbacks::new()
+            .on_row(&mut on_row)
+            .on_progress(&mut on_progress),
     );
     let returned = Instant::now();
     let log = log.lock().unwrap().clone();
@@ -245,11 +243,7 @@ fn healthy_dns_is_byte_identical() {
                     let report = scanner.scan(
                         &mut rows,
                         &CancelToken::new(),
-                        ScanCallbacks {
-                            on_row: None,
-                            on_progress: Some(&mut on_progress),
-                            on_debug: None,
-                        },
+                        ScanCallbacks::new().on_progress(&mut on_progress),
                     );
                     assert!(
                         rows.iter().all(|r| r.dns_status.is_some()),
@@ -484,15 +478,7 @@ fn cancel_reports_rows_awaiting_a_verdict() {
             thread::sleep(Duration::from_millis(400));
             cancel.cancel();
         });
-        scanner.scan(
-            &mut rows,
-            &cancel,
-            ScanCallbacks {
-                on_row: Some(&mut on_row),
-                on_progress: None,
-                on_debug: None,
-            },
-        );
+        scanner.scan(&mut rows, &cancel, ScanCallbacks::new().on_row(&mut on_row));
     });
     let servfail = Some(vec!["!ServFail".to_string()]);
     // The finished row is kept and reported, its verdict abandoned.
@@ -919,11 +905,7 @@ fn cancel_while_paused() {
     scanner.scan(
         &mut rows,
         &cancel,
-        ScanCallbacks {
-            on_row: None,
-            on_progress: Some(&mut on_progress),
-            on_debug: None,
-        },
+        ScanCallbacks::new().on_progress(&mut on_progress),
     );
     let returned = Instant::now();
     let cancelled_at = cancelled_at.expect("the scan paused");

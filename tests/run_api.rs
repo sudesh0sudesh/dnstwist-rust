@@ -11,10 +11,12 @@ use dnstwist::{
     run, sort_permutations, validate_post_output, validate_pre_output,
 };
 use serde_json::{Value, json};
+use std::cell::RefCell;
 use std::collections::{BTreeSet, HashMap};
 use std::fs;
 use std::net::UdpSocket;
 use std::path::PathBuf;
+use std::rc::Rc;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 use support::cli::{Placeholders, fixtures};
@@ -194,13 +196,13 @@ fn on_row_streams_every_scanned_row_before_filtering() {
     o.fuzzers = Some("*original,omission".into());
     o.registered = true;
     o.scan = options(&fx, &fakes, 2);
-    let mut streamed: Vec<Permutation> = Vec::new();
-    let mut on_row = |p: &Permutation| streamed.push(p.clone());
-    let callbacks = ScanCallbacks {
-        on_row: Some(&mut on_row),
-        ..ScanCallbacks::default()
-    };
+    // `on_row` runs on the calling thread: it need not be `Send`.
+    let streamed: Rc<RefCell<Vec<Permutation>>> = Rc::default();
+    let sink = Rc::clone(&streamed);
+    let mut on_row = move |p: &Permutation| sink.borrow_mut().push(p.clone());
+    let callbacks = ScanCallbacks::new().on_row(&mut on_row);
     let rows = run(&o, &CancelToken::new(), callbacks).unwrap().rows;
+    let streamed = streamed.take();
     // Only `example.test` is registered; every omission row is streamed
     // too, before the `registered` filter.
     assert_eq!(
@@ -296,11 +298,7 @@ fn run_fills_registration_and_reports_whois_errors() {
     let on_debug = |m: &str| messages.lock().unwrap().push(m.to_string());
     let mut streamed: Vec<Permutation> = Vec::new();
     let mut on_row = |p: &Permutation| streamed.push(p.clone());
-    let callbacks = ScanCallbacks {
-        on_row: Some(&mut on_row),
-        on_debug: Some(&on_debug),
-        ..ScanCallbacks::default()
-    };
+    let callbacks = ScanCallbacks::new().on_row(&mut on_row).on_debug(&on_debug);
     let rows = run(&o, &CancelToken::new(), callbacks).unwrap().rows;
     let got: Vec<Value> = rows.iter().map(row_json).collect();
     assert_eq!(
@@ -487,6 +485,26 @@ fn cancelled_run_is_an_error() {
     assert!(run(&o, &cancel, ScanCallbacks::default()).is_ok());
 }
 
+#[test]
+fn stable_api_builds_a_scan_without_test_hooks() {
+    // Registration and the scanner need nothing from `dnstwist::testing`.
+    // Nothing here touches the network: lookups and scans are not run.
+    use dnstwist::{Registration, ScanOptions, SuffixList, Tunables};
+    let _ = Registration::new(&Tunables::default(), SuffixList::embedded());
+    let psl = std::sync::Arc::new(SuffixList::parse("test\n"));
+    let _ = Registration::new_shared(&Tunables::from_env(), psl).allow_private_targets(false);
+    let mut o = Options::new("example.test");
+    o.scan.nameservers = vec!["192.0.2.53".into()];
+    let validated = validate_post_output(&o, validate_pre_output(&o).unwrap()).unwrap();
+    assert!(validated.scanner(o.scan.clone()).is_ok());
+    let mut scan = ScanOptions::default();
+    scan.nameservers = vec!["not-an-ip".into()];
+    assert_eq!(
+        validated.scanner(scan).err(),
+        Some(ScanError::InvalidNameserver("not-an-ip".into()))
+    );
+}
+
 #[cfg(feature = "serde")]
 #[test]
 fn serde_matches_upstream_json() {
@@ -495,11 +513,26 @@ fn serde_matches_upstream_json() {
     let got = serde_json::to_value(&rows).unwrap();
     let want: Value = serde_json::from_str(&support::format::read("out.json")).unwrap();
     assert_eq!(got, want);
-    // `dns_status` is not an upstream field.
+    // `dns_status` is not an upstream field: absent while unset (as in
+    // out.json above and with `strict_parity`), snake_case when set.
     let mut row = Permutation::new("addition", "a.test");
-    row.dns_status = Some(DnsStatus::Timeout);
     assert_eq!(
         serde_json::to_value(&row).unwrap(),
         serde_json::json!({"fuzzer": "addition", "domain": "a.test"})
     );
+    for (status, name) in [
+        (DnsStatus::Timeout, "timeout"),
+        (DnsStatus::NxDomain, "nx_domain"),
+        (DnsStatus::NoData, "no_data"),
+        (DnsStatus::ServFail, "serv_fail"),
+        (DnsStatus::NotScanned, "not_scanned"),
+        (DnsStatus::Resolved, "resolved"),
+    ] {
+        row.dns_status = Some(status);
+        assert_eq!(status.as_str(), name);
+        assert_eq!(
+            serde_json::to_value(&row).unwrap(),
+            serde_json::json!({"fuzzer": "addition", "domain": "a.test", "dns_status": name})
+        );
+    }
 }

@@ -17,9 +17,7 @@ use super::{Exit, Output};
 use crate::format::{CliStyle, Format};
 use crate::fuzzer::Permutation;
 use crate::run::{Error, Options, Validated, registration, select_rows};
-use crate::scanner::{
-    CancelToken, Progress, ScanCallbacks, ScanReport, Scanner, fill_registration_debug,
-};
+use crate::scanner::{CancelToken, Progress, ScanCallbacks, ScanReport, fill_registration_debug};
 use std::io::Write;
 use std::sync::Mutex;
 use std::sync::mpsc::{self, RecvTimeoutError, Sender};
@@ -223,8 +221,7 @@ impl ScanRun<'_> {
 
         // Built first: its errors (no resolvers, a bad nameserver) come
         // before any terminal output, as upstream's do.
-        let (url, geoip, suffixes) = validated.into_scan_parts();
-        let scanner = Scanner::with_geoip(o.scan.clone(), &url, geoip).map_err(Error::Scan)?;
+        let scanner = validated.scanner(o.scan.clone()).map_err(Error::Scan)?;
         if tty {
             self.print(out, &banner(random_colour()))?;
         }
@@ -251,11 +248,10 @@ impl ScanRun<'_> {
                 let on_debug = |m: &str| {
                     let _ = tx.send(Event::Debug(m.to_string()));
                 };
-                let callbacks = ScanCallbacks {
-                    on_row: None,
-                    on_progress: Some(&mut on_progress),
-                    on_debug: self.debug.then_some(&on_debug as &(dyn Fn(&str) + Sync)),
-                };
+                let mut callbacks = ScanCallbacks::new().on_progress(&mut on_progress);
+                if self.debug {
+                    callbacks = callbacks.on_debug(&on_debug);
+                }
                 scanner.scan(&mut rows, cancel, callbacks)
             },
             |event| match event {
@@ -285,7 +281,7 @@ impl ScanRun<'_> {
 
         let mut rows = select_rows(&rows, o);
         if o.whois {
-            let reg = registration(o, suffixes);
+            let reg = registration(o, validated.shared_suffixes());
             let lookups = rows.iter().filter(|r| r.is_registered()).count();
             let mut done = 0;
             pump(

@@ -23,6 +23,7 @@
 
 use super::transport::{self, NsAddr, TransportError};
 use super::wire::{RRset, merge_rrsets, rdata_to_text};
+use crate::py::{self, py_int};
 use crate::scanner::net::{self, WaitError};
 use crate::scanner::{CancelToken, ScanError};
 use hickory_proto::op::{Edns, Message, MessageType, OpCode, Query};
@@ -823,7 +824,7 @@ pub fn parse_resolv_conf(text: &str) -> Result<ResolvConf, ScanError> {
         if line.is_empty() || line.starts_with('#') || line.starts_with(';') {
             continue;
         }
-        let tokens = py_split(line);
+        let tokens = py::split(line);
         // Any line containing less than 2 tokens is malformed.
         if tokens.len() < 2 {
             continue;
@@ -851,6 +852,9 @@ pub fn parse_resolv_conf(text: &str) -> Result<ResolvConf, ScanError> {
                     } else if *opt == "edns0" {
                         conf.edns0 = true;
                     } else if opt.contains("timeout") {
+                        // Python's int() has no bound; here a value past
+                        // i64 saturates (for ndots too). Nothing reads
+                        // either: upstream overrides both.
                         if let Some(n) = opt.split(':').nth(1).and_then(py_int) {
                             conf.timeout = Some(n);
                         }
@@ -877,30 +881,6 @@ fn check_name(text: &str) -> Result<(), ScanError> {
         return Err(ScanError::NoResolvers);
     }
     Ok(())
-}
-
-/// Python `str.split()`: Unicode whitespace plus the separators
-/// U+001C-U+001F, which `char::is_whitespace` leaves out.
-fn py_split(line: &str) -> Vec<&str> {
-    line.split(|c: char| c.is_whitespace() || ('\u{1c}'..='\u{1f}').contains(&c))
-        .filter(|t| !t.is_empty())
-        .collect()
-}
-
-/// Python `int(text)` for ASCII decimal text: optional sign, digits with
-/// single underscores between them.
-fn py_int(text: &str) -> Option<i64> {
-    let digits = text.strip_prefix(['+', '-']).unwrap_or(text);
-    let ok = !digits.is_empty()
-        && !digits.starts_with('_')
-        && !digits.ends_with('_')
-        && !digits.contains("__")
-        && digits.chars().all(|c| c.is_ascii_digit() || c == '_');
-    if !ok {
-        return None;
-    }
-    let value: i64 = digits.replace('_', "").parse().ok()?;
-    Some(if text.starts_with('-') { -value } else { value })
 }
 
 /// `_enrich_nameservers` for one text entry (L1187-1220): an IP address

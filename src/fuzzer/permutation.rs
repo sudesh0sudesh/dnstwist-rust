@@ -11,8 +11,16 @@ use crate::idna;
 /// `NxDomain`, `NoData`, `Timeout`, `ServFail` that any of its lookups
 /// ended with. Lookups the pipeline skips (A/AAAA after an NXDOMAIN on
 /// NS, MX when NS gave nothing) do not count.
+///
+/// With the `serde` feature it serializes as its [`as_str`](Self::as_str)
+/// name.
 #[non_exhaustive]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[cfg_attr(
+    feature = "serde",
+    derive(serde::Serialize),
+    serde(rename_all = "snake_case")
+)]
 pub enum DnsStatus {
     /// Some `dns_*` field holds a real answer.
     Resolved,
@@ -70,8 +78,9 @@ impl DnsStatus {
 /// apart from an empty result.
 ///
 /// With the `serde` feature, `Permutation` is `Serialize` as upstream's
-/// dict: the field names as here, absent (`None`) fields left out, and no
-/// `dns_status`. Key order follows the struct, not upstream's sorted
+/// dict: the field names as here and absent (`None`) fields left out.
+/// `dns_status`, which upstream does not have, is left out too unless set
+/// (never with `strict_parity`). Key order follows the struct, not upstream's sorted
 /// `json.dumps`; [`Format::json`](crate::Format::json) remains the
 /// byte-exact rendering.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -125,7 +134,7 @@ pub struct Permutation {
     /// scan, with `strict_parity`, or when processing the row failed. Not
     /// an upstream field: it does not count for
     /// [`is_registered`](Self::is_registered).
-    #[cfg_attr(feature = "serde", serde(skip))]
+    #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none"))]
     pub dns_status: Option<DnsStatus>,
 }
 
