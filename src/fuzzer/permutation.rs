@@ -69,6 +69,9 @@ impl PartialOrd for Permutation {
     }
 }
 
+/// Orders by `sort_key()` only. This is a display-order key, not equality:
+/// two permutations that compare `Equal` may differ in other fields, so never
+/// use `Permutation` in a `BTreeSet`/`BTreeMap` or dedup by `Ord`.
 impl Ord for Permutation {
     fn cmp(&self, other: &Self) -> Ordering {
         self.sort_key().cmp(&other.sort_key())
@@ -108,6 +111,9 @@ pub fn permutations(
             x.domain = d;
         }
     }
-    out.sort();
+    out.sort_by_cached_key(|p| {
+        let (fuzzer, second) = p.sort_key();
+        (fuzzer.to_string(), second)
+    });
     out
 }
