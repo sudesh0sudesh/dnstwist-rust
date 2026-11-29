@@ -1,19 +1,322 @@
-//! A port of upstream's `UrlOpener` (L274-316).
+//! A port of upstream's `UrlOpener` (L274-316): [`fetch_page`].
 //!
-//! - [`client`]: one `urllib.request.urlopen` exchange ([`http_get`]), on
-//!   a port of `http.client` ([`response`]) over plain or TLS connections
-//!   ([`wire`]).
-//! - Here: the two pieces that need no network, the meta-refresh pattern
-//!   (L297) and `_normalize` (L305-316). Both regular expressions are
-//!   hand-written matchers with Python `re`'s leftmost-first, backtracking
-//!   semantics.
+//! - [`client`]: one `urllib.request.urlopen` exchange ([`http_open`],
+//!   [`http_get`]), on a port of `http.client` ([`response`]) over plain or
+//!   TLS connections ([`wire`]).
+//! - Here: the opener around it, as CPython 3.12.16 builds it for
+//!   `urlopen(request, timeout=..., context=...)`: `ProxyHandler` per hop,
+//!   `HTTPRedirectHandler`, `HTTPErrorProcessor` and
+//!   `HTTPDefaultErrorHandler`; then `UrlOpener`'s gzip step ([`gzip`]),
+//!   its meta refresh (L295-303) and `_normalize` (L305-316). Both regular
+//!   expressions are hand-written matchers with Python `re`'s
+//!   leftmost-first, backtracking semantics.
+//!
+//! Differences (deviations 7, 21 and 22): at most 8 meta refreshes; every
+//! hop of a `guarded` fetch is SSRF-checked; `ftp:` and non-ASCII hosts
+//! are refused; the body and the gzip output are capped.
 
 mod client;
+mod gzip;
 mod response;
 mod wire;
 
+use super::CancelToken;
+use super::options::TestHooks;
+use super::proxy::Proxies;
 use super::py_word::{caseless_eq, is_word};
+use crate::py::py_lower;
+use crate::url::{quote_latin1, urljoin, urlparse, urlunparse};
 pub use client::{FetchError, Hop, OpenResponse, Response, http_get, http_open};
+use response::BODY_CAP;
+use std::sync::Arc;
+use std::time::Duration;
+
+/// The options of one page fetch: upstream's `UrlOpener` arguments.
+#[non_exhaustive]
+#[derive(Clone, Debug)]
+pub struct FetchOptions {
+    /// Each socket operation's timeout, as Python's socket timeout
+    /// (`REQUEST_TIMEOUT_HTTP`); each hop also ends at 4 x this
+    /// (deviation 4).
+    pub timeout: Duration,
+    /// The `User-Agent` header.
+    pub useragent: String,
+    /// Verify the server's certificate: true for the reference page,
+    /// false for candidates (`_create_unverified_context`).
+    pub verify: bool,
+    /// Refuse non-public addresses on every hop (deviation 21): true for
+    /// candidates unless `allow_private_targets` is set, false for the
+    /// reference page.
+    pub guarded: bool,
+    /// `getproxies()` and `proxy_bypass()`.
+    pub(crate) proxies: Arc<Proxies>,
+    pub(crate) hooks: TestHooks,
+}
+
+impl FetchOptions {
+    /// Options with the system's proxies, read now (`getproxies()`: the
+    /// `*_proxy` environment, else on macOS `scutil --proxy`).
+    pub fn new(
+        timeout: Duration,
+        useragent: impl Into<String>,
+        verify: bool,
+        guarded: bool,
+    ) -> FetchOptions {
+        let hooks = TestHooks::default();
+        FetchOptions {
+            timeout,
+            useragent: useragent.into(),
+            verify,
+            guarded,
+            proxies: Arc::new(Proxies::system(&hooks)),
+            hooks,
+        }
+    }
+}
+
+/// [`FetchOptions`] with the given proxies and test hooks (tests only).
+pub fn fetch_options(
+    timeout: Duration,
+    useragent: &str,
+    verify: bool,
+    guarded: bool,
+    proxies: Proxies,
+    hooks: TestHooks,
+) -> FetchOptions {
+    FetchOptions {
+        timeout,
+        useragent: useragent.to_string(),
+        verify,
+        guarded,
+        proxies: Arc::new(proxies),
+        hooks,
+    }
+}
+
+/// A fetched page: the `UrlOpener` attributes upstream uses.
+#[non_exhaustive]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Page {
+    /// `r.url` of the last request (after redirects and meta refreshes),
+    /// with its fragment.
+    pub url: String,
+    /// `r.code` of the last request.
+    pub code: u16,
+    /// The body, gzip-decompressed when it starts with gzip's magic.
+    pub content: Vec<u8>,
+    /// `_normalize()` of `content`.
+    pub normalized_content: Vec<u8>,
+}
+
+/// Upstream follows meta refreshes without limit; the port follows at
+/// most 8 (deviation 7), so a page fetches at most 9 URLs.
+const MAX_META_REFRESHES: usize = 8;
+
+/// `UrlOpener`'s gzip test (L293).
+const GZIP_MAGIC: &[u8] = b"\x1f\x8b\x08";
+
+/// `string.punctuation`: what `http_error_302` leaves unquoted.
+const PUNCTUATION: &str = "!\"#$%&'()*+,-./:;<=>?@[\\]^_`{|}~";
+
+/// `HTTPRedirectHandler.max_repeats`, `.max_redirections` and `.inf_msg`.
+const MAX_REPEATS: u32 = 4;
+const MAX_REDIRECTIONS: usize = 10;
+const INF_MSG: &str = "The HTTP server returned a redirect error that would lead to an infinite \
+                       loop.\nThe last 30x error message was:\n";
+
+/// `UrlOpener(url, timeout=opts.timeout, headers={'user-agent':
+/// opts.useragent}, verify=opts.verify)`: the page at `url`, after urllib's
+/// redirects, gzip and meta refreshes. `Display` of the error is the
+/// `str(e)` upstream logs.
+pub fn fetch_page(
+    url: &str,
+    opts: &FetchOptions,
+    cancel: &CancelToken,
+) -> Result<Page, FetchError> {
+    let headers = opener_headers(&opts.useragent);
+    let mut url = url.to_string();
+    let mut refreshes = 0;
+    loop {
+        let (final_url, code, body) = urlopen(&url, &headers, opts, cancel)?;
+        let content = if body.starts_with(GZIP_MAGIC) {
+            gzip::decompress(&body, BODY_CAP)?
+        } else {
+            body
+        };
+        // `if 64 < len(self.content) < 1024:`, then a new `__init__` with
+        // the same headers and `verify`
+        if refreshes < MAX_META_REFRESHES
+            && (65..1024).contains(&content.len())
+            && let Some(next) = meta_refresh_url(&content)
+        {
+            url = next;
+            refreshes += 1;
+            continue;
+        }
+        let normalized_content = normalize(&content);
+        return Ok(Page {
+            url: final_url,
+            code,
+            content,
+            normalized_content,
+        });
+    }
+}
+
+/// `gzip.decompress(data)` within the 16 MiB cap (tests only).
+pub fn gzip_decompress(data: &[u8]) -> Result<Vec<u8>, FetchError> {
+    gzip::decompress(data, BODY_CAP)
+}
+
+/// `http_headers` (L276-283) for `headers={'user-agent': useragent}`.
+fn opener_headers(useragent: &str) -> Vec<(String, String)> {
+    [
+        (
+            "accept",
+            "text/html,application/xhtml+xml,application/xml;q=0.9",
+        ),
+        ("accept-encoding", "gzip,identity"),
+        ("accept-language", "en-GB,en-US;q=0.9,en;q=0.8"),
+        ("user-agent", useragent),
+    ]
+    .iter()
+    .map(|(k, v)| (k.to_string(), v.to_string()))
+    .collect()
+}
+
+/// `urlopen(Request(url, headers=headers))`: `r.url`, `r.code` and
+/// `r.read()` of the 2xx response it ends at.
+fn urlopen(
+    url: &str,
+    headers: &[(String, String)],
+    opts: &FetchOptions,
+    cancel: &CancelToken,
+) -> Result<(String, u16, Vec<u8>), FetchError> {
+    let mut url = url.to_string();
+    let mut headers = headers.to_vec();
+    // `req.redirect_dict`, in insertion order; absent until a redirect
+    let mut visited: Option<Vec<(String, u32)>> = None;
+    loop {
+        if cancel.is_cancelled() {
+            return Err(FetchError::Cancelled);
+        }
+        let open = open_hop(&url, headers, opts, cancel)?;
+        // `HTTPErrorProcessor`: anything but 2xx goes to the error handlers
+        if (200..300).contains(&open.code) {
+            let (r_url, code) = (open.url.clone(), open.code);
+            return Ok((r_url, code, open.read_body()?));
+        }
+        let Some(next) = redirect(&open, &mut visited)? else {
+            // `HTTPDefaultErrorHandler`, without reading the body
+            return Err(FetchError::Http {
+                code: open.code,
+                msg: open.reason.clone(),
+            });
+        };
+        // `fp.read()`, then `self.parent.open(new)`
+        open.read_body()?;
+        url = next.url;
+        headers = next.headers;
+    }
+}
+
+/// One request: `ProxyHandler` picks the proxy for its URL, then
+/// `HTTPHandler`/`HTTPSHandler` opens it. `ftp:` is refused (deviation 22).
+fn open_hop(
+    url: &str,
+    headers: Vec<(String, String)>,
+    opts: &FetchOptions,
+    cancel: &CancelToken,
+) -> Result<OpenResponse, FetchError> {
+    let (scheme, host) = client::scheme_and_host(url)?;
+    if scheme == "ftp" {
+        return Err(FetchError::Url("ftp not supported".to_string()));
+    }
+    let proxy = opts
+        .proxies
+        .for_url(&scheme, host.as_deref().unwrap_or(""))
+        .map(str::to_string);
+    let hop = Hop {
+        url: url.to_string(),
+        headers,
+        verify: opts.verify,
+        guarded: opts.guarded,
+        proxy,
+    };
+    http_open(&hop, opts.timeout, &opts.hooks, cancel)
+}
+
+/// The request a redirect leads to.
+struct Redirect {
+    url: String,
+    headers: Vec<(String, String)>,
+}
+
+/// `HTTPRedirectHandler.http_error_302` (also 301, 303, 307 and 308) and
+/// `redirect_request`, for a GET. `None`: the handler declines (another
+/// status, or no `Location`/`URI`), so the default handler raises
+/// `HTTPError` with the server's reason.
+fn redirect(
+    open: &OpenResponse,
+    visited: &mut Option<Vec<(String, u32)>>,
+) -> Result<Option<Redirect>, FetchError> {
+    let (code, msg) = (open.code, open.reason.as_str());
+    if !matches!(code, 301 | 302 | 303 | 307 | 308) {
+        return Ok(None);
+    }
+    let Some(location) = open.header("location").or_else(|| open.header("uri")) else {
+        return Ok(None);
+    };
+    let mut parts = urlparse(location, "").map_err(FetchError::Raw)?;
+    if !matches!(parts.scheme.as_str(), "http" | "https" | "ftp" | "") {
+        return Err(FetchError::Http {
+            code,
+            msg: format!("{msg} - Redirection to url '{location}' is not allowed"),
+        });
+    }
+    if parts.path.is_empty() && !parts.netloc.is_empty() {
+        parts.path = "/".to_string();
+    }
+    let newurl = quote_latin1(&urlunparse(&parts), PUNCTUATION).map_err(FetchError::Raw)?;
+    let newurl = urljoin(&open.url, &newurl).map_err(FetchError::Raw)?;
+
+    // `redirect_request`
+    let target = newurl.replace(' ', "%20");
+    let headers = open
+        .request_headers
+        .iter()
+        .filter(|(k, _)| !matches!(py_lower(k).as_str(), "content-length" | "content-type"))
+        .cloned()
+        .collect();
+    // `Request(newurl, ...)` raises here when the URL has no type
+    client::scheme_and_host(&target)?;
+
+    // loop detection
+    let visited = match visited {
+        Some(visited) => {
+            let repeats = visited
+                .iter()
+                .find(|(u, _)| *u == newurl)
+                .map_or(0, |(_, n)| *n);
+            if repeats >= MAX_REPEATS || visited.len() >= MAX_REDIRECTIONS {
+                return Err(FetchError::Http {
+                    code,
+                    msg: format!("{INF_MSG}{msg}"),
+                });
+            }
+            visited
+        }
+        None => visited.insert(Vec::new()),
+    };
+    match visited.iter_mut().find(|(u, _)| *u == newurl) {
+        Some((_, n)) => *n += 1,
+        None => visited.push((newurl, 1)),
+    }
+    Ok(Some(Redirect {
+        url: target,
+        headers,
+    }))
+}
 
 /// `bytes.split()` whitespace: `Py_ISSPACE`, so not `\x1c`-`\x1f`, which
 /// `str.split()` would split on.

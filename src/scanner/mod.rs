@@ -5,7 +5,8 @@
 //! - `geoip`: GeoIP country lookups;
 //! - `registration`: RDAP and WHOIS for `-w` (deviations 6, 7);
 //! - `health`: DNS health handling (deviation 20);
-//! - `http`: the `UrlOpener` port (page normalisation, meta refresh);
+//! - `http`: the `UrlOpener` port (`fetch_page`: urllib's redirects, gzip,
+//!   meta refresh, normalisation);
 //! - `lsh`: the ssdeep and TLSH page digests for `--lsh`;
 //! - `phash`: the screenshot pHash and its score for `--phash`;
 //! - `proxy`: urllib's `getproxies()`/`proxy_bypass()` and the macOS
@@ -70,7 +71,7 @@ pub(crate) mod py_word;
 pub(crate) mod registration;
 
 pub use geoip::default_geoip_path;
-pub use http::FetchError;
+pub use http::{FetchError, FetchOptions, Page, fetch_page};
 pub use lsh::{ssdeep_compare, ssdeep_hash, tlsh_diff, tlsh_hash, tlsh_score};
 pub use options::{ScanOptions, Tunables};
 pub use phash::{PHash, PhashError};

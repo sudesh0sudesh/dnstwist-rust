@@ -17,6 +17,12 @@ path = "src/main.rs"
 [dependencies]
 # TLSH as py-tlsh 5.0.0 computes it (128 buckets, 1-byte checksum); no SIMD.
 fast-tlsh = { version = "0.1.10", default-features = false, features = ["easy-functions", "opt-default"] }
+# The page fetch's `gzip.decompress` (raw inflate and CRC-32). The zlib-rs
+# backend is a port of zlib, so corrupt data fails where and with the
+# message zlib's does (`invalid block type`, ...); miniz_oxide (the
+# `rust_backend` that png turns on) gives no message. A zlib backend
+# selected anywhere in the tree replaces miniz_oxide for every user.
+flate2 = { version = "1.1.11", default-features = false, features = ["zlib-rs"] }
 getrandom = "0.4"
 hickory-proto = { version = "0.26.4", default-features = false, features = ["std"] }
 # PNG decoding for the pHash (png only; Pillow's resampling is reimplemented

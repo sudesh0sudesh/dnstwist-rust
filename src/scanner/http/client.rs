@@ -102,6 +102,12 @@ pub struct OpenResponse {
     pub reason: String,
     /// The headers in order.
     pub headers: Vec<(String, String)>,
+    /// `req.full_url`: the request URL, with its fragment (`r.url`).
+    pub(crate) url: String,
+    /// `req.headers` after `ProxyHandler` (capitalised names, a
+    /// `Proxy-authorization` it added included): what
+    /// `HTTPRedirectHandler.redirect_request` copies to the next request.
+    pub(crate) request_headers: Vec<(String, String)>,
     wire: Wire,
     framing: Framing,
 }
@@ -189,6 +195,14 @@ pub fn http_open(
         cancel,
     };
     conn.do_open(&req)
+}
+
+/// `req.type` and `req.host` of `urllib.request.Request(url)` (the host
+/// unquoted, with its port; `None` without a `//` part), or the error its
+/// constructor raises. `ProxyHandler` picks the proxy with these.
+pub(crate) fn scheme_and_host(url: &str) -> Result<(String, Option<String>), FetchError> {
+    let req = Request::new(url)?;
+    Ok((req.scheme, req.host))
 }
 
 /// `ValueError`, `InvalidURL`, an encoding error...: raised as is.
@@ -719,6 +733,8 @@ impl Connection<'_> {
             code: head.status.code,
             reason: head.status.reason,
             headers: head.headers,
+            url: req.full_url(),
+            request_headers: req.headers.clone(),
             wire,
             framing: head.framing,
         })

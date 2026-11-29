@@ -25,9 +25,10 @@ pub use run::{
     Error, Options, Prepared, RunOutput, Validated, run, validate_post_output, validate_pre_output,
 };
 pub use scanner::{
-    CancelToken, FetchError, MAX_WHOIS_AT_ONCE, PHash, PhashError, Progress, Registration,
-    ScanCallbacks, ScanError, ScanOptions, ScanReport, Scanner, Tunables, default_geoip_path,
-    fill_registration, ssdeep_compare, ssdeep_hash, tlsh_diff, tlsh_hash, tlsh_score,
+    CancelToken, FetchError, FetchOptions, MAX_WHOIS_AT_ONCE, PHash, Page, PhashError, Progress,
+    Registration, ScanCallbacks, ScanError, ScanOptions, ScanReport, Scanner, Tunables,
+    default_geoip_path, fetch_page, fill_registration, ssdeep_compare, ssdeep_hash, tlsh_diff,
+    tlsh_hash, tlsh_score,
 };
 pub use tld::{DomainParts, SuffixList, domain_tld, domain_tld_with};
 pub use url::{Url, UrlError, valid_fqdn};
@@ -46,7 +47,8 @@ pub mod testing {
     };
     pub use crate::scanner::dns::wire::{RRset, merge_rrsets, name_to_text, rdata_to_text};
     pub use crate::scanner::http::{
-        FetchError, Hop, OpenResponse, Response, http_get, http_open, meta_refresh_url, normalize,
+        FetchError, Hop, OpenResponse, Response, fetch_options, gzip_decompress, http_get,
+        http_open, meta_refresh_url, normalize,
     };
     pub use crate::scanner::net::connect as net_connect;
     pub use crate::scanner::options::TestHooks;
@@ -78,6 +80,8 @@ const _: () = {
     send_sync::<PHash>();
     send_sync::<PhashError>();
     send_sync::<FetchError>();
+    send_sync::<FetchOptions>();
+    send_sync::<Page>();
     send_sync::<Progress>();
     send_sync::<Permutation>();
     send_sync::<DnsStatus>();

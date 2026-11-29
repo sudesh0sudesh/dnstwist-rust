@@ -4,6 +4,7 @@
 //! Python 3.12's `urllib.parse.urlparse` that it relies on.
 
 use crate::idna::{decode, encode, py_lower};
+use crate::py::{encode_error, py_repr};
 use unicode_normalization::UnicodeNormalization;
 
 /// A parsed domain or URL (upstream `UrlParser`).
@@ -58,12 +59,9 @@ fn is_c0_or_space(c: char) -> bool {
     c <= ' '
 }
 
-fn is_scheme_char(c: char) -> bool {
-    c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.')
-}
-
-/// `urllib.parse._checknetloc`: reject netlocs that gain delimiters under NFKC.
-fn check_netloc(netloc: &str) -> Result<(), UrlError> {
+/// `urllib.parse._checknetloc`: a netloc that gains a delimiter under
+/// NFKC raises `ValueError`.
+fn check_netloc(netloc: &str) -> Result<(), String> {
     if netloc.is_empty() || netloc.is_ascii() {
         return Ok(());
     }
@@ -76,7 +74,9 @@ fn check_netloc(netloc: &str) -> Result<(), UrlError> {
         return Ok(());
     }
     if n2.chars().any(|c| matches!(c, '/' | '?' | '#' | '@' | ':')) {
-        return Err(UrlError::InvalidDomain);
+        return Err(format!(
+            "netloc '{netloc}' contains invalid characters under NFKC normalization"
+        ));
     }
     Ok(())
 }
@@ -95,36 +95,328 @@ fn host_info(netloc: &str) -> (&str, Option<&str>) {
     (host, if port.is_empty() { None } else { Some(port) })
 }
 
-/// `_check_bracketed_netloc` plus `_check_bracketed_host`. Only IPvFuture
-/// hosts can pass; IP literals always fail later (colons are not IDNA).
-fn check_bracketed(netloc: &str) -> Result<(), UrlError> {
+const INVALID_IPV6_URL: &str = "Invalid IPv6 URL";
+
+/// `_check_bracketed_netloc`.
+fn check_bracketed_netloc(netloc: &str) -> Result<(), String> {
     let hostinfo = netloc.rsplit_once('@').map_or(netloc, |(_, h)| h);
     let host = if let Some((before, bracketed)) = hostinfo.split_once('[') {
         if !before.is_empty() {
-            return Err(UrlError::InvalidDomain);
+            return Err(INVALID_IPV6_URL.to_string());
         }
         let (host, rest) = bracketed.split_once(']').unwrap_or((bracketed, ""));
         if !rest.is_empty() && !rest.starts_with(':') {
-            return Err(UrlError::InvalidDomain);
+            return Err(INVALID_IPV6_URL.to_string());
         }
         host
     } else {
         hostinfo.split_once(':').map_or(hostinfo, |(h, _)| h)
     };
-    // `\Av[a-fA-F0-9]+\..+\Z`; any other host is an IP address check that
-    // either raises or yields a colon-bearing/IPv4 host that cannot validate.
-    let ok = host.strip_prefix('v').is_some_and(|r| {
+    check_bracketed_host(host)
+}
+
+/// `_check_bracketed_host`: an IPvFuture literal (`\Av[a-fA-F0-9]+\..+\Z`)
+/// or an IPv6 address (`ipaddress.ip_address`, with an optional
+/// `%scope`).
+fn check_bracketed_host(host: &str) -> Result<(), String> {
+    if let Some(r) = host.strip_prefix('v') {
         let hex = r.chars().take_while(char::is_ascii_hexdigit).count();
-        hex > 0
+        let ok = hex > 0
             && r[hex..]
                 .strip_prefix('.')
-                .is_some_and(|tail| !tail.is_empty() && !tail.contains('\n'))
-    });
-    if ok {
-        Ok(())
-    } else {
-        Err(UrlError::InvalidDomain)
+                .is_some_and(|tail| !tail.is_empty() && !tail.contains('\n'));
+        return if ok {
+            Ok(())
+        } else {
+            Err("IPvFuture address is invalid".to_string())
+        };
     }
+    if host.parse::<std::net::Ipv4Addr>().is_ok() {
+        return Err("An IPv4 address cannot be in brackets".to_string());
+    }
+    let (addr, scope) = match host.split_once('%') {
+        Some((a, s)) => (a, Some(s)),
+        None => (host, None),
+    };
+    let scope_ok = scope.is_none_or(|s| !s.is_empty() && !s.contains('%'));
+    if scope_ok && addr.parse::<std::net::Ipv6Addr>().is_ok() {
+        return Ok(());
+    }
+    Err(format!(
+        "{} does not appear to be an IPv4 or IPv6 address",
+        py_repr(host)
+    ))
+}
+
+/// The six fields of `urllib.parse.ParseResult` (`params` is empty for a
+/// `urlsplit` result).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct UrlParts {
+    pub(crate) scheme: String,
+    pub(crate) netloc: String,
+    pub(crate) path: String,
+    pub(crate) params: String,
+    pub(crate) query: String,
+    pub(crate) fragment: String,
+}
+
+/// `urllib.parse.scheme_chars`.
+fn is_scheme_char(c: char) -> bool {
+    c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.')
+}
+
+/// `urllib.parse.urlsplit(url, scheme)` (Python 3.12.16, fragments
+/// allowed). `Err` is the `ValueError` text.
+pub(crate) fn urlsplit(url: &str, scheme: &str) -> Result<UrlParts, String> {
+    let unsafe_byte = |c: &char| !matches!(c, '\t' | '\r' | '\n');
+    let url: String = url
+        .trim_start_matches(is_c0_or_space)
+        .chars()
+        .filter(unsafe_byte)
+        .collect();
+    let mut scheme: String = scheme
+        .trim_matches(is_c0_or_space)
+        .chars()
+        .filter(unsafe_byte)
+        .collect();
+    let mut url = url.as_str();
+    if let Some(i) = url.find(':')
+        && i > 0
+        && url.starts_with(|c: char| c.is_ascii_alphabetic())
+        && url[..i].chars().all(is_scheme_char)
+    {
+        scheme = url[..i].to_ascii_lowercase();
+        url = &url[i + 1..];
+    }
+    let mut netloc = "";
+    if let Some(rest) = url.strip_prefix("//") {
+        let end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+        netloc = &rest[..end];
+        url = &rest[end..];
+        let (open, close) = (netloc.contains('['), netloc.contains(']'));
+        if open != close {
+            return Err(INVALID_IPV6_URL.to_string());
+        }
+        if open && close {
+            check_bracketed_netloc(netloc)?;
+        }
+    }
+    let mut fragment = "";
+    if let Some((u, f)) = url.split_once('#') {
+        url = u;
+        fragment = f;
+    }
+    let mut query = "";
+    if let Some((u, q)) = url.split_once('?') {
+        url = u;
+        query = q;
+    }
+    check_netloc(netloc)?;
+    Ok(UrlParts {
+        scheme,
+        netloc: netloc.to_string(),
+        path: url.to_string(),
+        params: String::new(),
+        query: query.to_string(),
+        fragment: fragment.to_string(),
+    })
+}
+
+/// `urllib.parse.uses_params`.
+const USES_PARAMS: [&str; 16] = [
+    "", "ftp", "hdl", "prospero", "http", "imap", "https", "shttp", "rtsp", "rtsps", "rtspu",
+    "sip", "sips", "mms", "sftp", "tel",
+];
+
+/// `urllib.parse.uses_netloc`.
+const USES_NETLOC: [&str; 27] = [
+    "",
+    "ftp",
+    "http",
+    "gopher",
+    "nntp",
+    "telnet",
+    "imap",
+    "wais",
+    "file",
+    "mms",
+    "https",
+    "shttp",
+    "snews",
+    "prospero",
+    "rtsp",
+    "rtsps",
+    "rtspu",
+    "rsync",
+    "svn",
+    "svn+ssh",
+    "sftp",
+    "nfs",
+    "git",
+    "git+ssh",
+    "ws",
+    "wss",
+    "itms-services",
+];
+
+/// `urllib.parse.uses_relative`.
+const USES_RELATIVE: [&str; 20] = [
+    "", "ftp", "http", "gopher", "nntp", "imap", "wais", "file", "https", "shttp", "mms",
+    "prospero", "rtsp", "rtsps", "rtspu", "sftp", "svn", "svn+ssh", "ws", "wss",
+];
+
+/// `urllib.parse._splitparams`: `;params` of the last path segment.
+fn split_params(path: &str) -> (&str, &str) {
+    let i = match path.rfind('/') {
+        Some(slash) => match path[slash..].find(';') {
+            Some(i) => slash + i,
+            None => return (path, ""),
+        },
+        None => path.find(';').unwrap_or(path.len()),
+    };
+    match path.get(i + 1..) {
+        Some(params) => (&path[..i], params),
+        None => (path, ""),
+    }
+}
+
+/// `urllib.parse.urlparse(url, scheme)`.
+pub(crate) fn urlparse(url: &str, scheme: &str) -> Result<UrlParts, String> {
+    let mut parts = urlsplit(url, scheme)?;
+    if USES_PARAMS.contains(&parts.scheme.as_str()) && parts.path.contains(';') {
+        let (path, params) = split_params(&parts.path);
+        let (path, params) = (path.to_string(), params.to_string());
+        parts.path = path;
+        parts.params = params;
+    }
+    Ok(parts)
+}
+
+/// `urllib.parse.urlunparse` (and `urlunsplit` under it).
+pub(crate) fn urlunparse(parts: &UrlParts) -> String {
+    let mut url = if parts.params.is_empty() {
+        parts.path.clone()
+    } else {
+        format!("{};{}", parts.path, parts.params)
+    };
+    if !parts.netloc.is_empty() {
+        if !url.is_empty() && !url.starts_with('/') {
+            url.insert(0, '/');
+        }
+        url = format!("//{}{url}", parts.netloc);
+    } else if url.starts_with("//")
+        || (!parts.scheme.is_empty()
+            && USES_NETLOC.contains(&parts.scheme.as_str())
+            && (url.is_empty() || url.starts_with('/')))
+    {
+        url = format!("//{url}");
+    }
+    if !parts.scheme.is_empty() {
+        url = format!("{}:{url}", parts.scheme);
+    }
+    if !parts.query.is_empty() {
+        url = format!("{url}?{}", parts.query);
+    }
+    if !parts.fragment.is_empty() {
+        url = format!("{url}#{}", parts.fragment);
+    }
+    url
+}
+
+/// `urllib.parse.urljoin(base, url)`. `Err` is a `ValueError` text from
+/// parsing either URL.
+pub(crate) fn urljoin(base: &str, url: &str) -> Result<String, String> {
+    if base.is_empty() {
+        return Ok(url.to_string());
+    }
+    if url.is_empty() {
+        return Ok(base.to_string());
+    }
+    let b = urlparse(base, "")?;
+    let mut u = urlparse(url, &b.scheme)?;
+    if u.scheme != b.scheme || !USES_RELATIVE.contains(&u.scheme.as_str()) {
+        return Ok(url.to_string());
+    }
+    if USES_NETLOC.contains(&u.scheme.as_str()) {
+        if !u.netloc.is_empty() {
+            return Ok(urlunparse(&u));
+        }
+        u.netloc = b.netloc.clone();
+    }
+    if u.path.is_empty() && u.params.is_empty() {
+        u.path = b.path;
+        u.params = b.params;
+        if u.query.is_empty() {
+            u.query = b.query;
+        }
+        return Ok(urlunparse(&u));
+    }
+
+    let mut base_parts: Vec<&str> = b.path.split('/').collect();
+    if base_parts.last() != Some(&"") {
+        // the last item is not a directory
+        base_parts.pop();
+    }
+    let segments: Vec<&str> = if u.path.starts_with('/') {
+        u.path.split('/').collect()
+    } else {
+        let mut segments = base_parts;
+        segments.extend(u.path.split('/'));
+        // drop empty segments between the first and the last
+        let n = segments.len();
+        if n > 2 {
+            let (first, last) = (segments[0], segments[n - 1]);
+            let middle: Vec<&str> = segments[1..n - 1]
+                .iter()
+                .copied()
+                .filter(|s| !s.is_empty())
+                .collect();
+            segments = std::iter::once(first)
+                .chain(middle)
+                .chain(std::iter::once(last))
+                .collect();
+        }
+        segments
+    };
+    let mut resolved: Vec<&str> = Vec::new();
+    for seg in &segments {
+        match *seg {
+            ".." => {
+                resolved.pop();
+            }
+            "." => {}
+            seg => resolved.push(seg),
+        }
+    }
+    if matches!(segments.last(), Some(&".") | Some(&"..")) {
+        resolved.push("");
+    }
+    let joined = resolved.join("/");
+    u.path = if joined.is_empty() {
+        "/".to_string()
+    } else {
+        joined
+    };
+    Ok(urlunparse(&u))
+}
+
+/// `urllib.parse.quote(s, safe, encoding="iso-8859-1")`, as
+/// `HTTPRedirectHandler` calls it. `Err` is the `UnicodeEncodeError` text.
+pub(crate) fn quote_latin1(s: &str, safe: &str) -> Result<String, String> {
+    if let Some(e) = encode_error("latin-1", s, 256) {
+        return Err(e);
+    }
+    let always_safe = |c: u8| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'.' | b'-' | b'~');
+    let mut out = String::with_capacity(s.len());
+    for c in s.chars() {
+        let b = c as u32 as u8;
+        if b < 128 && (always_safe(b) || safe.contains(char::from(b))) {
+            out.push(char::from(b));
+        } else {
+            out.push_str(&format!("%{b:02X}"));
+        }
+    }
+    Ok(out)
 }
 
 /// Python `int(port)` with the 0-65535 range check of `SplitResult.port`.
@@ -159,63 +451,15 @@ impl Url {
             &prefixed
         };
 
-        // urlsplit
-        let stripped = raw.trim_start_matches(is_c0_or_space);
-        let cleaned: String = stripped
-            .chars()
-            .filter(|c| !matches!(c, '\t' | '\r' | '\n'))
-            .collect();
-        let mut url = cleaned.as_str();
-        let mut scheme = String::from("http");
-        if let Some(i) = url.find(':') {
-            let first = url.chars().next();
-            if i > 0
-                && first.is_some_and(|c| c.is_ascii_alphabetic())
-                && url[..i].chars().all(is_scheme_char)
-            {
-                scheme = url[..i].to_ascii_lowercase();
-                url = &url[i + 1..];
-            }
-        }
-        let mut netloc = "";
-        if let Some(rest) = url.strip_prefix("//") {
-            let end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
-            netloc = &rest[..end];
-            url = &rest[end..];
-            let (open, close) = (netloc.contains('['), netloc.contains(']'));
-            if open != close {
-                return Err(UrlError::InvalidDomain);
-            }
-            if open && close {
-                check_bracketed(netloc)?;
-            }
-        }
-        let mut fragment = "";
-        if let Some((u, f)) = url.split_once('#') {
-            url = u;
-            fragment = f;
-        }
-        let mut query = "";
-        if let Some((u, q)) = url.split_once('?') {
-            url = u;
-            query = q;
-        }
-        check_netloc(netloc)?;
-
+        let parts = urlsplit(raw, "http").map_err(|_| UrlError::InvalidDomain)?;
+        let netloc = parts.netloc.as_str();
         // urlparse: split ;params off the last segment (http/https/'' only,
         // and any other scheme is rejected below anyway).
-        let path = if url.contains(';') {
-            let from = url.rfind('/').unwrap_or(0);
-            match url[from..].find(';') {
-                Some(i) => &url[..from + i],
-                None => url,
-            }
-        } else {
-            url
-        };
+        let path = split_params(&parts.path).0;
+        let (query, fragment) = (parts.query.as_str(), parts.fragment.as_str());
 
         // UrlParser.__init__
-        let scheme = py_lower(&scheme);
+        let scheme = py_lower(&parts.scheme);
         if scheme != "http" && scheme != "https" {
             return Err(UrlError::InvalidScheme);
         }
@@ -304,4 +548,218 @@ pub fn valid_fqdn(s: &str) -> bool {
         len_in(l, 1, 63) && l.chars().all(is_label_char) && !l.starts_with('-') && !l.ends_with('-')
     }) && len_in(last, 2, 63)
         && last.chars().all(is_label_char)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // Every expected value below is CPython 3.12.16's (`urllib.parse`),
+    // printed by the reference venv.
+
+    #[test]
+    fn urljoin_like_cpython() {
+        let rfc = "http://a/b/c/d;p?q";
+        let cases: &[(&str, &str, &str)] = &[
+            (rfc, "g:h", "g:h"),
+            (rfc, "g", "http://a/b/c/g"),
+            (rfc, "./g", "http://a/b/c/g"),
+            (rfc, "g/", "http://a/b/c/g/"),
+            (rfc, "/g", "http://a/g"),
+            (rfc, "//g", "http://g"),
+            (rfc, "?y", "http://a/b/c/d;p?y"),
+            (rfc, "g?y", "http://a/b/c/g?y"),
+            (rfc, "#s", "http://a/b/c/d;p?q#s"),
+            (rfc, "g#s", "http://a/b/c/g#s"),
+            (rfc, ";x", "http://a/b/c/;x"),
+            (rfc, "g;x", "http://a/b/c/g;x"),
+            (rfc, "", "http://a/b/c/d;p?q"),
+            (rfc, ".", "http://a/b/c/"),
+            (rfc, "./", "http://a/b/c/"),
+            (rfc, "..", "http://a/b/"),
+            (rfc, "../", "http://a/b/"),
+            (rfc, "../g", "http://a/b/g"),
+            (rfc, "../..", "http://a/"),
+            (rfc, "../../g", "http://a/g"),
+            (rfc, "../../../g", "http://a/g"),
+            (rfc, "/./g", "http://a/g"),
+            (rfc, "/../g", "http://a/g"),
+            (rfc, "g.", "http://a/b/c/g."),
+            (rfc, "g/../h", "http://a/b/c/h"),
+            (rfc, "g;x=1/../y", "http://a/b/c/y"),
+            (rfc, "http:g", "http://a/b/c/g"),
+            (rfc, "https:g", "https:g"),
+            (
+                "http://www.example.test/a/b/c?x=1",
+                "../d/e?y=2",
+                "http://www.example.test/a/d/e?y=2",
+            ),
+            (
+                "http://www.example.test/",
+                "http://other.test/",
+                "http://other.test/",
+            ),
+            (
+                "http://www.example.test/next#x",
+                "#section-2",
+                "http://www.example.test/next#section-2",
+            ),
+            ("https://h/a", "ftp://f/x", "ftp://f/x"),
+            ("http://h/a//b", "c", "http://h/a/c"),
+            ("http://h", "x", "http://h/x"),
+            ("http://h/a", "//other.test", "http://other.test"),
+            ("http://h/a", "HTTP://Up/X", "http://Up/X"),
+            ("http://h/a/b/", "./../../../c", "http://h/c"),
+            ("http://h/a", "file:///etc/passwd", "file:///etc/passwd"),
+            ("http://h/a?q", "?", "http://h/a?q"),
+            ("http://h/a", "mailto:x@y", "mailto:x@y"),
+            ("http://h/a/", "%41", "http://h/a/%41"),
+            (
+                "http://h/",
+                "/a%20b/%E9t?q=1%202#frag%20ment",
+                "http://h/a%20b/%E9t?q=1%202#frag%20ment",
+            ),
+            ("", "x", "x"),
+            ("http://h/a", "[::1]", "http://h/[::1]"),
+            ("http://h/a", "http://[::1]:8/x", "http://[::1]:8/x"),
+        ];
+        for &(base, url, want) in cases {
+            assert_eq!(urljoin(base, url).as_deref(), Ok(want), "{base} + {url}");
+        }
+    }
+
+    #[test]
+    fn quote_like_redirect_handler() {
+        // quote(s, safe=string.punctuation, encoding="iso-8859-1")
+        let punctuation = "!\"#$%&'()*+,-./:;<=>?@[\\]^_`{|}~";
+        let cases: &[(&str, Result<&str, &str>)] = &[
+            (
+                "/a b/\u{e9}t\u{c3}\u{a9} %41?q=1 2&r=\u{ff}#frag ment",
+                Ok("/a%20b/%E9t%C3%A9%20%41?q=1%202&r=%FF#frag%20ment"),
+            ),
+            ("http://other.test", Ok("http://other.test")),
+            ("", Ok("")),
+            ("\u{0}\u{1f}\u{7f} ~_-.", Ok("%00%1F%7F%20~_-.")),
+            (punctuation, Ok(punctuation)),
+            (
+                "\u{20ac}",
+                Err(
+                    "'latin-1' codec can't encode character '\\u20ac' in position 0: ordinal not in range(256)",
+                ),
+            ),
+            (
+                "a\u{20ac}\u{20ac}b",
+                Err(
+                    "'latin-1' codec can't encode characters in position 1-2: ordinal not in range(256)",
+                ),
+            ),
+        ];
+        for &(s, want) in cases {
+            let got = quote_latin1(s, punctuation);
+            assert_eq!(got.as_deref().map_err(String::as_str), want, "{s:?}");
+        }
+    }
+
+    #[test]
+    fn urlparse_and_urlunparse_like_cpython() {
+        type Parsed<'a> = Result<([&'a str; 6], &'a str), &'a str>;
+        let cases: &[(&str, Parsed)] = &[
+            (
+                "http://other.test",
+                Ok((["http", "other.test", "", "", "", ""], "http://other.test")),
+            ),
+            ("//h", Ok((["", "h", "", "", "", ""], "//h"))),
+            ("/p;x?q#f", Ok((["", "", "/p", "x", "q", "f"], "/p;x?q#f"))),
+            (
+                "http://h/p;a;b/c;d?q#f",
+                Ok((
+                    ["http", "h", "/p;a;b/c", "d", "q", "f"],
+                    "http://h/p;a;b/c;d?q#f",
+                )),
+            ),
+            (
+                "HTTP://H:80/x",
+                Ok((["http", "H:80", "/x", "", "", ""], "http://H:80/x")),
+            ),
+            (
+                "  http://h/\t\nx",
+                Ok((["http", "h", "/x", "", "", ""], "http://h/x")),
+            ),
+            ("ftp://h/", Ok((["ftp", "h", "/", "", "", ""], "ftp://h/"))),
+            (
+                "file:///etc/passwd",
+                Ok((
+                    ["file", "", "/etc/passwd", "", "", ""],
+                    "file:///etc/passwd",
+                )),
+            ),
+            (
+                "mailto:a@b",
+                Ok((["mailto", "", "a@b", "", "", ""], "mailto:a@b")),
+            ),
+            ("x:y", Ok((["x", "", "y", "", "", ""], "x:y"))),
+            (
+                "1http://h",
+                Ok((["", "", "1http://h", "", "", ""], "1http://h")),
+            ),
+            (
+                "http://[::1]/",
+                Ok((["http", "[::1]", "/", "", "", ""], "http://[::1]/")),
+            ),
+            ("http://[::1/", Err("Invalid IPv6 URL")),
+            ("http://]h[/", Err("Invalid IPv6 URL")),
+            (
+                "http://[v1.x]/",
+                Ok((["http", "[v1.x]", "/", "", "", ""], "http://[v1.x]/")),
+            ),
+            (
+                "http://[1.2.3.4]/",
+                Err("An IPv4 address cannot be in brackets"),
+            ),
+            (
+                "http://[zz]/",
+                Err("'zz' does not appear to be an IPv4 or IPv6 address"),
+            ),
+            (
+                "http://h\u{2100}/",
+                Err("netloc 'h\u{2100}' contains invalid characters under NFKC normalization"),
+            ),
+            (
+                "http://a#b?c",
+                Ok((["http", "a", "", "", "", "b?c"], "http://a#b?c")),
+            ),
+            (
+                "g;x=1/../y",
+                Ok((["", "", "g;x=1/../y", "", "", ""], "g;x=1/../y")),
+            ),
+            (";x", Ok((["", "", "", "x", "", ""], ";x"))),
+            (
+                "http://h?q;x",
+                Ok((["http", "h", "", "", "q;x", ""], "http://h?q;x")),
+            ),
+            ("http:g", Ok((["http", "", "g", "", "", ""], "http:g"))),
+            ("h:80/x", Ok((["h", "", "80/x", "", "", ""], "h:80/x"))),
+        ];
+        for &(url, want) in cases {
+            let got = urlparse(url, "").map(|p| {
+                let fields = [
+                    p.scheme.clone(),
+                    p.netloc.clone(),
+                    p.path.clone(),
+                    p.params.clone(),
+                    p.query.clone(),
+                    p.fragment.clone(),
+                ];
+                (fields, urlunparse(&p))
+            });
+            match (got, want) {
+                (Ok((fields, unparsed)), Ok((want_fields, want_unparsed))) => {
+                    assert_eq!(fields, want_fields.map(str::to_string), "{url:?}");
+                    assert_eq!(unparsed, want_unparsed, "{url:?}");
+                }
+                (Err(e), Err(want)) => assert_eq!(e, want, "{url:?}"),
+                (got, want) => panic!("{url:?}: {got:?} != {want:?}"),
+            }
+        }
+    }
 }

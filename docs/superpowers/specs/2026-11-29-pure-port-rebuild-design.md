@@ -483,8 +483,10 @@ decisions where the Rust side needs a choice.
   - **Redirects and timeout.** Redirects are followed as urllib does,
     with timeout `REQUEST_TIMEOUT_HTTP`.
   - **Gzip** is detected by its magic bytes, not by header.
-  - **Meta-refresh** is followed when the body is 64-1024 bytes. The
-    recursion is capped at 8 hops (deviation 7).
+  - **Meta-refresh** is followed when the body is 65-1023 bytes
+    (`64 < len < 1024`). The recursion is capped at 8 refreshes, so at
+    most 9 fetches; the 9th page is returned even when it refreshes
+    again (deviation 7).
   - **Normalisation.** Port the regexes byte for byte, including their
     bugs: `url(.+)` is a regex group, and `(action|src|href)=".+"` is
     greedy.
@@ -799,11 +801,32 @@ Kept short and listed in the README:
     - **Proxies:** one proxy per hop, the one `ProxyHandler` picks for the
       URL. An `http` URL whose proxy URL is `https://` goes to that proxy
       over TLS, as upstream; upstream's handler would then also look up
-      an `https` proxy for the proxy itself, which the port does not.
+      an `https` proxy for the proxy itself, which the port does not. A
+      proxy URL that does not parse fails only the hops it is used for;
+      upstream's `ProxyHandler` parses it before the bypass check, so a
+      bypassed host fails too.
+    - **`ftp:`** redirects fail with `<urlopen error ftp not supported>`.
+      Upstream's `FTPHandler` (or an `ftp` proxy) would fetch them. Meta
+      refreshes are `http(s)` only, by upstream's pattern.
+    - **Gzip errors** are zlib's (flate2 on its zlib-rs backend, a port of
+      zlib): `Error -3 while decompressing data: <zlib's message>`, and
+      `gzip.decompress`'s own `EOFError` and `BadGzipFile` texts. Python
+      on macOS links Apple's libz, whose fast inflate path reports an
+      invalid literal/length or distance code as `invalid
+      literal/length/distance code`; stock zlib, and the port, name the
+      one that failed (`invalid literal/length code`, `invalid distance
+      code`). Past the 16 MiB output cap the fetch fails with `response
+      too large` even where Python would go on to a gzip error.
     - Everything else matches urllib byte for byte: request bytes,
       header casing and order, `Connection: close`, `Host`, proxy
       absolute-form and `CONNECT`, the server's own reason phrase in
-      `HTTP Error <code>: <reason>`, and raw `http.client` errors
+      `HTTP Error <code>: <reason>`, `HTTPRedirectHandler` (301, 302,
+      303, 307 and 308; `Location` before `URI`; the redirect URL
+      quoted and joined as CPython does; `max_repeats` 4 and
+      `max_redirections` 10 with its infinite-loop text; the
+      not-allowed-scheme text; the redirect body read before following,
+      an error's body never read; a `Proxy-authorization` copied to the
+      next request), and raw `http.client` errors
       (`Remote end closed connection without response`, `timed out`,
       `IncompleteRead(...)`, a bad status line, `InvalidURL` texts).
       `[Errno N] <strerror>` and getaddrinfo text come from the platform's

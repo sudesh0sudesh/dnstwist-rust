@@ -1,13 +1,16 @@
-//! The page fetch: `http_get`, the port of one `urllib.request.urlopen`
-//! exchange (`http.client` underneath), against the page fakes and
-//! upstream's `UrlOpener` goldens (`tests/golden/page`, written by
-//! `tools/reference/golden.py --page-only`).
+//! The page fetch against the page fakes and upstream's `UrlOpener` goldens
+//! (`tests/golden/page`, written by `tools/reference/golden.py
+//! --page-only`): `http_get`, the port of one `urllib.request.urlopen`
+//! exchange (`http.client` underneath), and `fetch_page`, the port of
+//! `UrlOpener` (redirects, gzip, meta refresh).
 
 mod support;
 
 use dnstwist::testing::{
-    CancelToken, FetchError, Hop, Proxies, TestHooks, errno_text, gai_reason, http_get, http_open,
+    CancelToken, FetchError, Hop, Proxies, TestHooks, errno_text, fetch_options, gai_reason,
+    gzip_decompress, http_get, http_open,
 };
+use dnstwist::{FetchOptions, Page, fetch_page};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::io::{ErrorKind, Read, Write};
@@ -664,4 +667,503 @@ fn chunked_wins_over_zero_length_statuses() {
             assert_eq!(got, want, "{status} {body:?}");
         }
     }
+}
+
+// ---------------------------------------------------------- fetch_page
+
+/// The scenario's `proxies` (none when absent), as the harness's
+/// `getproxies` stub returns them.
+fn scenario_proxies(sc: &Scenario) -> Proxies {
+    let entries: Vec<(String, String)> = sc
+        .json
+        .get("proxies")
+        .and_then(Value::as_object)
+        .map(|m| {
+            m.iter()
+                .map(|(k, v)| (k.clone(), v.as_str().unwrap().to_string()))
+                .collect()
+        })
+        .unwrap_or_default();
+    Proxies::system(&TestHooks {
+        proxies: Some(entries),
+        ..TestHooks::default()
+    })
+}
+
+/// What the port must return for a scenario: the golden, except for the
+/// deviation-7 cap (`port_cap_8`, and the first 9 requests) and the
+/// deviation-22 texts.
+enum Expected {
+    Page(Value),
+    Error(String),
+    /// rustls's text inside urllib's wrapper.
+    ErrorPrefix(&'static str),
+}
+
+fn expected(name: &str, g: &Value, requests: &mut BTreeMap<String, Vec<Vec<u8>>>) -> Expected {
+    let deviation = Scenario::load(name)
+        .json
+        .get("deviation")
+        .and_then(Value::as_u64);
+    match deviation {
+        Some(7) => {
+            for conns in requests.values_mut() {
+                conns.truncate(9);
+            }
+            let sent: usize = requests.values().map(Vec::len).sum();
+            assert_eq!(sent, 9, "{name}: a deviation-7 golden has one endpoint");
+            return Expected::Page(g["port_cap_8"].clone());
+        }
+        Some(22) => {
+            return match name {
+                "page_https_verify" => {
+                    Expected::ErrorPrefix("<urlopen error invalid peer certificate: ")
+                }
+                "page_redirect_ftp" => Expected::Error("<urlopen error ftp not supported>".into()),
+                "page_meta_idn" => {
+                    // refused before connecting
+                    requests.insert("b\u{fc}cher.test:80".to_string(), Vec::new());
+                    Expected::Error("<urlopen error non-ASCII host not supported>".into())
+                }
+                other => panic!("{other}: unknown deviation-22 scenario"),
+            };
+        }
+        Some(other) => panic!("{name}: unknown deviation {other}"),
+        None => {}
+    }
+    match g.get("error").and_then(Value::as_str) {
+        Some(text) => Expected::Error(platform_text(text)),
+        None => Expected::Page(g.clone()),
+    }
+}
+
+#[test]
+fn pages_match_upstream() {
+    let names = page_scenarios();
+    assert_eq!(names.len(), 47, "{names:?}");
+    for name in &names {
+        let sc = Scenario::load(name);
+        let g = golden(name);
+        let fakes = sc.start_connect();
+        assert_eq!(sc.json["useragent"], UA);
+        let opts = fetch_options(
+            Duration::from_secs_f64(g["timeout"].as_f64().unwrap()),
+            UA,
+            sc.json["verify"].as_bool().unwrap(),
+            true,
+            scenario_proxies(&sc),
+            connect_hooks(&fakes),
+        );
+        let result = fetch_page(sc.json["url"].as_str().unwrap(), &opts, &CancelToken::new());
+        let mut requests = golden_requests(&g);
+        match (expected(name, &g, &mut requests), result) {
+            (Expected::Page(want), Ok(page)) => {
+                assert_eq!(page.url, want["url"].as_str().unwrap(), "{name}");
+                assert_eq!(
+                    u64::from(page.code),
+                    want["code"].as_u64().unwrap(),
+                    "{name}"
+                );
+                assert_eq!(
+                    page.content,
+                    b64(want["content_b64"].as_str().unwrap()),
+                    "{name}"
+                );
+                assert_eq!(
+                    page.normalized_content,
+                    b64(want["normalized_b64"].as_str().unwrap()),
+                    "{name}"
+                );
+            }
+            (Expected::Error(want), Err(e)) => assert_eq!(e.to_string(), want, "{name}"),
+            (Expected::ErrorPrefix(prefix), Err(e)) => {
+                assert!(e.to_string().starts_with(prefix), "{name}: {e}");
+            }
+            (_, result) => panic!("{name}: unexpected {result:?}"),
+        }
+        assert_requests(name, &fakes, &requests);
+    }
+}
+
+fn plain_options(guarded: bool, hooks: TestHooks) -> FetchOptions {
+    fetch_options(
+        Duration::from_secs(2),
+        UA,
+        false,
+        guarded,
+        Proxies::default(),
+        hooks,
+    )
+}
+
+/// A guarded fetch whose redirect points at a name that resolves to a
+/// loopback fake: refused at the connect, and the fake sees nothing. The
+/// same fetch unguarded (a reference) reaches it.
+#[test]
+fn redirect_to_private_is_refused() {
+    let internal = Scenario {
+        name: "internal".to_string(),
+        json: json!({"connect": {"internal.test:80": {
+            "kind": "http",
+            "response": "HTTP/1.1 200 OK\r\nContent-Length: 8\r\n\r\ninternal",
+        }}}),
+        dns_servers: Vec::new(),
+    }
+    .start_connect();
+    let port = internal.endpoint("internal.test:80").addr.port();
+    let fakes = start_one(json!({
+        "kind": "http",
+        "response": format!(
+            "HTTP/1.1 302 Found\r\nLocation: http://internal.test:{port}/\r\nContent-Length: 0\r\n\r\n"
+        ),
+    }));
+    let hooks = TestHooks {
+        connect_map: Some(fakes.map.clone()),
+        resolve_map: Some(vec![("internal.test".to_string(), vec![LOOPBACK])]),
+        ..TestHooks::default()
+    };
+    let err = fetch_page(
+        "http://www.example.test/",
+        &plain_options(true, hooks.clone()),
+        &CancelToken::new(),
+    )
+    .unwrap_err();
+    assert_eq!(err.to_string(), refused_text());
+    assert_eq!(fakes.requests()[KEY].len(), 1);
+    thread::sleep(Duration::from_millis(100));
+    assert_eq!(
+        internal.requests()["internal.test:80"],
+        Vec::<Vec<u8>>::new()
+    );
+
+    let page = fetch_page(
+        "http://www.example.test/",
+        &plain_options(false, hooks),
+        &CancelToken::new(),
+    )
+    .unwrap();
+    assert_eq!(page.url, format!("http://internal.test:{port}/"));
+    assert_eq!(page.content, b"internal");
+}
+
+/// Latin-1 text standing for `bytes` (a scenario payload string).
+fn payload(bytes: &[u8]) -> String {
+    bytes.iter().map(|&b| char::from(b)).collect()
+}
+
+fn gzip(data: &[u8]) -> Vec<u8> {
+    use std::io::Write as _;
+    let mut e = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::best());
+    e.write_all(data).unwrap();
+    e.finish().unwrap()
+}
+
+/// Gzip output is capped at 16 MiB (deviation 22): one 17 MiB member, or
+/// 17 members of 1 MiB, fail with `response too large`; exactly 16 MiB
+/// passes.
+#[test]
+fn gzip_bomb_cap() {
+    const MIB: usize = 1 << 20;
+    let zeros = vec![0u8; 17 * MIB];
+    let one = gzip(&zeros[..MIB]);
+    let cases = [
+        (gzip(&zeros), Err(FetchError::TooLarge)),
+        (one.repeat(17), Err(FetchError::TooLarge)),
+        (one.repeat(16), Ok(16 * MIB)),
+        (gzip(&zeros[..16 * MIB]), Ok(16 * MIB)),
+    ];
+    for (body, want) in cases {
+        assert!(body.len() < 64 * 1024, "{}", body.len());
+        let fakes = start_one(json!({
+            "kind": "http",
+            "response": format!(
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{}",
+                body.len(),
+                payload(&body)
+            ),
+        }));
+        let got = fetch_page(
+            "http://www.example.test/",
+            &plain_options(true, connect_hooks(&fakes)),
+            &CancelToken::new(),
+        )
+        .map(|page| page.content.len());
+        assert_eq!(got, want);
+    }
+}
+
+/// `gzip.decompress` on valid, truncated and corrupted data, against
+/// CPython 3.12.16 (`tests/golden/gzip_cases.json`, written by
+/// `tools/reference/gzip_cases.py`).
+#[test]
+fn gzip_matches_cpython() {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/golden/gzip_cases.json");
+    let table: Value = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+    let cases = table["cases"].as_array().unwrap();
+    assert!(cases.len() > 900, "{}", cases.len());
+    for (i, case) in cases.iter().enumerate() {
+        let input = b64(case["in"].as_str().unwrap());
+        let got = gzip_decompress(&input);
+        match (case.get("out").and_then(Value::as_str), got) {
+            (Some(out), Ok(got)) => assert_eq!(got, b64(out), "case {i}"),
+            (None, Err(e)) => {
+                let want = case["error"].as_str().unwrap();
+                // Apple's libz (which the reference Python links) reports
+                // both codes of its fast path with one text; stock zlib,
+                // which the port follows, names the one that failed.
+                let got = e.to_string();
+                if want == "Error -3 while decompressing data: invalid literal/length/distance code"
+                {
+                    assert!(
+                        got == "Error -3 while decompressing data: invalid literal/length code"
+                            || got == "Error -3 while decompressing data: invalid distance code",
+                        "case {i}: {got}"
+                    );
+                } else {
+                    assert_eq!(got, want, "case {i}");
+                }
+            }
+            (_, got) => panic!(
+                "case {i}: {:?}, want {}",
+                got.map(|out| out.len()),
+                case.get("error")
+                    .map_or("output".to_string(), Value::to_string)
+            ),
+        }
+    }
+}
+
+/// A chain of distinct meta refreshes /m0 -> /m1 -> ... is cut after 8
+/// refreshes (deviation 7): 9 requests, and /m8's page.
+#[test]
+fn meta_refresh_cap_is_8() {
+    let page = |i: usize| {
+        let body = format!(
+            "<html><head><meta http-equiv=\"refresh\" content=\"0; url=http://www.example.test/m{}\"></head><body>page {i}</body></html>",
+            i + 1
+        );
+        json!({"response": format!(
+            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{body}",
+            body.len()
+        )})
+    };
+    let routes: serde_json::Map<String, Value> =
+        (0..12).map(|i| (format!("/m{i}"), page(i))).collect();
+    let fakes = start_one(json!({
+        "kind": "http",
+        "response": "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n",
+        "routes": routes,
+    }));
+    let got: Page = fetch_page(
+        "http://www.example.test/m0",
+        &plain_options(true, connect_hooks(&fakes)),
+        &CancelToken::new(),
+    )
+    .unwrap();
+    assert_eq!(got.url, "http://www.example.test/m8");
+    assert!(
+        String::from_utf8_lossy(&got.content).contains("page 8<"),
+        "{:?}",
+        String::from_utf8_lossy(&got.content)
+    );
+    let targets: Vec<String> = fakes.requests()[KEY]
+        .iter()
+        .map(|r| {
+            String::from_utf8_lossy(r)
+                .split(' ')
+                .nth(1)
+                .unwrap()
+                .to_string()
+        })
+        .collect();
+    let want: Vec<String> = (0..9).map(|i| format!("/m{i}")).collect();
+    assert_eq!(targets, want);
+}
+
+/// A cancel during a redirect chain returns `Cancelled` promptly.
+#[test]
+fn fetch_page_cancel_within_200ms() {
+    let (listener, port) = idle_listener();
+    listener.set_nonblocking(false).unwrap();
+    let held = thread::spawn(move || listener.accept().map(|(tcp, _)| tcp));
+    let fakes = start_one(json!({
+        "kind": "http",
+        "response": "HTTP/1.1 301 Moved\r\nLocation: http://stall.test/\r\nContent-Length: 0\r\n\r\n",
+    }));
+    let mut map = fakes.map.clone();
+    map.push((
+        ("stall.test".to_string(), 80),
+        (Ipv4Addr::LOCALHOST, port).into(),
+    ));
+    let hooks = TestHooks {
+        connect_map: Some(map),
+        ..TestHooks::default()
+    };
+    let opts = fetch_options(
+        Duration::from_secs(10),
+        UA,
+        false,
+        true,
+        Proxies::default(),
+        hooks,
+    );
+    let cancel = CancelToken::new();
+    let c = cancel.clone();
+    let cancelled_at = thread::spawn(move || {
+        thread::sleep(Duration::from_millis(300));
+        c.cancel();
+        Instant::now()
+    });
+    let err = fetch_page("http://www.example.test/", &opts, &cancel).unwrap_err();
+    let returned = Instant::now();
+    let cancelled_at = cancelled_at.join().unwrap();
+    assert_eq!(err, FetchError::Cancelled);
+    assert!(returned.duration_since(cancelled_at) < Duration::from_millis(200));
+    drop(held.join());
+}
+
+#[test]
+fn fetch_options_new_defaults() {
+    let opts = FetchOptions::new(Duration::from_secs(5), "UA".to_string(), true, false);
+    assert_eq!(opts.timeout, Duration::from_secs(5));
+    assert_eq!(opts.useragent, "UA");
+    assert!(opts.verify);
+    assert!(!opts.guarded);
+}
+
+/// Serves one scripted reply per connection, in order (`{p}` in a reply is
+/// this server's port), and records each request head.
+fn scripted(replies: &[&str]) -> (u16, thread::JoinHandle<Vec<Vec<u8>>>) {
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let replies: Vec<String> = replies
+        .iter()
+        .map(|r| r.replace("{p}", &port.to_string()))
+        .collect();
+    let handle = thread::spawn(move || {
+        let mut heads = Vec::new();
+        for reply in replies {
+            let Ok((mut tcp, _)) = listener.accept() else {
+                break;
+            };
+            heads.push(read_head(&mut tcp));
+            let _ = tcp.write_all(reply.as_bytes());
+        }
+        heads
+    });
+    (port, handle)
+}
+
+/// Redirect handling recorded from upstream's `UrlOpener` on CPython
+/// 3.12.16 against the same scripted replies: a followed redirect's body
+/// is read (so a broken one fails), an error's is not; 300 is not
+/// followed; `Location` wins over `URI`; and a `Proxy-authorization` that
+/// `ProxyHandler` added is copied to the redirected request even when that
+/// one goes direct.
+#[test]
+fn redirect_handling_matches_cpython() {
+    let head = |target: &str, host: &str, extra: &str| {
+        format!(
+            "GET {target} HTTP/1.1\r\nHost: {host}\r\nAccept: text/html,application/xhtml+xml,application/xml;q=0.9\r\n\
+             Accept-Encoding: gzip,identity\r\nAccept-Language: en-GB,en-US;q=0.9,en;q=0.8\r\n\
+             User-Agent: UA\r\n{extra}Connection: close\r\n\r\n"
+        )
+    };
+    let run = |replies: &[&str], url: &str, proxies: Option<Vec<(&str, &str)>>| {
+        let (port, server) = scripted(replies);
+        let p = port.to_string();
+        let proxies = proxies.map(|entries| {
+            entries
+                .iter()
+                .map(|(k, v)| (k.to_string(), v.replace("{p}", &p)))
+                .collect()
+        });
+        let opts = fetch_options(
+            Duration::from_secs(2),
+            "UA",
+            false,
+            false,
+            Proxies::system(&TestHooks {
+                proxies: Some(proxies.unwrap_or_default()),
+                ..TestHooks::default()
+            }),
+            TestHooks::default(),
+        );
+        let got = fetch_page(&url.replace("{p}", &p), &opts, &CancelToken::new())
+            .map(|page| (page.url, page.content))
+            .map_err(|e| e.to_string());
+        let heads: Vec<String> = server
+            .join()
+            .unwrap()
+            .iter()
+            .map(|h| String::from_utf8_lossy(h).into_owned())
+            .collect();
+        (got, heads, p)
+    };
+
+    let (got, heads, p) = run(
+        &["HTTP/1.1 302 Found\r\nLocation: /next\r\nContent-Length: 100\r\n\r\n0123456789"],
+        "http://127.0.0.1:{p}/",
+        None,
+    );
+    assert_eq!(
+        got,
+        Err("IncompleteRead(10 bytes read, 90 more expected)".to_string())
+    );
+    assert_eq!(heads, [head("/", &format!("127.0.0.1:{p}"), "")]);
+
+    let (got, heads, p) = run(
+        &["HTTP/1.1 404 Not Found\r\nContent-Length: 100\r\n\r\n0123456789"],
+        "http://127.0.0.1:{p}/",
+        None,
+    );
+    assert_eq!(got, Err("HTTP Error 404: Not Found".to_string()));
+    assert_eq!(heads, [head("/", &format!("127.0.0.1:{p}"), "")]);
+
+    let (got, heads, p) = run(
+        &[
+            "HTTP/1.1 302 Found\r\nLocation: http://127.0.0.1:{p}/next\r\nContent-Length: 0\r\n\r\n",
+            "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok",
+        ],
+        "http://www.example.test/",
+        Some(vec![
+            ("http", "http://us%65r:p%40ss@127.0.0.1:{p}"),
+            ("no", "127.0.0.1"),
+        ]),
+    );
+    assert_eq!(
+        got,
+        Ok((format!("http://127.0.0.1:{p}/next"), b"ok".to_vec()))
+    );
+    let auth = "Proxy-Authorization: Basic dXNlcjpwQHNz\r\n";
+    assert_eq!(
+        heads,
+        [
+            head("http://www.example.test/", "www.example.test", auth),
+            head("/next", &format!("127.0.0.1:{p}"), auth),
+        ]
+    );
+
+    let (got, heads, p) = run(
+        &["HTTP/1.1 300 Multiple\r\nLocation: /next\r\nContent-Length: 0\r\n\r\n"],
+        "http://127.0.0.1:{p}/",
+        None,
+    );
+    assert_eq!(got, Err("HTTP Error 300: Multiple".to_string()));
+    assert_eq!(heads, [head("/", &format!("127.0.0.1:{p}"), "")]);
+
+    let (got, heads, p) = run(
+        &[
+            "HTTP/1.1 307 Temp  Redirect \r\nURI: /uri\r\nLocation: /loc\r\nContent-Length: 0\r\n\r\n",
+            "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok",
+        ],
+        "http://127.0.0.1:{p}/",
+        None,
+    );
+    assert_eq!(
+        got,
+        Ok((format!("http://127.0.0.1:{p}/loc"), b"ok".to_vec()))
+    );
+    let host = format!("127.0.0.1:{p}");
+    assert_eq!(heads, [head("/", &host, ""), head("/loc", &host, "")]);
 }
