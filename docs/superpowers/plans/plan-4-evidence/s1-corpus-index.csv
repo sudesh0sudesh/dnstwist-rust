@@ -1,0 +1,478 @@
+ref,kind,page,label,reason
+dfir.report,reference,http://dfir.report,ref,reference page
+dfir.report,lookalike,dfirreport.com,neg,parked/placeholder: (no title)
+dfir.report,lookalike,dir.report,neg,unrelated content: Choose the directory that fits your question. | dir.report
+dfir.report,lookalike,efir.report,neg,error page HTTP 500
+dforensics.org,reference,http://dforensics.org,ref,reference page
+dforensics.org,lookalike,ciforensics.org,neg,unrelated content: ciforensics.org is registered at Namecheap
+dforensics.org,lookalike,d-forensics.org,neg,redirects off-list to d-forensics.eai-conferences.org (not fetched)
+dforensics.org,lookalike,dcforensics.org,neg,parked/placeholder: Domain is Parked
+dforensics.org,lookalike,eforensics.org,neg,parked/placeholder: (no title)
+dforensics.org,lookalike,elforensics.org,neg,parked/placeholder: (no title)
+dforensics.org,lookalike,forensics.org,neg,redirects off-list to homelandforensics.com (not fetched)
+dforensics.org,lookalike,lforensics.org,neg,no content (TimeoutError)
+github.com,reference,http://github.com,ref,reference page
+github.com,lookalike,bgithub.com,neg,redirects off-list to app.buildbuddy.dev (not fetched)
+github.com,lookalike,bithub.com,neg,unrelated content: BitHub: Blockchain Node Provider
+github.com,lookalike,eithub.com,neg,unrelated content: Esaf Information Technology HUB - Home
+github.com,lookalike,fgithub.com,neg,parked/placeholder: (no title)
+github.com,lookalike,fithub.com,neg,error page HTTP 403
+github.com,lookalike,g1thub.com,neg,error page HTTP 403
+github.com,lookalike,g8thub.com,neg,redirects off-list to www.tgpscript.com (not fetched)
+github.com,lookalike,g9thub.com,neg,unrelated content: Registrant WHOIS contact information verification | Namecheap.com
+github.com,lookalike,gathub.com,neg,"unrelated content: GatHub | Build hardware better, accurately."
+github.com,lookalike,gethub.com,neg,no content (TimeoutError)
+github.com,lookalike,ggithub.com,neg,redirects off-list to www.registrar-transfers.com (not fetched)
+github.com,lookalike,ghithub.com,neg,parked/placeholder: ghithub.com
+github.com,lookalike,ghthub.com,neg,unrelated content: 焦点影视-影视精选推荐
+github.com,lookalike,gi-thub.com,neg,error page HTTP 400
+github.com,lookalike,gi.thub.com,neg,parked/placeholder: (no title)
+github.com,lookalike,gi4hub.com,neg,error page HTTP 503
+github.com,lookalike,gi5hub.com,neg,redirects off-list to www.tgpscript.com (not fetched)
+github.com,lookalike,gi6hub.com,neg,parked/placeholder: (no title)
+github.com,lookalike,gifhub.com,neg,parked/placeholder: (no title)
+github.com,lookalike,gifthub.com,neg,parked/placeholder: (no title)
+github.com,lookalike,gighub.com,neg,unrelated content: GigHub — Invite-only operator network
+github.com,lookalike,gihtub.com,neg,redirects off-list to www.registrar-transfers.com (not fetched)
+github.com,lookalike,gihub.com,neg,error page HTTP 401
+github.com,lookalike,giithub.com,neg,parked/placeholder: giithub.com
+github.com,lookalike,giothub.com,neg,parked/placeholder: (no title)
+github.com,lookalike,girhub.com,neg,parked/placeholder: (no title)
+github.com,lookalike,girthub.com,neg,parked/placeholder: girthub.com
+github.com,lookalike,git-hub.com,pos,HTTP redirect to brand (github.com)
+github.com,lookalike,git1hub.com,neg,redirects off-list to www.hugedomains.com (not fetched)
+github.com,lookalike,git5hub.com,neg,unrelated content: leyu乐鱼web登录入口 - leyu（中国）
+github.com,lookalike,gitbhub.com,neg,parking redirector (parklogic; off-list target not loaded)
+github.com,lookalike,gitghub.com,neg,unrelated content: curiouspatch.com
+github.com,lookalike,gitgub.com,pos,HTTP redirect to brand (github.com)
+github.com,lookalike,gith-ub.com,neg,redirects off-list to gith-ub-com.l.ink (not fetched)
+github.com,lookalike,gith5b.com,neg,error page HTTP 503
+github.com,lookalike,gith7b.com,neg,no content (URLError)
+github.com,lookalike,gith8b.com,neg,unrelated content: Registrant WHOIS contact information verification | Namecheap.com
+github.com,lookalike,githab.com,neg,error page HTTP 401
+github.com,lookalike,githb.com,neg,error page HTTP 401
+github.com,lookalike,githbu.com,neg,parked/placeholder: (no title)
+github.com,lookalike,githbub.com,neg,unrelated content: xml-v4.trackingnodesecure.com
+github.com,lookalike,githeb.com,neg,parked/placeholder: Parked Domain name on Hostinger DNS system
+github.com,lookalike,githgub.com,neg,parked/placeholder: (no title)
+github.com,lookalike,githhb.com,neg,parked/placeholder: githhb.com - This website is for sale! - aigc Resources and Information.
+github.com,lookalike,githhub.com,neg,parking redirector (parklogic; off-list target not loaded)
+github.com,lookalike,githiub.com,neg,parking redirector (parklogic; off-list target not loaded)
+github.com,lookalike,githjb.com,neg,error page HTTP 403
+github.com,lookalike,githob.com,pos,HTTP redirect to brand (github.com)
+github.com,lookalike,githqb.com,neg,no content (TimeoutError)
+github.com,lookalike,githu.com,neg,parked/placeholder: GITHU.COM
+github.com,lookalike,github0.com,neg,"third-party ""Sign in with GitHub"" app page, different layout"
+github.com,lookalike,github1.com,neg,parked/placeholder: (no title)
+github.com,lookalike,github2.com,neg,unrelated content: Issue Roulette
+github.com,lookalike,github3.com,neg,error page HTTP 403
+github.com,lookalike,github4.com,neg,error page HTTP 403
+github.com,lookalike,github5.com,neg,no content (TimeoutError)
+github.com,lookalike,github7.com,neg,redirects off-list to uc.my (not fetched)
+github.com,lookalike,github9.com,neg,redirects off-list to uc.my (not fetched)
+github.com,lookalike,githubcom.com,neg,parked/placeholder: Site en construction
+github.com,lookalike,githubd.com,neg,parked/placeholder: githubd.com has expired
+github.com,lookalike,githube.com,neg,parked/placeholder: (no title)
+github.com,lookalike,githubg.com,neg,error page HTTP 401
+github.com,lookalike,githubi.com,neg,"parked/placeholder: Hello, this domain has been purchased at Hostpoint"
+github.com,lookalike,githubn.com,neg,parked/placeholder: (no title)
+github.com,lookalike,githubo.com,neg,parked/placeholder: githubo.com is for sale
+github.com,lookalike,githubp.com,neg,unrelated content: GitHubP: One-Letter Shortcut from GitHub to GitHub Pages
+github.com,lookalike,githubq.com,neg,parked/placeholder: (no title)
+github.com,lookalike,githubr.com,neg,error page HTTP 404
+github.com,lookalike,githubs.com,neg,unrelated content: forsale.godaddy.com
+github.com,lookalike,githubt.com,neg,parked/placeholder: (no title)
+github.com,lookalike,githubu.com,neg,redirects off-list to escolatrader.net (not fetched)
+github.com,lookalike,githubv.com,pos,HTTP redirect to brand (github.com)
+github.com,lookalike,githubx.com,pos,HTTP redirect to brand (github.com)
+github.com,lookalike,githuby.com,neg,unrelated content: README to HTML Generator
+github.com,lookalike,githubz.com,neg,unrelated content: 爱看影院 - 2026最新高清电影电视剧在线观看资源推荐平台
+github.com,lookalike,githuc.com,neg,parked/placeholder: githuc.com
+github.com,lookalike,githud.com,neg,parked/placeholder: (no title)
+github.com,lookalike,githug.com,neg,redirects off-list to www.afternic.com (not fetched)
+github.com,lookalike,githuh.com,pos,HTTP redirect to brand (github.com)
+github.com,lookalike,githuhb.com,neg,unrelated content: curiouspatch.com
+github.com,lookalike,githuib.com,neg,parked/placeholder: (no title)
+github.com,lookalike,githulb.com,neg,parked/placeholder: (no title)
+github.com,lookalike,githun.com,neg,parking redirector (parklogic; off-list target not loaded)
+github.com,lookalike,githuub.com,neg,parked/placeholder: githuub.com
+github.com,lookalike,githuv.com,neg,parked/placeholder: Registered & Protected by MarkMonitor
+github.com,lookalike,githvb.com,neg,error page HTTP 403
+github.com,lookalike,githwb.com,neg,redirects off-list to registrar-transfers.com (not fetched)
+github.com,lookalike,githyb.com,neg,parked/placeholder: githyb.com
+github.com,lookalike,githyub.com,neg,error page HTTP 403
+github.com,lookalike,gitihub.com,neg,parked/placeholder: (no title)
+github.com,lookalike,gitiub.com,neg,error page HTTP 404
+github.com,lookalike,gitjhub.com,neg,parked/placeholder: gitjhub.com
+github.com,lookalike,gitjub.com,neg,parked/placeholder: gitjub.com
+github.com,lookalike,gitlhub.com,neg,parked/placeholder: (no title)
+github.com,lookalike,gitlub.com,neg,redirects off-list to www.hugedomains.com (not fetched)
+github.com,lookalike,gitnhub.com,neg,parked/placeholder: gitnhub.com
+github.com,lookalike,gitrhub.com,neg,error page HTTP 401
+github.com,lookalike,gitshub.com,neg,no content (TimeoutError)
+github.com,lookalike,gitthub.com,neg,unrelated content: Gitt Hub — Chain Intelligence | GittHub.com
+github.com,lookalike,gitub.com,neg,parking redirector (parklogic; off-list target not loaded)
+github.com,lookalike,gituhb.com,neg,parked/placeholder: gituhb.com
+github.com,lookalike,gituhub.com,neg,parked/placeholder: gituhub.com
+github.com,lookalike,gituub.com,neg,unrelated content: curiouspatch.com
+github.com,lookalike,gitxub.com,neg,redirects off-list to wordpress.com (not fetched)
+github.com,lookalike,gityub.com,neg,unrelated content: vinniebags.com
+github.com,lookalike,giuhub.com,neg,parked/placeholder: giuhub.com
+github.com,lookalike,giuthub.com,neg,parked/placeholder: giuthub.com
+github.com,lookalike,givhub.com,neg,parked/placeholder: (no title)
+github.com,lookalike,giyhub.com,neg,parked/placeholder: giyhub.com
+github.com,lookalike,gizhub.com,neg,"unrelated content: GizHub – Here at Gizhub, we hope to bring you the latest news on tech and gadget"
+github.com,lookalike,gizthub.com,neg,parked/placeholder: Parked Domain name on Hostinger DNS system
+github.com,lookalike,gjithub.com,neg,unrelated content: curiouspatch.com
+github.com,lookalike,gjthub.com,neg,redirects off-list to domains.atom.com (not fetched)
+github.com,lookalike,gkthub.com,pos,script/meta redirect to brand (github.com)
+github.com,lookalike,glthub.com,neg,redirects off-list to www.hugedomains.com (not fetched)
+github.com,lookalike,gmthub.com,neg,parked/placeholder: TWL Construction Page
+github.com,lookalike,goithub.com,neg,redirects off-list to www.registrar-transfers.com (not fetched)
+github.com,lookalike,gothub.com,neg,unrelated content: Community Hub — Every Community. One Hub. Infinite Connection.
+github.com,lookalike,gthub.com,neg,parked/placeholder: gthub.com
+github.com,lookalike,gtithub.com,neg,error page HTTP 404
+github.com,lookalike,guithub.com,neg,parked/placeholder: (no title)
+github.com,lookalike,guthub.com,pos,HTTP redirect to brand (github.com)
+github.com,lookalike,hgithub.com,neg,parking redirector (parklogic; off-list target not loaded)
+github.com,lookalike,hithub.com,neg,error page HTTP 526
+github.com,lookalike,oithub.com,neg,redirects off-list to koschsrealestatephotography.com (not fetched)
+github.com,lookalike,q1thub.com,neg,no content (TimeoutError)
+github.com,lookalike,qithub.com,neg,redirects off-list to www.hugedomains.com (not fetched)
+github.com,lookalike,tgithub.com,neg,parked/placeholder: (no title)
+github.com,lookalike,tithub.com,neg,parked/placeholder: (no title)
+github.com,lookalike,vgithub.com,neg,no content (TimeoutError)
+github.com,lookalike,vithub.com,neg,parked/placeholder: (no title)
+github.com,lookalike,withub.com,neg,parked/placeholder: withub.com - Domain For Sale
+github.com,lookalike,xn--githb-nva.com,neg,parked/placeholder: Parked Domain name on Hostinger DNS system
+github.com,lookalike,xn--gthub-n4a.com,neg,error page HTTP 403
+github.com,lookalike,xn--gthub-tsa.com,neg,parked/placeholder: xn--gthub-tsa.com
+github.com,lookalike,xn--ithub-qmc.com,neg,redirects off-list to script.google.com (not fetched)
+github.com,lookalike,ygithub.com,neg,"unrelated content: YGitHub — Why, GitHub?"
+github.com,lookalike,yithub.com,neg,unrelated content: IT Tools - Handy online tools for developers
+github.com,lookalike,zgithub.com,neg,error page HTTP 522
+microsoft.com,reference,http://microsoft.com,ref,reference page
+microsoft.com,lookalike,icrosoft.com,pos,HTTP redirect to brand (www.microsoft.com)
+microsoft.com,lookalike,imcrosoft.com,neg,unrelated content: forsale.godaddy.com
+microsoft.com,lookalike,licrosoft.com,neg,redirects off-list to www.hugedomains.com (not fetched)
+microsoft.com,lookalike,lmicrosoft.com,neg,unrelated content: 127.0.0.1
+microsoft.com,lookalike,m1cr0soft.com,neg,parked/placeholder: (no title)
+microsoft.com,lookalike,m1cros0ft.com,neg,parked/placeholder: (no title)
+microsoft.com,lookalike,m1crosoft.com,neg,unrelated content: crimson.au
+microsoft.com,lookalike,m8crosoft.com,neg,unrelated content: xml-v4.trackingnodesecure.com
+microsoft.com,lookalike,m8icrosoft.com,neg,redirects off-list to choto.click (not fetched)
+microsoft.com,lookalike,m9icrosoft.com,neg,redirects off-list to choto.click (not fetched)
+microsoft.com,lookalike,macrosoft.com,neg,unrelated content: forsale.godaddy.com
+microsoft.com,lookalike,mecrosoft.com,neg,unrelated content: forsale.godaddy.com
+microsoft.com,lookalike,mi-crosoft.com,neg,parked/placeholder: (no title)
+microsoft.com,lookalike,mi8crosoft.com,neg,redirects off-list to choto.click (not fetched)
+microsoft.com,lookalike,mi9crosoft.com,neg,redirects off-list to choto.click (not fetched)
+microsoft.com,lookalike,mibrosoft.com,neg,error page HTTP 403
+microsoft.com,lookalike,mic.rosoft.com,neg,parked/placeholder: (no title)
+microsoft.com,lookalike,mic4osoft.com,neg,parked/placeholder: mic4osoft.com
+microsoft.com,lookalike,mic4rosoft.com,neg,redirects off-list to choto.click (not fetched)
+microsoft.com,lookalike,mic5osoft.com,neg,redirects off-list to choto.click (not fetched)
+microsoft.com,lookalike,mic5rosoft.com,neg,redirects off-list to choto.click (not fetched)
+microsoft.com,lookalike,micbosoft.com,neg,redirects off-list to micrmsoft.blogspot.com (not fetched)
+microsoft.com,lookalike,miccrosoft.com,pos,HTTP redirect to brand (www.microsoft.com)
+microsoft.com,lookalike,micdosoft.com,neg,unrelated content: xml-v4.trackingnodesecure.com
+microsoft.com,lookalike,micdrosoft.com,neg,error page HTTP 403
+microsoft.com,lookalike,miceosoft.com,pos,HTTP redirect to brand (www.microsoft.com)
+microsoft.com,lookalike,micerosoft.com,pos,HTTP redirect to brand (www.microsoft.com)
+microsoft.com,lookalike,micfosoft.com,neg,parked/placeholder: micfosoft.com
+microsoft.com,lookalike,micorsoft.com,neg,unrelated content: xml-v4.trackingnodesecure.com
+microsoft.com,lookalike,micposoft.com,neg,error page HTTP 403
+microsoft.com,lookalike,micr0osoft.com,neg,redirects off-list to choto.click (not fetched)
+microsoft.com,lookalike,micr0s0ft.com,neg,unrelated content: forsale.godaddy.com
+microsoft.com,lookalike,micr0soft.com,pos,HTTP redirect to brand (www.microsoft.com)
+microsoft.com,lookalike,micr4osoft.com,neg,redirects off-list to choto.click (not fetched)
+microsoft.com,lookalike,micr5osoft.com,neg,redirects off-list to choto.click (not fetched)
+microsoft.com,lookalike,micr9osoft.com,pos,HTTP redirect to brand (www.microsoft.com)
+microsoft.com,lookalike,micreosoft.com,neg,parked/placeholder: micreosoft.com
+microsoft.com,lookalike,micresoft.com,neg,parked/placeholder: micresoft.com
+microsoft.com,lookalike,micrgsoft.com,neg,redirects off-list to bet3654.cc (not fetched)
+microsoft.com,lookalike,micriosoft.com,neg,parked/placeholder: micriosoft.com
+microsoft.com,lookalike,micrkosoft.com,neg,redirects off-list to choto.click (not fetched)
+microsoft.com,lookalike,micrlosoft.com,pos,HTTP redirect to brand (www.microsoft.com)
+microsoft.com,lookalike,micrlsoft.com,neg,unrelated content: searchandhelp.com
+microsoft.com,lookalike,micrmsoft.com,neg,redirects off-list to micrmsoft.blogspot.com (not fetched)
+microsoft.com,lookalike,micrnsoft.com,neg,error page HTTP 404
+microsoft.com,lookalike,micro-soft.com,neg,parked/placeholder: micro-soft.com :: this domain is for sale
+microsoft.com,lookalike,micro0soft.com,neg,parked/placeholder: micro0soft.com
+microsoft.com,lookalike,micro9soft.com,neg,error page HTTP 403
+microsoft.com,lookalike,microaoft.com,neg,parked/placeholder: (no title)
+microsoft.com,lookalike,microcoft.com,neg,parked/placeholder: microcoft.com
+microsoft.com,lookalike,microdoft.com,pos,HTTP redirect to brand (www.microsoft.com)
+microsoft.com,lookalike,microdsoft.com,neg,unrelated content: xml-v4.trackingnodesecure.com
+microsoft.com,lookalike,microeoft.com,neg,error page HTTP 403
+microsoft.com,lookalike,microesoft.com,pos,HTTP redirect to brand (www.microsoft.com)
+microsoft.com,lookalike,microisoft.com,neg,unrelated content: searchandhelp.com
+microsoft.com,lookalike,microksoft.com,neg,redirects off-list to choto.click (not fetched)
+microsoft.com,lookalike,microlsoft.com,pos,HTTP redirect to brand (www.microsoft.com)
+microsoft.com,lookalike,microoft.com,pos,HTTP redirect to brand (www.microsoft.com)
+microsoft.com,lookalike,microosft.com,neg,parked/placeholder: microosft.com
+microsoft.com,lookalike,microosoft.com,pos,HTTP redirect to brand (www.microsoft.com)
+microsoft.com,lookalike,micropsoft.com,neg,parking redirector (parklogic; off-list target not loaded)
+microsoft.com,lookalike,microqoft.com,pos,HTTP redirect to brand (www.microsoft.com)
+microsoft.com,lookalike,microroft.com,neg,parked/placeholder: (no title)
+microsoft.com,lookalike,micros-oft.com,neg,parked/placeholder: (no title)
+microsoft.com,lookalike,micros.oft.com,neg,unrelated content: oft.com
+microsoft.com,lookalike,micros0ft.com,neg,no content (TimeoutError)
+microsoft.com,lookalike,micros0oft.com,neg,redirects off-list to choto.click (not fetched)
+microsoft.com,lookalike,micros9oft.com,neg,redirects off-list to choto.click (not fetched)
+microsoft.com,lookalike,microsaft.com,neg,unrelated content: Redirecting…
+microsoft.com,lookalike,microsaoft.com,pos,HTTP redirect to brand (www.microsoft.com)
+microsoft.com,lookalike,microsdoft.com,neg,parked/placeholder: microsdoft.com
+microsoft.com,lookalike,microseft.com,neg,parked/placeholder: microseft.com
+microsoft.com,lookalike,microsfot.com,pos,HTTP redirect to brand (www.microsoft.com)
+microsoft.com,lookalike,microsft.com,pos,HTTP redirect to brand (www.microsoft.com)
+microsoft.com,lookalike,microsift.com,pos,HTTP redirect to brand (www.microsoft.com)
+microsoft.com,lookalike,microsioft.com,pos,HTTP redirect to brand (www.microsoft.com)
+microsoft.com,lookalike,microskft.com,neg,error page HTTP 403
+microsoft.com,lookalike,microskoft.com,pos,HTTP redirect to brand (www.microsoft.com)
+microsoft.com,lookalike,microslft.com,neg,parked/placeholder: (no title)
+microsoft.com,lookalike,microsloft.com,pos,HTTP redirect to brand (www.microsoft.com)
+microsoft.com,lookalike,microso-ft.com,neg,no content (TimeoutError)
+microsoft.com,lookalike,microso0ft.com,neg,redirects off-list to choto.click (not fetched)
+microsoft.com,lookalike,microso9ft.com,neg,redirects off-list to choto.click (not fetched)
+microsoft.com,lookalike,microsobt.com,neg,parked/placeholder: (no title)
+microsoft.com,lookalike,microsocft.com,neg,unrelated content: 中国·ok138cn太阳集团(股份)有限公司-官方网站
+microsoft.com,lookalike,microsoct.com,neg,redirects off-list to www.freeonlinegames.com (not fetched)
+microsoft.com,lookalike,microsodft.com,pos,HTTP redirect to brand (www.microsoft.com)
+microsoft.com,lookalike,microsodt.com,pos,HTTP redirect to brand (www.microsoft.com)
+microsoft.com,lookalike,microsof.com,pos,HTTP redirect to brand (www.microsoft.com)
+microsoft.com,lookalike,microsofct.com,neg,parked/placeholder: microsofct.com
+microsoft.com,lookalike,microsofd.com,neg,error page HTTP 403
+microsoft.com,lookalike,microsofdt.com,neg,parked/placeholder: microsofdt.com
+microsoft.com,lookalike,microsoff.com,neg,parked/placeholder: microsoff.com
+microsoft.com,lookalike,microsofft.com,pos,HTTP redirect to brand (www.microsoft.com)
+microsoft.com,lookalike,microsofgt.com,pos,HTTP redirect to brand (www.microsoft.com)
+microsoft.com,lookalike,microsofp.com,neg,redirects off-list to x.com (not fetched)
+microsoft.com,lookalike,microsofr.com,pos,HTTP redirect to brand (www.microsoft.com)
+microsoft.com,lookalike,microsofrt.com,pos,HTTP redirect to brand (www.microsoft.com)
+microsoft.com,lookalike,microsoft0.com,neg,unrelated content: xml-v4.trackingnodesecure.com
+microsoft.com,lookalike,microsoft2.com,neg,parked/placeholder: (no title)
+microsoft.com,lookalike,microsoft3.com,neg,error page HTTP 403
+microsoft.com,lookalike,microsoft4.com,neg,parked/placeholder: microsoft4.com
+microsoft.com,lookalike,microsoft5.com,neg,parked/placeholder: microsoft5.com
+microsoft.com,lookalike,microsofta.com,neg,parked/placeholder: (no title)
+microsoft.com,lookalike,microsoftc.com,pos,HTTP redirect to brand (www.microsoft.com)
+microsoft.com,lookalike,microsoftcom.com,neg,redirects off-list to talal.com (not fetched)
+microsoft.com,lookalike,microsoftd.com,neg,parked/placeholder: (no title)
+microsoft.com,lookalike,microsofte.com,pos,HTTP redirect to brand (www.microsoft.com)
+microsoft.com,lookalike,microsoftf.com,neg,error page HTTP 403
+microsoft.com,lookalike,microsoftg.com,neg,parked/placeholder: microsoftg.com
+microsoft.com,lookalike,microsofth.com,neg,parked/placeholder: microsofth.com
+microsoft.com,lookalike,microsofti.com,neg,error page HTTP 409
+microsoft.com,lookalike,microsoftj.com,neg,parked/placeholder: (no title)
+microsoft.com,lookalike,microsoftl.com,neg,parked/placeholder: microsoftl.com
+microsoft.com,lookalike,microsoftn.com,neg,unrelated content: Your Azure Function App is up and running.
+microsoft.com,lookalike,microsofto.com,pos,HTTP redirect to brand (www.microsoft.com)
+microsoft.com,lookalike,microsoftp.com,neg,error page HTTP 403
+microsoft.com,lookalike,microsoftq.com,neg,parked/placeholder: (no title)
+microsoft.com,lookalike,microsoftr.com,pos,HTTP redirect to brand (www.microsoft.com)
+microsoft.com,lookalike,microsofts.com,neg,parked/placeholder: microsofts.com
+microsoft.com,lookalike,microsoftt.com,neg,parked/placeholder: (no title)
+microsoft.com,lookalike,microsoftv.com,neg,no content (TimeoutError)
+microsoft.com,lookalike,microsoftx.com,neg,unrelated content: Microsoft Docs X-Ray — Add an x. See what changed.
+microsoft.com,lookalike,microsofty.com,neg,parked/placeholder: microsofty.com
+microsoft.com,lookalike,microsoftz.com,neg,no content (TimeoutError)
+microsoft.com,lookalike,microsofu.com,neg,unrelated content: 301 Moved Permanently
+microsoft.com,lookalike,microsofv.com,neg,error page HTTP 403
+microsoft.com,lookalike,microsofvt.com,neg,error page HTTP 403
+microsoft.com,lookalike,microsofy.com,neg,parked/placeholder: (no title)
+microsoft.com,lookalike,microsofz.com,neg,redirects off-list to microsofzcomdomain.boshka.eu (not fetched)
+microsoft.com,lookalike,microsogft.com,pos,HTTP redirect to brand (www.microsoft.com)
+microsoft.com,lookalike,microsogt.com,neg,parked/placeholder: (no title)
+microsoft.com,lookalike,microsoift.com,neg,parked/placeholder: microsoift.com
+microsoft.com,lookalike,microsokft.com,neg,redirects off-list to choto.click (not fetched)
+microsoft.com,lookalike,microsolft.com,pos,HTTP redirect to brand (www.microsoft.com)
+microsoft.com,lookalike,microsooft.com,pos,HTTP redirect to brand (www.microsoft.com)
+microsoft.com,lookalike,microsopft.com,pos,HTTP redirect to brand (www.microsoft.com)
+microsoft.com,lookalike,microsort.com,neg,unrelated content: MicroSort® | Scientific Sperm Sorting for Family Balancing & IVF
+microsoft.com,lookalike,micrososft.com,neg,unrelated content: xml-v4.trackingnodesecure.com
+microsoft.com,lookalike,microsot.com,pos,HTTP redirect to brand (www.microsoft.com)
+microsoft.com,lookalike,microsotf.com,pos,HTTP redirect to brand (www.microsoft.com)
+microsoft.com,lookalike,microsotft.com,pos,HTTP redirect to brand (www.microsoft.com)
+microsoft.com,lookalike,microsott.com,neg,parked/placeholder: (no title)
+microsoft.com,lookalike,microsovft.com,neg,error page HTTP 403
+microsoft.com,lookalike,microsovt.com,pos,script/meta redirect to brand (www.microsoft.com)
+microsoft.com,lookalike,microspft.com,pos,HTTP redirect to brand (www.microsoft.com)
+microsoft.com,lookalike,microspoft.com,neg,parked/placeholder: microspoft.com
+microsoft.com,lookalike,microssoft.com,pos,HTTP redirect to brand (www.microsoft.com)
+microsoft.com,lookalike,microsuft.com,pos,HTTP redirect to brand (www.microsoft.com)
+microsoft.com,lookalike,microswoft.com,pos,HTTP redirect to brand (www.microsoft.com)
+microsoft.com,lookalike,microsxoft.com,neg,redirects off-list to choto.click (not fetched)
+microsoft.com,lookalike,microszoft.com,pos,HTTP redirect to brand (www.microsoft.com)
+microsoft.com,lookalike,microwoft.com,neg,unrelated content: forsale.godaddy.com
+microsoft.com,lookalike,microwsoft.com,neg,parked/placeholder: microwsoft.com
+microsoft.com,lookalike,microxoft.com,neg,redirects off-list to domains.atom.com (not fetched)
+microsoft.com,lookalike,microxsoft.com,neg,redirects off-list to choto.click (not fetched)
+microsoft.com,lookalike,microyoft.com,pos,HTTP redirect to brand (www.microsoft.com)
+microsoft.com,lookalike,microzoft.com,neg,parked/placeholder: (no title)
+microsoft.com,lookalike,micrposoft.com,neg,parked/placeholder: micrposoft.com
+microsoft.com,lookalike,micrpsoft.com,neg,parked/placeholder: micrpsoft.com
+microsoft.com,lookalike,micrrosoft.com,pos,HTTP redirect to brand (www.microsoft.com)
+microsoft.com,lookalike,micrsoft.com,pos,HTTP redirect to brand (www.microsoft.com)
+microsoft.com,lookalike,micrsooft.com,neg,parking redirector (parklogic; off-list target not loaded)
+microsoft.com,lookalike,micrsosoft.com,pos,HTTP redirect to brand (www.microsoft.com)
+microsoft.com,lookalike,micrusoft.com,neg,redirects off-list to www.hugedomains.com (not fetched)
+microsoft.com,lookalike,micsosoft.com,pos,HTTP redirect to brand (www.microsoft.com)
+microsoft.com,lookalike,micsrosoft.com,neg,unrelated content: curiouspatch.com
+microsoft.com,lookalike,mictosoft.com,neg,parked/placeholder: mictosoft.com
+microsoft.com,lookalike,mictrosoft.com,pos,HTTP redirect to brand (www.microsoft.com)
+microsoft.com,lookalike,micvosoft.com,neg,error page HTTP 403
+microsoft.com,lookalike,micvrosoft.com,neg,redirects off-list to namestar.com (not fetched)
+microsoft.com,lookalike,micxrosoft.com,pos,HTTP redirect to brand (www.microsoft.com)
+microsoft.com,lookalike,midrosoft.com,neg,unrelated content: searchandhelp.com
+microsoft.com,lookalike,mieros0ft.com,neg,error page HTTP 404
+microsoft.com,lookalike,mifrosoft.com,neg,unrelated content: forsale.godaddy.com
+microsoft.com,lookalike,migrosoft.com,neg,unrelated content: Migrosoft |
+microsoft.com,lookalike,miicrosoft.com,pos,HTTP redirect to brand (www.microsoft.com)
+microsoft.com,lookalike,mijcrosoft.com,neg,redirects off-list to choto.click (not fetched)
+microsoft.com,lookalike,mikrosoft.com,pos,HTTP redirect to brand (www.microsoft.com)
+microsoft.com,lookalike,miocrosoft.com,pos,HTTP redirect to brand (www.microsoft.com)
+microsoft.com,lookalike,mircosoft.com,pos,HTTP redirect to brand (www.microsoft.com)
+microsoft.com,lookalike,mirosoft.com,pos,HTTP redirect to brand (www.microsoft.com)
+microsoft.com,lookalike,misrosoft.com,neg,parked/placeholder: misrosoft.com
+microsoft.com,lookalike,miucrosoft.com,pos,HTTP redirect to brand (www.microsoft.com)
+microsoft.com,lookalike,mivcrosoft.com,neg,parked/placeholder: mivcrosoft.com
+microsoft.com,lookalike,mivrosoft.com,neg,parked/placeholder: mivrosoft.com
+microsoft.com,lookalike,mixcrosoft.com,neg,parked/placeholder: mixcrosoft.com
+microsoft.com,lookalike,mjicrosoft.com,pos,HTTP redirect to brand (www.microsoft.com)
+microsoft.com,lookalike,mkcrosoft.com,neg,error page HTTP 403
+microsoft.com,lookalike,mkicrosoft.com,neg,parked/placeholder: mkicrosoft.com
+microsoft.com,lookalike,mlcr0soft.com,neg,error page HTTP 403
+microsoft.com,lookalike,mlcros0ft.com,neg,error page HTTP 403
+microsoft.com,lookalike,mlcrosoft.com,neg,parked/placeholder: (no title)
+microsoft.com,lookalike,mmcrosoft.com,neg,redirects off-list to www.hugedomains.com (not fetched)
+microsoft.com,lookalike,mmicrosoft.com,pos,HTTP redirect to brand (www.microsoft.com)
+microsoft.com,lookalike,mnicrosoft.com,neg,parked/placeholder: mnicrosoft.com
+microsoft.com,lookalike,mocrosoft.com,neg,unrelated content: forsale.godaddy.com
+microsoft.com,lookalike,moicrosoft.com,pos,HTTP redirect to brand (www.microsoft.com)
+microsoft.com,lookalike,mucrosoft.com,neg,parked/placeholder: (no title)
+microsoft.com,lookalike,muicrosoft.com,pos,HTTP redirect to brand (www.microsoft.com)
+microsoft.com,lookalike,mycrosoft.com,neg,error page HTTP 404
+microsoft.com,lookalike,nicrosoft.com,neg,redirects off-list to app.cakedefi.com (not fetched)
+microsoft.com,lookalike,nierosoft.com,neg,no content (TimeoutError)
+microsoft.com,lookalike,nmicrosoft.com,pos,HTTP redirect to brand (www.microsoft.com)
+microsoft.com,lookalike,nnicrosoft.com,neg,unrelated content: forsale.godaddy.com
+microsoft.com,lookalike,ricrosoft.com,neg,parked/placeholder: (no title)
+microsoft.com,lookalike,rmicrosoft.com,neg,parked/placeholder: (no title)
+microsoft.com,lookalike,rnicr0soft.com,neg,error page HTTP 403
+microsoft.com,lookalike,rnicros0ft.com,neg,parked/placeholder: (no title)
+microsoft.com,lookalike,rnicrosoft.com,neg,error page HTTP 403
+microsoft.com,lookalike,rnlcrosoft.com,neg,no content (TimeoutError)
+microsoft.com,lookalike,rricrosoft.com,neg,unrelated content: Phishing Simulation Notice
+microsoft.com,lookalike,xn--icrosoft-c3a.com,neg,parked/placeholder: (no title)
+microsoft.com,lookalike,xn--icrosoft-f79c.com,neg,parked/placeholder: (no title)
+microsoft.com,lookalike,xn--icrosoft-qy7c.com,neg,parked/placeholder: Coming Soon
+microsoft.com,lookalike,xn--mcosoft-rfb211a.com,neg,parked/placeholder: STRATO - Domain not available
+microsoft.com,lookalike,xn--mcrosoft-1ud.com,neg,error page HTTP 403
+microsoft.com,lookalike,xn--mcrosoft-21a.com,neg,unrelated content: xnmcro
+microsoft.com,lookalike,xn--mcrosoft-bkb.com,neg,no content (TimeoutError)
+microsoft.com,lookalike,xn--mcrosoft-c2a.com,neg,no content (TimeoutError)
+microsoft.com,lookalike,xn--mcrosoft-g80d.com,neg,redirects off-list to gophish.hack3r.party (not fetched)
+microsoft.com,lookalike,xn--mcrosoft-pqc.com,neg,error page HTTP 403
+microsoft.com,lookalike,xn--mcrosoft-tkb.com,neg,parked/placeholder: Hier entsteht eine neue Webseite.
+microsoft.com,lookalike,xn--mcrosoft-u2a.com,neg,no content (TimeoutError)
+microsoft.com,lookalike,xn--mcrosoft-x70d.com,neg,parked/placeholder: Parked Domain name on Hostinger DNS system
+microsoft.com,lookalike,xn--micosof-emd9545d.com,neg,unrelated content: Phishing Simulation Landing Page
+microsoft.com,lookalike,xn--micosoft-pf0d.com,neg,parked/placeholder: Parked Domain name on Hostinger DNS system
+microsoft.com,lookalike,xn--micosot-21b1347d.com,neg,parked/placeholder: (no title)
+microsoft.com,lookalike,xn--microoft-l9c.com,neg,no content (TimeoutError)
+microsoft.com,lookalike,xn--microoft-rwb.com,neg,parked/placeholder: (no title)
+microsoft.com,lookalike,xn--microsft-03a.com,neg,unrelated content: microsóft.com
+microsoft.com,lookalike,xn--microsft-5rb.com,neg,no content (TimeoutError)
+microsoft.com,lookalike,xn--microsft-9fd.com,neg,unrelated content: microsȯft.com
+microsoft.com,lookalike,xn--microsof-69c.com,neg,parked/placeholder: (no title)
+microsoft.com,lookalike,xn--microsof-hk0d.com,neg,parked/placeholder: (no title)
+microsoft.com,lookalike,xn--micrsoft-73a.com,neg,unrelated content: forsale.godaddy.com
+microsoft.com,lookalike,xn--micrsoft-h4a.com,neg,parked/placeholder: Parking Page
+microsoft.com,lookalike,xn--micrsoft-p3a.com,neg,unrelated content: Phishing Simulation Landing Page
+microsoft.com,lookalike,xn--mirosoft-18a.com,neg,parked/placeholder: (no title)
+microsoft.com,lookalike,xn--mirosoft-hw7c.com,neg,parked/placeholder: Coming Soon
+microsoft.com,lookalike,xn--mirosoft-lbb.com,neg,parked/placeholder: (no title)
+microsoft.com,lookalike,xn--mirosoft-t0a.com,neg,parked/placeholder: miçrosoft.com - miçrosoft Resources and Information.
+pentestpeople.com,reference,http://pentestpeople.com,ref,reference page
+pentestpeople.com,lookalike,pentes.tpeople.com,neg,unrelated content: tpeople.com
+pentestpeople.com,lookalike,pentestp.eople.com,neg,error page HTTP 403
+worknest.com,reference,http://worknest.com,ref,reference page
+worknest.com,lookalike,werknest.com,neg,redirects off-list to www.hugedomains.com (not fetched)
+worknest.com,lookalike,woknest.com,neg,unrelated content: Woknest · China Culinary Atlas
+worknest.com,lookalike,wor.knest.com,neg,redirects off-list to alpp.ch (not fetched)
+worknest.com,lookalike,workbest.com,neg,redirects off-list to stevenaish.com (not fetched)
+worknest.com,lookalike,workfest.com,neg,parked/placeholder: This domain may be for sale
+worknest.com,lookalike,workknest.com,neg,redirects off-list to cpl110.main-hosting.eu (not fetched)
+worknest.com,lookalike,workneat.com,neg,redirects off-list to www.neat.com (not fetched)
+worknest.com,lookalike,worknect.com,neg,parked/placeholder: (no title)
+worknest.com,lookalike,worknes.com,neg,error page HTTP 500
+worknest.com,lookalike,worknesta.com,neg,unrelated content: Worknesta — Freelance Transcription Projects
+worknest.com,lookalike,workneste.com,neg,parked/placeholder: workneste.com
+worknest.com,lookalike,worknesti.com,neg,"unrelated content: Worknesti — Get a Free Quote from a Local Pro in Rocklin, CA"
+worknest.com,lookalike,worknests.com,neg,redirects off-list to wownooks.com (not fetched)
+worknest.com,lookalike,worknestt.com,neg,unrelated content: WorkNest
+worknest.com,lookalike,worknesty.com,neg,error page HTTP 403
+worknest.com,lookalike,worknet.com,neg,error page HTTP 403
+worknest.com,lookalike,worknets.com,neg,parked/placeholder: Web Server's Default Page
+worknest.com,lookalike,worknext.com,neg,parked/placeholder: (no title)
+worknest.com,lookalike,workonest.com,neg,parked/placeholder: Your domain is suspended
+worknest.com,lookalike,workrest.com,neg,unrelated content: forsale.godaddy.com
+worknest.com,lookalike,worksnest.com,neg,unrelated content: Works Nest
+worknest.com,lookalike,wormnest.com,neg,unrelated content: Worm Nest – Just another WordPress site
+worknest.com,lookalike,wrknest.com,neg,redirects off-list to www.hugedomains.com (not fetched)
+worknest.com,lookalike,wurknest.com,neg,unrelated content: Wurknest | Business Apps And Collaboration Tools
+dfir.report,same-site,https://dfir.report/p/revisiting-macos-forensics-quarantine-data,pos,"same site, other page: /p/revisiting-macos-forensics-quarantine-data"
+dfir.report,same-site,https://dfir.report/p/understanding-russian-hacktivists,pos,"same site, other page: /p/understanding-russian-hacktivists"
+dfir.report,same-site,https://dfir.report/p/relearning-assembly-for-malware-analysis-general-purpose-registers-x86-x64,pos,"same site, other page: /p/relearning-assembly-for-malware-analysis-general-purpose-registers-x86-x64"
+dfir.report,same-site,https://dfir.report/p/weekly-cyber-incident-review-28-september-2025,pos,"same site, other page: /p/weekly-cyber-incident-review-28-september-2025"
+microsoft.com,same-site,https://www.microsoft.com/,exclude,same-site link resolves to the reference page itself
+microsoft.com,same-site,https://www.microsoft.com/about,pos,"same site, other page: /en-us/about"
+microsoft.com,same-site,https://www.microsoft.com/copilot,pos,"same site, other page: /en-us/copilot"
+microsoft.com,same-site,https://www.microsoft.com/en-gb/microsoft-365,pos,"same site, other page: /en-gb/microsoft-365"
+microsoft.com,same-site,https://www.microsoft.com/en-ie/eucompliancedoc/default.aspx,exclude,same-site page answered HTTP offsite
+microsoft.com,same-site,https://www.microsoft.com/en-us/corporate-responsibility/sustainability,pos,"same site, other page: /en-us/corporate-responsibility/sustainability"
+microsoft.com,same-site,https://www.microsoft.com/investor/default.aspx,pos,"same site, other page: /en-us/investor/default"
+microsoft.com,same-site,https://www.microsoft.com/licensing/,pos,"same site, other page: /en-us/licensing"
+microsoft.com,same-site,https://www.microsoft.com/rewards,exclude,same-site page answered HTTP offsite
+microsoft.com,same-site,https://www.microsoft.com/software-development-companies/offers-benefits/isv-success,pos,"same site, other page: /en-gb/partnership/frontier-accelerate-for-marketplace"
+microsoft.com,same-site,https://www.microsoft.com/surface,pos,"same site, other page: /en-gb/surface"
+microsoft.com,same-site,https://www.microsoft.com/en-gb/windows/,pos,"same site, other page: /en-gb/windows"
+pentestpeople.com,same-site,https://worknest.com/,pos,"same site, other page: "
+pentestpeople.com,same-site,https://worknest.com/about-us,pos,"same site, other page: /about-us"
+pentestpeople.com,same-site,https://worknest.com/contact-us,pos,"same site, other page: /contact-us"
+pentestpeople.com,same-site,https://worknest.com/cookie-notice,pos,"same site, other page: /cookie-notice"
+pentestpeople.com,same-site,https://worknest.com/employment-law-hr,pos,"same site, other page: /employment-law-hr"
+pentestpeople.com,same-site,https://worknest.com/health-and-safety,pos,"same site, other page: /health-and-safety"
+pentestpeople.com,same-site,https://worknest.com/hr,pos,"same site, other page: /hr"
+pentestpeople.com,same-site,https://worknest.com/i-need-help-with/tribunals,pos,"same site, other page: /i-need-help-with/tribunals"
+pentestpeople.com,same-site,https://worknest.com/industries,pos,"same site, other page: /industries"
+pentestpeople.com,same-site,https://worknest.com/iso/iso-27001,pos,"same site, other page: /iso/iso-27001"
+pentestpeople.com,same-site,https://worknest.com/learning-and-development,pos,"same site, other page: /learning-and-development"
+pentestpeople.com,same-site,https://worknest.com/legal-regulatory-information,pos,"same site, other page: /legal-regulatory-information"
+worknest.com,same-site,https://worknest.com/about-us,pos,"same site, other page: /about-us"
+worknest.com,same-site,https://worknest.com/contact-us,pos,"same site, other page: /contact-us"
+worknest.com,same-site,https://worknest.com/cookie-notice,pos,"same site, other page: /cookie-notice"
+worknest.com,same-site,https://worknest.com/employment-law-hr,pos,"same site, other page: /employment-law-hr"
+worknest.com,same-site,https://worknest.com/health-and-safety,pos,"same site, other page: /health-and-safety"
+worknest.com,same-site,https://worknest.com/hr,pos,"same site, other page: /hr"
+worknest.com,same-site,https://worknest.com/i-need-help-with/tribunals,pos,"same site, other page: /i-need-help-with/tribunals"
+worknest.com,same-site,https://worknest.com/industries,pos,"same site, other page: /industries"
+worknest.com,same-site,https://worknest.com/iso/iso-27001,pos,"same site, other page: /iso/iso-27001"
+worknest.com,same-site,https://worknest.com/learning-and-development,pos,"same site, other page: /learning-and-development"
+worknest.com,same-site,https://worknest.com/legal-regulatory-information,pos,"same site, other page: /legal-regulatory-information"
+worknest.com,same-site,https://worknest.com/partnerships,pos,"same site, other page: /partnerships"
+github.com,same-site,https://github.com/Devolutions/UniGetUI,pos,"same site, other page: /Devolutions/UniGetUI"
+github.com,same-site,https://github.com/PostHog/posthog,pos,"same site, other page: /PostHog/posthog"
+github.com,same-site,https://github.com/about,pos,"same site, other page: /about"
+github.com,same-site,https://github.com/apps/desktop,pos,"same site, other page: /apps/desktop"
+github.com,same-site,https://github.com/features,pos,"same site, other page: /features"
+github.com,same-site,https://github.com/pricing,pos,"same site, other page: /pricing"
+github.com,same-site,https://github.com/enterprise,pos,"same site, other page: /enterprise"
+github.com,same-site,https://github.com/security,pos,"same site, other page: /security"
+github.com,same-site,https://github.com/team,pos,"same site, other page: /team"
+github.com,same-site,https://github.com/features/copilot,pos,"same site, other page: /features/copilot"
+github.com,same-site,https://github.com/customer-stories,exclude,same-site page answered HTTP 500
+github.com,same-site,https://github.com/sponsors,pos,"same site, other page: /open-source/sponsors"
+dfir.report,same-site,https://dfir.report/archive,exclude,same-site page answered HTTP 404
+dfir.report,same-site,https://dfir.report/about,exclude,same-site page answered HTTP 404
