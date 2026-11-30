@@ -468,6 +468,57 @@ fn drop_kills_process_group_and_removes_profile() {
     assert_group_gone(pid);
 }
 
+/// Whether `name` is Chrome's process-singleton directory
+/// (`com.google.Chrome.XXXXXX` on macOS, `org.chromium.Chromium.XXXXXX` on
+/// Linux), which Chrome makes in its temporary directory.
+fn is_singleton_dir(name: &str) -> bool {
+    ["com.google.Chrome.", "org.chromium.Chromium."]
+        .iter()
+        .any(|p| name.starts_with(p) || name.strip_prefix('.').is_some_and(|n| n.starts_with(p)))
+}
+
+/// The singleton directories in `dir`.
+fn singleton_dirs(dir: &Path) -> std::collections::BTreeSet<String> {
+    fs::read_dir(dir)
+        .map(|entries| {
+            entries
+                .flatten()
+                .filter_map(|e| e.file_name().into_string().ok())
+                .filter(|n| is_singleton_dir(n))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// Chrome's temporary directory is the profile's `tmp` (`TMPDIR`, `TMP`,
+/// `TEMP`), so the singleton directory a killed Chrome leaves goes with the
+/// profile, not into the system temporary directory, where it piled up
+/// (one per killed Chrome).
+#[test]
+fn killed_chrome_leaves_nothing_in_the_temp_dir() {
+    let Some(chrome) = chrome() else { return };
+    let temp = std::env::temp_dir();
+    let before = singleton_dirs(&temp);
+    let registry = BrowserRegistry::default();
+    for _ in 0..2 {
+        let b = launch(&config(chrome.clone(), None), &registry);
+        let tmp = b.profile_dir().join("tmp");
+        assert_eq!(
+            fs::metadata(&tmp).unwrap().permissions().mode() & 0o777,
+            0o700
+        );
+        let inside = singleton_dirs(&tmp);
+        println!("in the profile's tmp: {inside:?}");
+        assert!(!inside.is_empty(), "Chrome did not use the profile's tmp");
+        let profile = b.profile_dir().to_path_buf();
+        drop(b);
+        assert!(!profile.exists(), "{profile:?} left behind");
+    }
+    let after = singleton_dirs(&temp);
+    let new: Vec<_> = after.difference(&before).collect();
+    assert!(new.is_empty(), "left in {}: {new:?}", temp.display());
+}
+
 #[test]
 fn registry_kill_all_from_another_thread() {
     let Some(chrome) = chrome() else { return };
@@ -1075,20 +1126,32 @@ fn is_download_file(name: &str, unique: &str, temporary: bool) -> bool {
                 || name.starts_with(".org.chromium.Chromium.")))
 }
 
-/// The download files (see `is_download_file`) with their sizes: in the
-/// user's folder `dir` at its top, or through the whole `profile`.
-fn download_files(dir: &Path, unique: &str, profile: bool, found: &mut Vec<(PathBuf, u64)>) {
+/// The download files (see `is_download_file`) modified at or after
+/// `since`, with their sizes: in the user's folder `dir` at its top, or
+/// through the whole `profile`. Older files (another program's) are
+/// ignored.
+fn download_files(
+    dir: &Path,
+    unique: &str,
+    profile: bool,
+    since: std::time::SystemTime,
+    found: &mut Vec<(PathBuf, u64)>,
+) {
     let Ok(entries) = fs::read_dir(dir) else {
         return;
     };
     for entry in entries.flatten() {
         if entry.file_type().is_ok_and(|t| t.is_dir()) {
             if profile {
-                download_files(&entry.path(), unique, true, found);
+                download_files(&entry.path(), unique, true, since, found);
             }
         } else if is_download_file(&entry.file_name().to_string_lossy(), unique, !profile) {
-            let len = entry.metadata().map_or(0, |m| m.len());
-            found.push((entry.path(), len));
+            let Ok(meta) = entry.metadata() else {
+                continue;
+            };
+            if meta.modified().is_ok_and(|m| m >= since) {
+                found.push((entry.path(), meta.len()));
+            }
         }
     }
 }
@@ -1105,6 +1168,9 @@ fn download_files(dir: &Path, unique: &str, profile: bool, found: &mut Vec<(Path
 #[test]
 fn downloads_stay_in_the_profile() {
     let Some(chrome) = chrome() else { return };
+    // Only files this test can have caused count (1 s of slack for
+    // coarse timestamps).
+    let since = std::time::SystemTime::now() - Duration::from_secs(1);
     let web = page_server();
     let g = page_guard(&web);
     let registry = BrowserRegistry::default();
@@ -1124,7 +1190,7 @@ fn downloads_stay_in_the_profile() {
         thread::spawn(move || {
             let mut seen = Vec::new();
             while !stop.load(std::sync::atomic::Ordering::Relaxed) {
-                download_files(&downloads, &unique, false, &mut seen);
+                download_files(&downloads, &unique, false, since, &mut seen);
                 thread::sleep(Duration::from_millis(1));
             }
             seen.sort();
@@ -1158,7 +1224,7 @@ fn downloads_stay_in_the_profile() {
     assert!(seen.is_empty(), "download files seen: {seen:?}");
     let mut left = Vec::new();
     for (dir, profile) in &dirs {
-        download_files(dir, &unique, *profile, &mut left);
+        download_files(dir, &unique, *profile, since, &mut left);
     }
     assert!(left.is_empty(), "files left: {left:?}");
 }

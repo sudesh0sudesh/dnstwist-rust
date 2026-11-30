@@ -66,6 +66,7 @@ import copy
 import gzip
 import hashlib
 import importlib.util
+import io
 import json
 import os
 import queue
@@ -130,14 +131,24 @@ def jline(obj):
 GZ_THRESHOLD = 200 * 1024
 
 
+def gzip_fixture(data):
+    """`data` gzip-compressed with a fixed header: level 9, mtime 0, no file
+    name, OS byte 255 (GzipFile's; gzip.compress with mtime 0 takes zlib's
+    platform OS byte instead)."""
+    buf = io.BytesIO()
+    with gzip.GzipFile(filename="", mode="wb", fileobj=buf, compresslevel=9, mtime=0) as f:
+        f.write(data)
+    return buf.getvalue()
+
+
 def write_bytes_fixture(path, data):
     """Write `data` to `path`, or, for a JSON file over GZ_THRESHOLD, to
-    `path`.gz: gzip level 9 with mtime 0 and no file name, so the same
-    contents give the same bytes. The other form is removed."""
+    `path`.gz (gzip_fixture), so the same contents give the same bytes.
+    The other form is removed."""
     path.parent.mkdir(parents=True, exist_ok=True)
     gz = path.with_name(path.name + ".gz")
     if path.suffix == ".json" and len(data) > GZ_THRESHOLD:
-        gz.write_bytes(gzip.compress(data, compresslevel=9, mtime=0))
+        gz.write_bytes(gzip_fixture(data))
         path.unlink(missing_ok=True)
     else:
         path.write_bytes(data)

@@ -8,7 +8,7 @@ Usage (from the repository root, with the venv built by setup.sh):
     DEST/venv/bin/python tools/reference/gzip_cases.py tests/golden/gzip_cases.json
 
 Over 200 KiB, the JSON is stored gzip-compressed as PATH.gz (level 9, mtime
-0), as golden.py stores its large fixtures; the tests read either.
+0, no file name, OS byte 255), as golden.py stores its large fixtures; the tests read either.
 
 Deterministic (seeded). Each case is {"in": base64, "out": base64} or
 {"in": base64, "error": str(e), "error_type": type(e).__name__}. The members
@@ -18,6 +18,7 @@ given zlib; the recorded results are what matter, not the generator.
 
 import base64
 import gzip
+import io
 import json
 import os
 import random
@@ -243,8 +244,12 @@ def write_fixture(path, data):
     (golden.py's write_bytes_fixture); the other form is removed."""
     gz = path + ".gz"
     if len(data) > 200 * 1024:
+        buf = io.BytesIO()
+        # golden.py's gzip_fixture: fixed header (mtime 0, no name, OS 255).
+        with gzip.GzipFile(filename="", mode="wb", fileobj=buf, compresslevel=9, mtime=0) as f:
+            f.write(data)
         with open(gz, "wb") as f:
-            f.write(gzip.compress(data, compresslevel=9, mtime=0))
+            f.write(buf.getvalue())
         if os.path.exists(path):
             os.remove(path)
     else:

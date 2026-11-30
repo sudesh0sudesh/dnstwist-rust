@@ -9,9 +9,7 @@ use std::path::PathBuf;
 
 /// `tests/golden/scan/<name>.json`.
 pub fn fixture(name: &str) -> Value {
-    let path =
-        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(format!("tests/golden/scan/{name}.json"));
-    serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap()
+    super::golden::json(&super::golden::dir("scan").join(format!("{name}.json")))
 }
 
 /// A scenario's LSH algorithm (`options.lsh`: `ssdeep` or `tlsh`), if any.

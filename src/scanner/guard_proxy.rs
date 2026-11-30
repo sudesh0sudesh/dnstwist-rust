@@ -15,11 +15,15 @@
 //! end is accepted, harmless since heads are re-serialised with `\r\n`);
 //! response heads leniently, as Chrome reads them, and their framing
 //! (length, chunked, to the close) decides whether the client connection
-//! stays open. A reply that is not HTTP at all, as Chrome tells
-//! (`reply_kind`), is relayed verbatim up to the target's close, then the
-//! client connection is closed: Chrome sees the bytes it would see without
-//! the guard (an HTTP/0.9 body on the scheme's default port, else
-//! `net::ERR_INVALID_HTTP_RESPONSE`; deviation 23).
+//! stays open. A reply with no status line at all (no `http`, in any case,
+//! starting in its first 5 bytes: `reply_kind`) is relayed verbatim up to
+//! the target's close, then the client connection is closed: Chrome sees
+//! the bytes it would see without the guard (an HTTP/0.9 body on the
+//! scheme's default port, else `net::ERR_INVALID_HTTP_RESPONSE`; deviation
+//! 23). A reply that has `http` there but whose status line the guard
+//! cannot parse (`HTTP/1.x DDD` exactly, at the start) is still closed
+//! without a response, where Chrome would read some of them leniently
+//! (leading junk, `http/1.1` in lower case, a missing code).
 //!
 //! **Routing.** When [`Proxies::for_scheme_no_bypass`] names an upstream
 //! proxy (`https` for `CONNECT`, `http` for absolute-form), the request is

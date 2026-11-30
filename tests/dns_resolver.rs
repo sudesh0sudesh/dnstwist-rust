@@ -10,7 +10,6 @@ use dnstwist::testing::{
 };
 use hickory_proto::op::Message;
 use hickory_proto::rr::RecordType;
-use serde_json::Value;
 use std::collections::BTreeMap;
 use std::net::{Ipv6Addr, SocketAddr, SocketAddrV6};
 use std::path::PathBuf;
@@ -771,20 +770,17 @@ fn upstream_dns(r: &Resolver, domain: &str) -> BTreeMap<String, Vec<String>> {
 
 #[test]
 fn dns_fields_match_upstream_fixtures() {
-    let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/golden/scan");
-    let mut names: Vec<String> = std::fs::read_dir(&dir)
-        .unwrap()
-        .map(|e| e.unwrap().file_name().into_string().unwrap())
-        .filter_map(|n| n.strip_suffix(".json").map(str::to_string))
+    let dir = support::golden::dir("scan");
+    let names: Vec<String> = support::golden::json_files(&dir)
+        .iter()
+        .map(|p| p.file_stem().unwrap().to_str().unwrap().to_string())
         .collect();
-    names.sort();
     assert!(names.len() >= 20);
     let dir = &dir;
     thread::scope(|s| {
         for name in &names {
             s.spawn(move || {
-                let text = std::fs::read_to_string(dir.join(format!("{name}.json"))).unwrap();
-                let fixture: Value = serde_json::from_str(&text).unwrap();
+                let fixture = support::golden::json(&dir.join(format!("{name}.json")));
                 let tunables = &fixture["tunables"];
                 let timeout = tunables["REQUEST_TIMEOUT_DNS"].as_f64().unwrap();
                 let retries = tunables["REQUEST_RETRIES_DNS"].as_i64().unwrap();

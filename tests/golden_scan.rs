@@ -780,12 +780,7 @@ fn offline_hooks() -> TestHooks {
 /// no-op class).
 #[test]
 fn cli_reference_paths_match_upstream() {
-    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/golden/run_cli");
-    let mut files: Vec<_> = std::fs::read_dir(&dir)
-        .unwrap()
-        .map(|e| e.unwrap().path())
-        .collect();
-    files.sort();
+    let files = support::golden::json_files(&support::golden::dir("run_cli"));
     assert_eq!(files.len(), 10);
     let nosuchdir = std::env::temp_dir()
         .join(format!("dnstwist-run-cli-{}", std::process::id()))
@@ -794,8 +789,7 @@ fn cli_reference_paths_match_upstream() {
     thread::scope(|s| {
         for path in &files {
             s.spawn(move || {
-                let case: Value =
-                    serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+                let case = support::golden::json(path);
                 let name = case["name"].as_str().unwrap();
                 let mut scenario = Scenario::load(case["scenario"].as_str().unwrap());
                 for (key, ep) in case["connect"].as_object().unwrap() {

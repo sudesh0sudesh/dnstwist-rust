@@ -64,7 +64,8 @@ fn fixtures_parse() {
 
 /// The storage rule (`tools/reference/golden.py` `write_bytes_fixture`): a
 /// JSON fixture over 200 KiB is stored only as `.json.gz`, every other one
-/// only plain; each `.gz` decompresses to valid UTF-8 JSON.
+/// only plain; each `.gz` has the fixed header and decompresses to valid
+/// UTF-8 JSON.
 #[test]
 fn large_fixtures_are_compressed() {
     let mut stack = vec![golden()];
@@ -79,6 +80,11 @@ fn large_fixtures_are_compressed() {
             let name = path.file_name().unwrap().to_str().unwrap();
             if let Some(plain) = name.strip_suffix(".gz") {
                 assert!(plain.ends_with(".json"), "{}", path.display());
+                // golden.py's fixed header: no mtime, no name, OS 255.
+                let raw = fs::read(&path).unwrap();
+                assert_eq!(raw[..4], [0x1f, 0x8b, 8, 0], "{}", path.display());
+                assert_eq!(raw[4..8], [0, 0, 0, 0], "{}: mtime", path.display());
+                assert_eq!(raw[9], 255, "{}: OS byte", path.display());
                 let plain = path.with_file_name(plain);
                 assert!(!plain.exists(), "{} stored twice", plain.display());
                 let text = golden::read(&plain);

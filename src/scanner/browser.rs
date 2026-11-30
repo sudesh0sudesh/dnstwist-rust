@@ -18,7 +18,7 @@
 //! - `--remote-debugging-pipe`;
 //! - `--user-data-dir=` a fresh directory under the temporary directory,
 //!   with a random name and mode 0700, whose `Default/Preferences` set the
-//!   download directory to its `Downloads` (`write_preferences`);
+//!   download directory to its `Downloads` (`prepare_profile`);
 //! - the guard proxy's flags (deviation 21) when [`BrowserConfig::guard`] is
 //!   set, else upstream's `--proxy-server` ([`BrowserConfig::proxy_server`]),
 //!   if any;
@@ -30,7 +30,8 @@
 //! # Process
 //!
 //! Chrome runs in its own process group with stdin, stdout and stderr on
-//! `/dev/null`. Its pid and profile directory are entered in a
+//! `/dev/null`, with the profile's `tmp` as its temporary directory (see
+//! `prepare_profile`). Its pid and profile directory are entered in a
 //! [`BrowserRegistry`] in the same locked step that spawns it, so
 //! [`BrowserRegistry::kill_all`] (the CLI's signal path) can always find
 //! it. Every kill follows one rule, under the registry mutex: deregister,
@@ -235,8 +236,10 @@ const TARGET_EVENTS: &[&str] = &[
 ];
 /// The profile directory's name prefix.
 const PROFILE_PREFIX: &str = "dnstwist-chrome-";
-/// The download directory, in the profile (see `write_preferences`).
+/// The download directory, in the profile (see `prepare_profile`).
 const PROFILE_DOWNLOADS: &str = "Downloads";
+/// Chrome's temporary directory, in the profile (see `prepare_profile`).
+const PROFILE_TMP: &str = "tmp";
 
 const NOT_FOUND: &str = "Chrome or Chromium not found (set ScanOptions::chrome_path or --chrome)";
 
@@ -490,6 +493,14 @@ fn remove_profile(profile: &Path) {
 /// temporary directory.
 fn make_profile() -> io::Result<PathBuf> {
     let base = std::env::temp_dir();
+    // The preferences name a directory in the profile, and JSON (and
+    // Chrome) take only UTF-8 paths.
+    if base.to_str().is_none() {
+        return Err(io::Error::other(format!(
+            "the temporary directory {} is not valid UTF-8; set TMPDIR to a UTF-8 path",
+            base.display()
+        )));
+    }
     let mut last = None;
     for _ in 0..8 {
         let mut bytes = [0u8; 8];
@@ -498,7 +509,7 @@ fn make_profile() -> io::Result<PathBuf> {
         let dir = base.join(format!("{PROFILE_PREFIX}{name}"));
         match std::fs::DirBuilder::new().mode(0o700).create(&dir) {
             Ok(()) => {
-                if let Err(e) = write_preferences(&dir) {
+                if let Err(e) = prepare_profile(&dir) {
                     remove_profile(&dir);
                     return Err(e);
                 }
@@ -511,33 +522,55 @@ fn make_profile() -> io::Result<PathBuf> {
     Err(last.unwrap_or_else(|| io::Error::other("no profile directory")))
 }
 
-/// Keeps downloads in the profile (deviation 23). A candidate page can
+/// Whether Chrome's singleton socket fits a Unix socket path when its
+/// temporary directory is `tmp`. Chrome binds
+/// `<tmp>/org.chromium.Chromium.XXXXXX/SingletonSocket` (Google Chrome's
+/// `com.google.Chrome.XXXXXX` is shorter), and on Linux a path longer than
+/// `sun_path` (107 bytes and the NUL) makes Chrome exit at startup; Chrome
+/// on macOS binds longer ones (measured: 126 bytes). When it does not fit,
+/// Chrome keeps the system temporary directory, as before.
+fn singleton_socket_fits(tmp: &Path) -> bool {
+    const SUFFIX: usize = "/org.chromium.Chromium.XXXXXX/SingletonSocket".len();
+    cfg!(target_os = "macos") || tmp.as_os_str().len() + SUFFIX <= 107
+}
+
+/// Fills a new profile: `Downloads`, `tmp` and `Default/Preferences`.
+///
+/// **Downloads** stay in the profile (deviation 23). A candidate page can
 /// start a download (an attachment, `net::ERR_ABORTED`); headless Chrome
 /// 158 cancels it, but first writes the bytes received into a temporary
 /// file (`.com.google.Chrome.XXXXXX`, `.org.chromium.Chromium.XXXXXX`) in
 /// the download directory, which is the user's `~/Downloads` by default.
 /// The profile's `download.default_directory` (which its off-the-record
 /// context shares) moves that directory to `<profile>/Downloads`, removed
-/// with the profile. DevTools' `setDownloadBehavior` does not do: the
-/// browser-level command reaches only the default context (the
-/// off-the-record context is unknown to it by id), and with the page-level
-/// one (`deny`) Chrome still creates the temporary file, then in
-/// `~/Downloads` whatever the preference says, and may write bytes to it
-/// before the denial lands (measured with Chrome 158 on macOS and Linux).
-fn write_preferences(profile: &Path) -> io::Result<()> {
+/// with the profile, and `download_restrictions` 3 blocks every download.
+/// DevTools' `setDownloadBehavior` does not do: the browser-level command
+/// reaches only the default context (the off-the-record context is unknown
+/// to it by id), and with the page-level one (`deny`) Chrome still creates
+/// the temporary file, then in `~/Downloads` whatever the preference says,
+/// and may write bytes to it before the denial lands (measured with Chrome
+/// 158 on macOS and Linux).
+///
+/// **`tmp`** is Chrome's temporary directory (`TMPDIR`, `TMP`, `TEMP` and,
+/// read on macOS, `MAC_CHROMIUM_TMPDIR` in its environment): Chrome creates its process-singleton directory
+/// (`com.google.Chrome.XXXXXX`, `org.chromium.Chromium.XXXXXX`) there,
+/// which a killed Chrome leaves behind; in the profile it goes with it.
+/// (Unless the socket path would be too long: `singleton_socket_fits`.)
+fn prepare_profile(profile: &Path) -> io::Result<()> {
     let downloads = profile.join(PROFILE_DOWNLOADS);
     let default = profile.join("Default");
-    for dir in [&downloads, &default] {
+    for dir in [&downloads, &default, &profile.join(PROFILE_TMP)] {
         std::fs::DirBuilder::new().mode(0o700).create(dir)?;
     }
     let downloads = downloads
         .to_str()
-        .ok_or_else(|| io::Error::other("the profile path is not UTF-8"))?;
+        .ok_or_else(|| io::Error::other("the profile path is not valid UTF-8"))?;
     let prefs = json!({
         "download": {
             "default_directory": downloads,
             "prompt_for_download": false,
         },
+        "download_restrictions": 3,
         "savefile": {"default_directory": downloads},
     });
     std::fs::write(default.join("Preferences"), prefs.to_string())
@@ -797,6 +830,14 @@ impl Browser {
         let profile = make_profile()
             .map_err(|e| error(format!("unable to create a Chrome profile directory: {e}")))?;
         command.args(chrome_arguments(cfg, &profile));
+        let tmp = profile.join(PROFILE_TMP);
+        if singleton_socket_fits(&tmp) {
+            // `MAC_CHROMIUM_TMPDIR`: Chrome on macOS reads it instead of
+            // `TMPDIR` (base's `GetTempDir`).
+            for var in ["TMPDIR", "TMP", "TEMP", "MAC_CHROMIUM_TMPDIR"] {
+                command.env(var, &tmp);
+            }
+        }
         let spawned = command.spawn();
         // The child's pipe ends live in `command`: close them here, so that
         // Chrome's exit closes the replies pipe.
@@ -1616,6 +1657,17 @@ impl Drop for Browser {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn singleton_socket_fits_sun_path() {
+        let tmp = |n: usize| PathBuf::from(format!("/{}", "a".repeat(n - 1)));
+        // `/tmp/dnstwist-chrome-<16 hex>/tmp`: 41 bytes.
+        assert!(singleton_socket_fits(Path::new(
+            "/tmp/dnstwist-chrome-0123456789abcdef/tmp"
+        )));
+        assert!(singleton_socket_fits(&tmp(62)));
+        assert_eq!(singleton_socket_fits(&tmp(63)), cfg!(target_os = "macos"));
+    }
 
     fn attached() -> Inbox {
         let inbox = Inbox::default();

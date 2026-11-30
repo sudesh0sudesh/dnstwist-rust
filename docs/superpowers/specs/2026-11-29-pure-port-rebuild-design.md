@@ -804,7 +804,11 @@ Kept short and listed in the README:
         has closed) is relayed verbatim up to the target's close, and the
         client connection is then closed: Chrome reads it as without the
         guard (see deviation 23). A target that closes without a byte is
-        refused as before.
+        refused as before. A reply that has `http` there but no status
+        line the guard parses (`HTTP/1.x DDD` exactly, at the start) is
+        also closed without a response, where Chrome reads some of those
+        leniently (leading junk, lower-case `http/1.1`, a missing code):
+        such a target fails in the port and may render under upstream.
       - **Bounds.** At most `min(256, max(16, soft RLIMIT_NOFILE / 8))`
         concurrent client connections (more wait; 32 under macOS's
         default limit of 256, 128 under Linux's 1024). Each holds two
@@ -979,7 +983,17 @@ Kept short and listed in the README:
         the last;
       - its own profile directory (mode 0700, a random name under the
         temporary directory, removed when the browser ends), whose
-        preferences keep downloads in it (below);
+        preferences keep downloads in it (below), and whose `tmp` is
+        Chrome's temporary directory (`TMPDIR`, `TMP`, `TEMP`,
+        `MAC_CHROMIUM_TMPDIR`): the process-singleton directory a killed
+        Chrome leaves (`com.google.Chrome.*`, `org.chromium.Chromium.*`)
+        goes with the profile instead of piling up in the system
+        temporary directory. On Linux Chrome exits at startup when its
+        singleton socket path (`<tmp>/org.chromium.Chromium.XXXXXX/SingletonSocket`)
+        exceeds a Unix socket path's 107 bytes, so with a temporary
+        directory longer than 25 bytes (the profile path being
+        longer) Chrome keeps the system temporary directory, as before;
+        Chrome on macOS binds longer paths;
       - no automation extension (upstream's `useAutomationExtension:
         False`);
       - the user agent override (L478-480) and the page-load timeout.
@@ -1001,7 +1015,8 @@ Kept short and listed in the README:
       the download directory, the user's `~/Downloads` by default; under
       upstream that file lands there too. The port's profile carries a
       `Default/Preferences` setting `download.default_directory` (and
-      `savefile.default_directory`) to `<profile>/Downloads`; the
+      `savefile.default_directory`) to `<profile>/Downloads`, and
+      `download_restrictions` to 3 (block all downloads); the
       off-the-record context shares it, so whatever a page downloads
       stays in the profile and is removed with it. DevTools'
       `setDownloadBehavior` was measured and rejected (Chrome 158, macOS

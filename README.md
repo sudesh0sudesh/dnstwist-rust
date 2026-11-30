@@ -519,7 +519,8 @@ for `--lsh` and the `--phash` checks), `--page-only`, `--lsh-only`,
 `tests/golden/signals.json`).
 
 A JSON fixture over 200 KiB is written gzip-compressed (`<name>.json.gz`,
-level 9, mtime 0) and the others plain; the tests read either form
+level 9, with a fixed header: mtime 0, no file name, OS byte 255) and the
+others plain; the tests read either form
 (`tests/support/golden.rs`), and `tests/golden_fixtures.rs` checks the rule.
 `tools/reference/gzip_cases.py` stores `gzip_cases.json` the same way. The
 100,000-line dictionary input of `dict_read.json` is not stored: the fixture

@@ -11,7 +11,6 @@ use rustls::pki_types::{CertificateDer, ServerName};
 use serde_json::{Value, json};
 use std::io::{ErrorKind, Read, Write};
 use std::net::{SocketAddr, TcpStream};
-use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use support::fakes::{CONNECT_OK, ConnectFakes, Scenario, page_scenarios, tls_dir};
@@ -261,7 +260,7 @@ fn failed_handshake_records_nothing() {
 fn page_scenarios_start() {
     let names = page_scenarios();
     assert!(names.len() >= 35, "{} page scenarios", names.len());
-    let golden = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/golden/page");
+    let golden = support::golden::dir("page");
     for name in names {
         let scenario = Scenario::load(&name);
         assert!(scenario.dns_servers.is_empty(), "{name}");
@@ -272,10 +271,7 @@ fn page_scenarios_start() {
             .keys()
             .collect();
         assert_eq!(fakes.endpoints.len(), keys.len(), "{name}");
-        let fixture: Value = serde_json::from_str(
-            &std::fs::read_to_string(golden.join(format!("{name}.json"))).unwrap(),
-        )
-        .unwrap();
+        let fixture = support::golden::json(&golden.join(format!("{name}.json")));
         let recorded: Vec<&String> = fixture["requests"].as_object().unwrap().keys().collect();
         assert_eq!(recorded, keys, "{name}");
     }
