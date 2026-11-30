@@ -49,7 +49,13 @@
 //! response head 256 KiB (Chrome's own limit); connecting gives up after
 //! the `timeout` given to [`GuardProxy::start`] (the scanner's
 //! `pageload_timeout`, as long as Chrome would wait); a connection with no
-//! traffic either way for 60 s is closed.
+//! traffic either way for 60 s is closed, and while the connection cap is
+//! reached one with none for 1 s (final review M2: Chrome keeps idle
+//! kept-alive and tunnel connections pooled, and with every worker's
+//! Chrome sharing the guard a new connection would otherwise wait for
+//! the 60 s, past the page-load timeout). A connection waiting on a slow
+//! target is idle too, so at the cap a target silent for over 1 s loses
+//! its connection.
 //!
 //! **Shutdown.** Every wait is sliced (at most 100 ms) and checks a stop
 //! token. Dropping the [`GuardProxy`] cancels it, shuts every open socket
@@ -66,7 +72,7 @@ use super::proxy::Proxies;
 use std::collections::HashMap;
 use std::io::{self, Read, Write};
 use std::net::{Ipv4Addr, Ipv6Addr, Shutdown, SocketAddr, TcpListener, TcpStream};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
@@ -75,6 +81,10 @@ use std::time::{Duration, Instant};
 const MAX_RESPONSE_HEAD: usize = 256 * 1024;
 /// How often the accept loop polls its non-blocking listener.
 const POLL: Duration = Duration::from_millis(5);
+/// The idle limit while the connection cap is reached: idle kept-alive
+/// and tunnel connections (Chrome pools up to 32 per browser, and every
+/// worker's Chrome shares the guard) give their slots up to new ones.
+const FULL_IDLE: Duration = Duration::from_secs(1);
 /// The relay buffer.
 const COPY: usize = 16 * 1024;
 const CONNECT_OK: &[u8] = b"HTTP/1.1 200 Connection established\r\n\r\n";
@@ -151,6 +161,9 @@ struct Shared {
     timeout: Duration,
     limits: Limits,
     stop: CancelToken,
+    /// Set by the accept loop while `limits.connections` are open: the
+    /// idle limit is then at most [`FULL_IDLE`].
+    full: AtomicBool,
     /// Every open socket (shared, not duplicated), shut down on drop.
     sockets: Mutex<HashMap<u64, Arc<TcpStream>>>,
     next_socket: AtomicU64,
@@ -187,6 +200,7 @@ impl GuardProxy {
             timeout,
             limits,
             stop: CancelToken::new(),
+            full: AtomicBool::new(false),
             sockets: Mutex::new(HashMap::new()),
             next_socket: AtomicU64::new(0),
         });
@@ -250,12 +264,16 @@ impl Drop for Registered<'_> {
 }
 
 /// Accepts until stopped, one thread per client connection, at most
-/// `limits.connections` at once; then joins them all.
+/// `limits.connections` at once (while that many are open, `Shared::full`
+/// is set and idle connections close after [`FULL_IDLE`]); then joins
+/// them all.
 fn accept_loop(listener: &TcpListener, shared: &Arc<Shared>) {
     let mut conns: Vec<JoinHandle<()>> = Vec::new();
     while !shared.stop.is_cancelled() {
         conns.retain(|h| !h.is_finished());
-        if conns.len() >= shared.limits.connections {
+        let full = conns.len() >= shared.limits.connections;
+        shared.full.store(full, Ordering::Relaxed);
+        if full {
             thread::sleep(POLL);
             continue;
         }
@@ -306,7 +324,11 @@ impl Ctx<'_> {
         let idle = self
             .now_ms()
             .saturating_sub(self.last.load(Ordering::Relaxed));
-        !self.shared.stop.is_cancelled() && u128::from(idle) < self.shared.limits.idle.as_millis()
+        let mut limit = self.shared.limits.idle;
+        if self.shared.full.load(Ordering::Relaxed) {
+            limit = limit.min(FULL_IDLE);
+        }
+        !self.shared.stop.is_cancelled() && u128::from(idle) < limit.as_millis()
     }
 
     /// One read, in slices; `Ok(0)` at EOF.
@@ -1384,6 +1406,56 @@ mod tests {
             got_reply(&mut c, Duration::from_secs(2)),
             "served once a slot frees"
         );
+        drop(g);
+        stop.cancel();
+        handle.join().unwrap();
+    }
+
+    /// Final review M2: at the cap, idle kept-alive connections give their
+    /// slots up within about 1 s, not the 60 s idle limit.
+    #[test]
+    fn full_cap_reaps_idle_kept_alive_connections() {
+        let (addr, handle, stop) = target();
+        let hooks = TestHooks {
+            connect_map: Some(vec![(("t.test".into(), 80), addr)]),
+            ..TestHooks::default()
+        };
+        let limits = Limits {
+            connections: 2,
+            ..Limits::DEFAULT
+        };
+        let g = GuardProxy::start_with(
+            Arc::new(Proxies::default()),
+            hooks,
+            Duration::from_secs(2),
+            limits,
+        )
+        .unwrap();
+        // Two clients served once and kept alive (`Content-Length`
+        // framing), then idle.
+        let mut kept: Vec<TcpStream> = (0..2).map(|_| get(&g)).collect();
+        for s in &mut kept {
+            assert!(got_reply(s, Duration::from_secs(2)), "first requests");
+        }
+        let started = Instant::now();
+        let mut c = get(&g);
+        assert!(
+            got_reply(&mut c, Duration::from_secs(3)),
+            "the third client is served"
+        );
+        let took = started.elapsed();
+        assert!(took < Duration::from_secs(2), "{took:?}");
+        // The kept-alive connections were the ones closed.
+        let closed = kept
+            .iter_mut()
+            .filter(|s| {
+                let mut s: &TcpStream = s;
+                s.set_read_timeout(Some(Duration::from_millis(200)))
+                    .unwrap();
+                matches!(s.read(&mut [0u8; 16]), Ok(0))
+            })
+            .count();
+        assert!(closed >= 1, "an idle connection gave its slot up");
         drop(g);
         stop.cancel();
         handle.join().unwrap();

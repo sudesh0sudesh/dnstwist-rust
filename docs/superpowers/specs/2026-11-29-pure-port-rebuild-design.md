@@ -809,7 +809,11 @@ Kept short and listed in the README:
         starts its own, so concurrent scans in one process add up. A request head of at most 64 KiB (a response head: 256 KiB, as
         Chrome's own limit), a connect timeout of
         `WEBDRIVER_PAGELOAD_TIMEOUT` (Chrome would wait that long), and
-        idle connections closed after 60 s. Each scan call owns its guard;
+        idle connections closed after 60 s, or after 1 s while the cap is
+        reached (final review M2: Chrome pools idle kept-alive and tunnel
+        connections, so a new one would wait past the page-load timeout;
+        a target silent for over 1 s at the cap loses its connection
+        too). Each scan call owns its guard;
         it stops, closing every connection, when the call ends.
     - **Refused IPv4.** Unspecified and "this network" 0/8, loopback
       127/8, RFC 1918 (10/8, 172.16/12, 192.168/16), CGNAT 100.64/10,
