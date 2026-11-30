@@ -486,7 +486,9 @@ use the `ScanCallbacks` methods).
     like chromedriver's `normal` page-load strategy. Error text is the
     DevTools error (`net::ERR_CONNECTION_REFUSED`, `page load timed out
     after 12.0 s`), not selenium's. Screenshots of rows that end
-    `NotScanned` (deviation 20) are deleted. A Ctrl-C during the startup
+    `NotScanned` (deviation 20) are deleted. A download a candidate page
+    starts goes to the browser's own profile, removed when it ends, not to
+    `~/Downloads`. A Ctrl-C during the startup
     browser probe prints `KeyboardInterrupt` and kills Chrome (upstream
     dies there with a traceback).
 24. **`using proxy:` line.** Upstream joins `set(proxies.values())`, whose

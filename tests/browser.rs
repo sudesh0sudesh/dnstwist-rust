@@ -654,6 +654,7 @@ fn html(body: &str) -> HttpReply {
 /// - `/e404-empty` and `/e500-empty`: an error status with an empty body
 ///   (`net::ERR_HTTP_RESPONSE_CODE_FAILURE` in Chrome);
 /// - `/e204` and `/dl`: a 204 and an attachment (`net::ERR_ABORTED`);
+/// - `/dl-named?name=F`: an attachment named `F`;
 /// - `/empty`: the connection closed without a response
 ///   (`net::ERR_EMPTY_RESPONSE`);
 /// - `/drip`: a head promising 1 MB, then one byte every 100 ms;
@@ -716,6 +717,15 @@ fn page_server() -> FakeHttp {
                   content-disposition: attachment; filename=x.bin\r\n\
                   content-length: 10\r\nconnection: close\r\n\r\nnot a page"
                     .to_vec(),
+            ),
+            "/dl-named" => HttpReply::Bytes(
+                format!(
+                    "HTTP/1.1 200 OK\r\ncontent-type: application/octet-stream\r\n\
+                     content-disposition: attachment; filename={}\r\n\
+                     content-length: 10\r\nconnection: close\r\n\r\nnot a page",
+                    query.strip_prefix("name=").unwrap_or("x.bin")
+                )
+                .into_bytes(),
             ),
             "/empty" => HttpReply::Bytes(Vec::new()),
             "/drip" => HttpReply::Drip {
@@ -955,6 +965,107 @@ fn rendered_navigation_errors() {
     let err = get(&mut b, "http://page.test/empty").unwrap_err();
     assert_eq!(err, "net::ERR_EMPTY_RESPONSE");
     assert!(started.elapsed() < Duration::from_secs(5));
+}
+
+/// Whether `name` is the download's file, or (`temporary`) Chrome's
+/// temporary file for a download (`.com.google.Chrome.XXXXXX` on macOS,
+/// `.org.chromium.Chromium.XXXXXX` on Linux), which it creates in the
+/// download directory when a download starts. The profile has temporary
+/// files of its own by those names, so it is searched for the first only.
+fn is_download_file(name: &str, unique: &str, temporary: bool) -> bool {
+    name.contains(unique)
+        || name.ends_with(".crdownload")
+        || (temporary
+            && (name.starts_with(".com.google.Chrome.")
+                || name.starts_with(".org.chromium.Chromium.")))
+}
+
+/// The download files (see `is_download_file`) with their sizes: in the
+/// user's folder `dir` at its top, or through the whole `profile`.
+fn download_files(dir: &Path, unique: &str, profile: bool, found: &mut Vec<(PathBuf, u64)>) {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        if entry.file_type().is_ok_and(|t| t.is_dir()) {
+            if profile {
+                download_files(&entry.path(), unique, true, found);
+            }
+        } else if is_download_file(&entry.file_name().to_string_lossy(), unique, !profile) {
+            let len = entry.metadata().map_or(0, |m| m.len());
+            found.push((entry.path(), len));
+        }
+    }
+}
+
+/// Deviation 23: downloads stay in the profile. A page served as an
+/// attachment (`net::ERR_ABORTED`) still returns at once with the page
+/// shown before and a screenshot, and nothing of it reaches the user's
+/// Downloads folder (Chrome's default download directory in headless mode
+/// on macOS and Linux) or is left in the profile. Headless Chrome 158
+/// cancels the download, but first writes the bytes into a temporary file
+/// in the download directory; with the default directory that file shows
+/// up in `~/Downloads` while the download runs, which fails the test
+/// (measured: without the profile's preference the watcher sees it).
+#[test]
+fn downloads_stay_in_the_profile() {
+    let Some(chrome) = chrome() else { return };
+    let web = page_server();
+    let g = page_guard(&web);
+    let registry = BrowserRegistry::default();
+    let mut b = launch(&guarded(chrome, &g, Duration::from_secs(12)), &registry);
+    let downloads = PathBuf::from(std::env::var_os("HOME").expect("HOME")).join("Downloads");
+    // (directory, whether it is the profile)
+    let dirs = [
+        (downloads.clone(), false),
+        (b.profile_dir().to_path_buf(), true),
+    ];
+    let unique = format!("dnstwist-download-test-{}.bin", std::process::id());
+
+    // Watches the user's folder while the download runs.
+    let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let watcher = {
+        let (unique, stop) = (unique.clone(), stop.clone());
+        thread::spawn(move || {
+            let mut seen = Vec::new();
+            while !stop.load(std::sync::atomic::Ordering::Relaxed) {
+                download_files(&downloads, &unique, false, &mut seen);
+                thread::sleep(Duration::from_millis(1));
+            }
+            seen.sort();
+            seen.dedup();
+            seen
+        })
+    };
+    get(&mut b, "http://page.test/fast").expect("get");
+    let url = format!("http://page.test/dl-named?name={unique}");
+    let started = Instant::now();
+    get(&mut b, &url).unwrap_or_else(|e| panic!("{url}: {e}"));
+    let elapsed = started.elapsed();
+    let state = page_state(&mut b);
+    println!("{url}: Ok after {elapsed:?}; page {state}");
+    assert!(elapsed < Duration::from_secs(2), "{url}: {elapsed:?}");
+    assert_eq!(state["href"], "http://page.test/fast", "{state}");
+    let png = b.screenshot(&CancelToken::new()).expect("screenshot");
+    assert_eq!(&png[..8], b"\x89PNG\r\n\x1a\n");
+    assert!(
+        web.requests()
+            .iter()
+            .any(|r| r.target.starts_with("/dl-named")),
+        "the attachment was requested"
+    );
+
+    // Long enough for Chrome to finish or cancel the download.
+    thread::sleep(Duration::from_secs(2));
+    stop.store(true, std::sync::atomic::Ordering::Relaxed);
+    let seen = watcher.join().unwrap();
+    println!("seen while downloading: {seen:?}");
+    assert!(seen.is_empty(), "download files seen: {seen:?}");
+    let mut left = Vec::new();
+    for (dir, profile) in &dirs {
+        download_files(dir, &unique, *profile, &mut left);
+    }
+    assert!(left.is_empty(), "files left: {left:?}");
 }
 
 /// An upstream proxy that answers every request `407` (credentials are

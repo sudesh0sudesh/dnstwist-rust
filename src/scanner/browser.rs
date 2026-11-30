@@ -17,7 +17,8 @@
 //!   `--remote-debugging-port` and chromedriver's `--user-data-dir`;
 //! - `--remote-debugging-pipe`;
 //! - `--user-data-dir=` a fresh directory under the temporary directory,
-//!   with a random name and mode 0700;
+//!   with a random name and mode 0700, whose `Default/Preferences` set the
+//!   download directory to its `Downloads` (`write_preferences`);
 //! - the guard proxy's flags (deviation 21) when [`BrowserConfig::guard`] is
 //!   set, else upstream's `--proxy-server` ([`BrowserConfig::proxy_server`]),
 //!   if any;
@@ -230,6 +231,8 @@ const TARGET_EVENTS: &[&str] = &[
 ];
 /// The profile directory's name prefix.
 const PROFILE_PREFIX: &str = "dnstwist-chrome-";
+/// The download directory, in the profile (see `write_preferences`).
+const PROFILE_DOWNLOADS: &str = "Downloads";
 
 const NOT_FOUND: &str = "Chrome or Chromium not found (set ScanOptions::chrome_path or --chrome)";
 
@@ -490,12 +493,50 @@ fn make_profile() -> io::Result<PathBuf> {
         let name: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
         let dir = base.join(format!("{PROFILE_PREFIX}{name}"));
         match std::fs::DirBuilder::new().mode(0o700).create(&dir) {
-            Ok(()) => return Ok(dir),
+            Ok(()) => {
+                if let Err(e) = write_preferences(&dir) {
+                    remove_profile(&dir);
+                    return Err(e);
+                }
+                return Ok(dir);
+            }
             Err(e) if e.kind() == io::ErrorKind::AlreadyExists => last = Some(e),
             Err(e) => return Err(e),
         }
     }
     Err(last.unwrap_or_else(|| io::Error::other("no profile directory")))
+}
+
+/// Keeps downloads in the profile (deviation 23). A candidate page can
+/// start a download (an attachment, `net::ERR_ABORTED`); headless Chrome
+/// 158 cancels it, but first writes the bytes received into a temporary
+/// file (`.com.google.Chrome.XXXXXX`, `.org.chromium.Chromium.XXXXXX`) in
+/// the download directory, which is the user's `~/Downloads` by default.
+/// The profile's `download.default_directory` (which its off-the-record
+/// context shares) moves that directory to `<profile>/Downloads`, removed
+/// with the profile. DevTools' `setDownloadBehavior` does not do: the
+/// browser-level command reaches only the default context (the
+/// off-the-record context is unknown to it by id), and with the page-level
+/// one (`deny`) Chrome still creates the temporary file, then in
+/// `~/Downloads` whatever the preference says, and may write bytes to it
+/// before the denial lands (measured with Chrome 158 on macOS and Linux).
+fn write_preferences(profile: &Path) -> io::Result<()> {
+    let downloads = profile.join(PROFILE_DOWNLOADS);
+    let default = profile.join("Default");
+    for dir in [&downloads, &default] {
+        std::fs::DirBuilder::new().mode(0o700).create(dir)?;
+    }
+    let downloads = downloads
+        .to_str()
+        .ok_or_else(|| io::Error::other("the profile path is not UTF-8"))?;
+    let prefs = json!({
+        "download": {
+            "default_directory": downloads,
+            "prompt_for_download": false,
+        },
+        "savefile": {"default_directory": downloads},
+    });
+    std::fs::write(default.join("Preferences"), prefs.to_string())
 }
 
 // ---------------------------------------------------------------- inbox

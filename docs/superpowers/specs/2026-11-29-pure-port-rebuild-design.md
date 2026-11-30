@@ -971,7 +971,8 @@ Kept short and listed in the README:
         after upstream's `--disable-features=TranslateUI`, and Chrome uses
         the last;
       - its own profile directory (mode 0700, a random name under the
-        temporary directory, removed when the browser ends);
+        temporary directory, removed when the browser ends), whose
+        preferences keep downloads in it (below);
       - no automation extension (upstream's `useAutomationExtension:
         False`);
       - the user agent override (L478-480) and the page-load timeout.
@@ -985,6 +986,29 @@ Kept short and listed in the README:
       command-line report (`Browser.getBrowserCommandLine`) needs
       `--enable-automation`, so the recording and the tests read
       `chrome://version` instead.
+    - **Downloads stay in the profile** (follow-up 1). A candidate page
+      can start a download (an attachment: `ERR_ABORTED`, rendered as
+      below). Headless Chrome 158 cancels it, but first writes the bytes
+      it has received into a temporary file
+      (`.com.google.Chrome.XXXXXX`, `.org.chromium.Chromium.XXXXXX`) in
+      the download directory, the user's `~/Downloads` by default; under
+      upstream that file lands there too. The port's profile carries a
+      `Default/Preferences` setting `download.default_directory` (and
+      `savefile.default_directory`) to `<profile>/Downloads`; the
+      off-the-record context shares it, so whatever a page downloads
+      stays in the profile and is removed with it. DevTools'
+      `setDownloadBehavior` was measured and rejected (Chrome 158, macOS
+      and Linux): `Browser.setDownloadBehavior` without a
+      `browserContextId` sets only the default context (the tab's download
+      still receives its bytes), and the off-the-record context is unknown
+      to it by id (`Failed to find browser context`); the page-level
+      `Page.setDownloadBehavior {behavior: "deny"}` does cover the tab, but
+      Chrome then creates the temporary file in `~/Downloads` whatever the
+      preference says and can write bytes to it before the denial lands.
+      The row is rendered as before: `get` returns at once and the
+      screenshot is of the page shown (`tests/browser.rs`
+      `downloads_stay_in_the_profile`, which watches `~/Downloads` during
+      the download and fails without the preference).
     - **Discovery.** Chrome is found at `ScanOptions::chrome_path` (hidden
       CLI flag `--chrome PATH`; a path that is not an executable file is an
       error, `Chrome not found at <path> (not an executable file)`), else
