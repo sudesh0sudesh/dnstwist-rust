@@ -5,4 +5,5 @@
 pub mod cli;
 pub mod fakes;
 pub mod format;
+pub mod golden;
 pub mod scan;

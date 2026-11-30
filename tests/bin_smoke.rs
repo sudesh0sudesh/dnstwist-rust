@@ -3,20 +3,23 @@
 
 #[cfg(feature = "test-hooks")]
 mod support;
+#[cfg(feature = "test-hooks")]
+use support::golden;
+// Without the feature, the golden fixture reader of `support` alone.
+#[cfg(not(feature = "test-hooks"))]
+#[allow(dead_code)]
+#[path = "support/golden.rs"]
+mod golden;
 
 use dnstwist::{Format, Fuzzer};
 use serde_json::Value;
 use std::io::Read;
-use std::path::Path;
 use std::process::{Command, Stdio};
 
 const EXE: &str = env!("CARGO_BIN_EXE_dnstwist-rust");
 
 fn golden(name: &str) -> Value {
-    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("tests/golden/cli")
-        .join(format!("{name}.json"));
-    serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap()
+    golden::json(&golden::dir("cli").join(format!("{name}.json")))
 }
 
 fn run(args: &[&str]) -> (i32, String, String) {
@@ -102,7 +105,8 @@ mod signals {
     use std::time::{Duration, Instant};
 
     fn recorded() -> Vec<Value> {
-        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/golden/signals.json");
+        let path =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/golden/signals.json");
         let doc: Value = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
         doc["cases"].as_array().unwrap().clone()
     }

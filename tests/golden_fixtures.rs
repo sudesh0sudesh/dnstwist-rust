@@ -1,25 +1,13 @@
 //! Sanity checks on the committed golden fixtures.
 
+mod support;
+
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
+use support::golden::{self, GZ_THRESHOLD, json, json_files};
 
 fn golden() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/golden")
-}
-
-fn json(path: &Path) -> serde_json::Value {
-    let text = fs::read_to_string(path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
-    serde_json::from_str(&text).unwrap_or_else(|e| panic!("{}: {e}", path.display()))
-}
-
-fn json_files(dir: &Path) -> Vec<PathBuf> {
-    let mut files: Vec<_> = fs::read_dir(dir)
-        .unwrap_or_else(|e| panic!("{}: {e}", dir.display()))
-        .map(|e| e.unwrap().path())
-        .filter(|p| p.extension().is_some_and(|x| x == "json"))
-        .collect();
-    files.sort();
-    files
+    golden::dir("")
 }
 
 #[test]
@@ -72,4 +60,41 @@ fn fixtures_parse() {
         let text = fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
         assert!(!text.is_empty(), "{name}: empty");
     }
+}
+
+/// The storage rule (`tools/reference/golden.py` `write_bytes_fixture`): a
+/// JSON fixture over 200 KiB is stored only as `.json.gz`, every other one
+/// only plain; each `.gz` decompresses to valid UTF-8 JSON.
+#[test]
+fn large_fixtures_are_compressed() {
+    let mut stack = vec![golden()];
+    let mut compressed = 0;
+    while let Some(dir) = stack.pop() {
+        for entry in fs::read_dir(&dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                stack.push(path);
+                continue;
+            }
+            let name = path.file_name().unwrap().to_str().unwrap();
+            if let Some(plain) = name.strip_suffix(".gz") {
+                assert!(plain.ends_with(".json"), "{}", path.display());
+                let plain = path.with_file_name(plain);
+                assert!(!plain.exists(), "{} stored twice", plain.display());
+                let text = golden::read(&plain);
+                assert!(text.len() > GZ_THRESHOLD, "{}: small", path.display());
+                serde_json::from_str::<serde_json::Value>(&text)
+                    .unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+                compressed += 1;
+            } else if name.ends_with(".json") {
+                let len = fs::metadata(&path).unwrap().len();
+                assert!(
+                    len <= GZ_THRESHOLD as u64,
+                    "{}: {len} bytes, not compressed",
+                    path.display()
+                );
+            }
+        }
+    }
+    assert!(compressed >= 18, "only {compressed} compressed fixtures");
 }

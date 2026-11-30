@@ -1,5 +1,7 @@
 //! Golden tests for the dictionary and TLD list readers.
 
+mod support;
+
 use dnstwist::fuzzer::{
     InputError, NotUtf8, parse_dictionary, parse_tld_dictionary, read_dictionary,
     read_tld_dictionary,
@@ -25,17 +27,47 @@ fn b64(s: &str) -> Vec<u8> {
     out
 }
 
+/// The input of a `generated` row (too large to store): its `line` with
+/// `%d` replaced by 0 to `count`-1, joined, checked against the recorded
+/// SHA-256 of the bytes upstream read (`tools/reference/golden.py`
+/// `DICT_READ_GENERATED`).
+fn generated_input(row: &serde_json::Value) -> Vec<u8> {
+    use sha2::{Digest, Sha256};
+    let spec = &row["generated"];
+    let (prefix, suffix) = spec["line"].as_str().unwrap().split_once("%d").unwrap();
+    let count = spec["count"].as_u64().unwrap();
+    let mut bytes = Vec::new();
+    for i in 0..count {
+        bytes.extend_from_slice(format!("{prefix}{i}{suffix}").as_bytes());
+    }
+    let digest: String = Sha256::digest(&bytes)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    assert_eq!(
+        digest,
+        row["bytes_sha256"].as_str().unwrap(),
+        "{}",
+        row["name"]
+    );
+    bytes
+}
+
 #[test]
 fn dictionary_reading_matches_python() {
-    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/golden/dict_read.json");
-    let value: serde_json::Value =
-        serde_json::from_str(&fs::read_to_string(path).unwrap()).unwrap();
+    let value = support::golden::json(&support::golden::dir("dict_read.json"));
     let rows = value.as_array().unwrap();
     assert!(rows.len() >= 46, "only {} rows", rows.len());
+    let mut generated = 0;
     for row in rows {
         let name = row["name"].as_str().unwrap();
         let kind = row["kind"].as_str().unwrap();
-        let bytes = b64(row["bytes_b64"].as_str().unwrap());
+        let bytes = if row.get("generated").is_some() {
+            generated += 1;
+            generated_input(row)
+        } else {
+            b64(row["bytes_b64"].as_str().unwrap())
+        };
         let got = match kind {
             "dictionary" => parse_dictionary(&bytes),
             "tld" => parse_tld_dictionary(&bytes),
@@ -54,6 +86,23 @@ fn dictionary_reading_matches_python() {
         } else {
             assert_eq!(got, Err(NotUtf8), "{name}/{kind}");
         }
+    }
+    // The one generated input, both kinds: `w0\n` to `w99999\n`, every
+    // line an entry.
+    assert_eq!(generated, 2);
+    for row in rows.iter().filter(|r| r.get("generated").is_some()) {
+        assert_eq!(row["name"], "100k-lines");
+        assert_eq!(row["generated"]["line"], "w%d\n");
+        assert_eq!(row["generated"]["count"], 100_000);
+        let mut want: Vec<String> = (0..100_000).map(|i| format!("w{i}")).collect();
+        want.sort();
+        let entries: Vec<&str> = row["entries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|e| e.as_str().unwrap())
+            .collect();
+        assert_eq!(entries, want, "{}", row["kind"]);
     }
 }
 

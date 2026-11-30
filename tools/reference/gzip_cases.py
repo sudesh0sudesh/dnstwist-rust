@@ -7,6 +7,9 @@ Usage (from the repository root, with the venv built by setup.sh):
 
     DEST/venv/bin/python tools/reference/gzip_cases.py tests/golden/gzip_cases.json
 
+Over 200 KiB, the JSON is stored gzip-compressed as PATH.gz (level 9, mtime
+0), as golden.py stores its large fixtures; the tests read either.
+
 Deterministic (seeded). Each case is {"in": base64, "out": base64} or
 {"in": base64, "error": str(e), "error_type": type(e).__name__}. The members
 are made with zlib at fixed levels and mtime 0, so the file is stable for a
@@ -16,6 +19,7 @@ given zlib; the recorded results are what matter, not the generator.
 import base64
 import gzip
 import json
+import os
 import random
 import struct
 import sys
@@ -224,15 +228,30 @@ def main():
     for _ in range(300):
         n = rng.randrange(1, 40)
         cases.append(record(head + bytes(rng.randrange(256) for _ in range(n))))
-    with open(sys.argv[1], "w") as f:
-        json.dump({"python": sys.version.split()[0], "zlib": zlib.ZLIB_RUNTIME_VERSION, "cases": cases}, f, indent=0)
-        f.write("\n")
+    text = json.dumps({"python": sys.version.split()[0], "zlib": zlib.ZLIB_RUNTIME_VERSION, "cases": cases}, indent=0)
+    write_fixture(sys.argv[1], (text + "\n").encode())
     kinds = {}
     for c in cases:
         k = c.get("error", "ok")
         kinds[k] = kinds.get(k, 0) + 1
     for k, v in sorted(kinds.items(), key=lambda kv: -kv[1]):
         print(f"{v:5} {k}")
+
+
+def write_fixture(path, data):
+    """`data` to `path`, or gzip-compressed to `path`.gz when over 200 KiB
+    (golden.py's write_bytes_fixture); the other form is removed."""
+    gz = path + ".gz"
+    if len(data) > 200 * 1024:
+        with open(gz, "wb") as f:
+            f.write(gzip.compress(data, compresslevel=9, mtime=0))
+        if os.path.exists(path):
+            os.remove(path)
+    else:
+        with open(path, "wb") as f:
+            f.write(data)
+        if os.path.exists(gz):
+            os.remove(gz)
 
 
 if __name__ == "__main__":

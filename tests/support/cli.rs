@@ -59,19 +59,11 @@ impl Drop for Placeholders {
 
 /// Every `tests/golden/cli` case, by file stem, sorted.
 pub fn fixtures() -> Vec<(String, Value)> {
-    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/golden/cli");
-    let mut files: Vec<PathBuf> = fs::read_dir(&dir)
-        .unwrap()
-        .map(|e| e.unwrap().path())
-        .filter(|p| p.extension().is_some_and(|x| x == "json"))
-        .collect();
-    files.sort();
-    files
+    super::golden::json_files(&super::golden::dir("cli"))
         .into_iter()
         .map(|p| {
             let name = p.file_stem().unwrap().to_str().unwrap().to_string();
-            let value = serde_json::from_str(&fs::read_to_string(&p).unwrap()).unwrap();
-            (name, value)
+            (name, super::golden::json(&p))
         })
         .collect()
 }

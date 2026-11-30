@@ -1,10 +1,12 @@
 //! Golden tests for `Fuzzer::generate` against upstream dnstwist.
 
+mod support;
+
 use dnstwist::fuzzer::{Fuzzer, read_dictionary, read_tld_dictionary};
 use dnstwist::url::valid_fqdn;
-use std::fs;
 use std::path::Path;
 use std::time::Instant;
+use support::golden;
 
 fn strings(v: &serde_json::Value) -> Vec<String> {
     v.as_array()
@@ -32,13 +34,11 @@ const EDIT_FUZZERS: [&str; 13] = [
 
 #[test]
 fn per_fuzzer_matches_python_for_edit_fuzzers() {
-    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/golden/generate");
+    let dir = golden::dir("generate");
     let mut checked = 0;
     let mut failures = Vec::new();
-    for entry in fs::read_dir(dir).unwrap() {
-        let path = entry.unwrap().path();
-        let v: serde_json::Value =
-            serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+    for path in golden::json_files(&dir) {
+        let v = golden::json(&path);
         if v["fuzzers"].is_null() {
             continue;
         }
@@ -118,13 +118,11 @@ fn want_pairs(v: &serde_json::Value) -> Vec<(String, String)> {
 
 #[test]
 fn full_runs_match_python() {
-    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/golden/generate");
+    let dir = golden::dir("generate");
     let mut checked = Vec::new();
     let mut failures = Vec::new();
-    for entry in fs::read_dir(dir).unwrap() {
-        let path = entry.unwrap().path();
-        let v: serde_json::Value =
-            serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+    for path in golden::json_files(&dir) {
+        let v = golden::json(&path);
         let fuzzers = if v["fuzzers"].is_null() {
             Vec::new()
         } else {
@@ -167,11 +165,8 @@ fn full_runs_match_python() {
 
 #[test]
 fn americanexpress_and_co_uk_spot_checks() {
-    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/golden/generate");
-    let v: serde_json::Value = serde_json::from_str(
-        &fs::read_to_string(dir.join("americanexpress.com.dict.json")).unwrap(),
-    )
-    .unwrap();
+    let dir = golden::dir("generate");
+    let v = golden::json(&dir.join("americanexpress.com.dict.json"));
     let mut f = Fuzzer::new(
         "americanexpress.com",
         &strings(&v["dictionary"]),

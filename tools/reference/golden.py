@@ -63,6 +63,7 @@ run on macOS.
 import argparse
 import base64
 import copy
+import gzip
 import hashlib
 import importlib.util
 import json
@@ -124,9 +125,27 @@ def jline(obj):
     return json.dumps(obj, ensure_ascii=False)
 
 
-def write_text(path, text):
+# A JSON fixture larger than this is stored gzip-compressed as <name>.json.gz
+# (the Rust tests read either; tests/support/golden.rs).
+GZ_THRESHOLD = 200 * 1024
+
+
+def write_bytes_fixture(path, data):
+    """Write `data` to `path`, or, for a JSON file over GZ_THRESHOLD, to
+    `path`.gz: gzip level 9 with mtime 0 and no file name, so the same
+    contents give the same bytes. The other form is removed."""
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_bytes(text.encode("utf-8"))
+    gz = path.with_name(path.name + ".gz")
+    if path.suffix == ".json" and len(data) > GZ_THRESHOLD:
+        gz.write_bytes(gzip.compress(data, compresslevel=9, mtime=0))
+        path.unlink(missing_ok=True)
+    else:
+        path.write_bytes(data)
+        gz.unlink(missing_ok=True)
+
+
+def write_text(path, text):
+    write_bytes_fixture(path, text.encode("utf-8"))
 
 
 def write_list(path, items):
@@ -323,6 +342,16 @@ def read_entries(data, kind):
     return entries, None
 
 
+# Inputs too large to store: the fixture keeps how to make them (`line` with
+# %d replaced by 0 to count-1, joined) and their SHA-256, and the test makes
+# them again (tests/golden_input.rs).
+DICT_READ_GENERATED = {"100k-lines": {"line": "w%d\n", "count": 100000}}
+
+
+def generated_input(spec):
+    return b"".join((spec["line"] % i).encode() for i in range(spec["count"]))
+
+
 def dict_read_inputs():
     items = [
         ("crlf", b"foo\r\nbar\r\nbaz\r\n"),
@@ -342,7 +371,7 @@ def dict_read_inputs():
         ("unicode", "café\nstraße\n日本\n".encode("utf-8")),
         ("no-trailing-newline", b"foo\nbar"),
         ("empty", b""),
-        ("100k-lines", b"".join(b"w%d\n" % i for i in range(100000))),
+        ("100k-lines", generated_input(DICT_READ_GENERATED["100k-lines"])),
     ]
     for p in sorted((REPO / "dictionaries").glob("*.dict")):
         items.append(("bundled-" + p.name, p.read_bytes()))
@@ -354,10 +383,14 @@ def gen_dict_read(out):
     for name, data in dict_read_inputs():
         for kind in ("dictionary", "tld"):
             entries, error = read_entries(data, kind)
-            rows.append({
-                "name": name, "bytes_b64": base64.b64encode(data).decode(),
-                "kind": kind, "entries": entries, "error": error,
-            })
+            row = {"name": name}
+            if name in DICT_READ_GENERATED:
+                row["generated"] = DICT_READ_GENERATED[name]
+                row["bytes_sha256"] = hashlib.sha256(data).hexdigest()
+            else:
+                row["bytes_b64"] = base64.b64encode(data).decode()
+            row.update({"kind": kind, "entries": entries, "error": error})
+            rows.append(row)
     write_list(out / "dict_read.json", rows)
     return len(rows)
 

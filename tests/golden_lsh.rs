@@ -3,17 +3,14 @@
 //! (`_normalize` and the meta-refresh pattern). Written by
 //! `tools/reference/golden.py --lsh-only`.
 
+mod support;
+
 use dnstwist::testing::{meta_refresh_url, normalize};
 use dnstwist::{ssdeep_compare, ssdeep_hash, tlsh_diff, tlsh_hash, tlsh_score};
 use serde_json::Value;
-use std::fs;
-use std::path::Path;
 
 fn load(name: &str) -> Value {
-    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("tests/golden/lsh")
-        .join(name);
-    serde_json::from_str(&fs::read_to_string(path).unwrap()).unwrap()
+    support::golden::json(&support::golden::dir("lsh").join(name))
 }
 
 fn section<'a>(value: &'a Value, name: &str) -> &'a Vec<Value> {

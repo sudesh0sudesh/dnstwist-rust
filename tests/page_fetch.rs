@@ -962,8 +962,7 @@ fn gzip_bomb_cap() {
 /// `tools/reference/gzip_cases.py`).
 #[test]
 fn gzip_matches_cpython() {
-    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/golden/gzip_cases.json");
-    let table: Value = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+    let table = support::golden::json(&support::golden::dir("gzip_cases.json"));
     let cases = table["cases"].as_array().unwrap();
     assert!(cases.len() > 900, "{}", cases.len());
     for (i, case) in cases.iter().enumerate() {

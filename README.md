@@ -518,6 +518,13 @@ for `--lsh` and the `--phash` checks), `--page-only`, `--lsh-only`,
 `--proxy-only` (macOS only) and `--signals-only` (only
 `tests/golden/signals.json`).
 
+A JSON fixture over 200 KiB is written gzip-compressed (`<name>.json.gz`,
+level 9, mtime 0) and the others plain; the tests read either form
+(`tests/support/golden.rs`), and `tests/golden_fixtures.rs` checks the rule.
+`tools/reference/gzip_cases.py` stores `gzip_cases.json` the same way. The
+100,000-line dictionary input of `dict_read.json` is not stored: the fixture
+records how to make it and its SHA-256, and the test makes it again.
+
 The scan fixtures are produced without any real network traffic: each
 scenario in `tools/reference/scenarios/*.json` runs upstream's `Scanner`
 and `run()` against scripted fake servers (DNS, HTTP, SMTP, WHOIS, RDAP) on
