@@ -798,6 +798,13 @@ Kept short and listed in the README:
         gets its client connection closed with no response (Chrome: a
         navigation error such as `net::ERR_EMPTY_RESPONSE`). Neither
         renders a page, so the row gets no `phash`.
+      - **Replies that are not HTTP** (follow-up 2). A reply in which
+        Chrome would find no status line (no `http`, in any case,
+        starting in its first 5 bytes, once 8 bytes are in or the target
+        has closed) is relayed verbatim up to the target's close, and the
+        client connection is then closed: Chrome reads it as without the
+        guard (see deviation 23). A target that closes without a byte is
+        refused as before.
       - **Bounds.** At most `min(256, max(16, soft RLIMIT_NOFILE / 8))`
         concurrent client connections (more wait; 32 under macOS's
         default limit of 256, 128 under Linux's 1024). Each holds two
@@ -1047,19 +1054,27 @@ Kept short and listed in the README:
       page shown before stays), a connection closed without a response
       (`ERR_EMPTY_RESPONSE`) and a non-HTTP reply
       (`ERR_INVALID_HTTP_RESPONSE`): both show Chrome's error page. The
-      port renders the first two and fails every other `errorText`:
-      - `ERR_HTTP_RESPONSE_CODE_FAILURE`: the error document's load is
-        awaited as any page's, then the screenshot is taken;
+      port renders all but `ERR_EMPTY_RESPONSE` and fails every other
+      `errorText`:
+      - `ERR_HTTP_RESPONSE_CODE_FAILURE` and `ERR_INVALID_HTTP_RESPONSE`
+        (follow-up 2): the error document's load is awaited as any
+        page's, then the screenshot is taken. The guard relays a reply
+        that is not HTTP verbatim (below), so Chrome classifies it as it
+        would without the guard: `ERR_INVALID_HTTP_RESPONSE` on a port
+        other than the scheme's default, an HTTP/0.9 body (rendered, no
+        `errorText`) on port 80, both as under upstream. A guard refusal
+        never produces `ERR_INVALID_HTTP_RESPONSE`: it sends no byte
+        (absolute form) or a well-formed `502` (`CONNECT`);
       - `ERR_ABORTED`: no document is committed, so `get` returns at
         once (no load to wait for) and the screenshot is of what is
         shown, as under upstream, whose per-thread browser keeps the
         previous row's page;
       - `ERR_EMPTY_RESPONSE` and `ERR_TUNNEL_CONNECTION_FAILED` are how
         the guard's refusals (deviation 21) reach Chrome, so they still
-        fail: a target that really sends an empty response (or a
-        non-HTTP reply) gets no `phash` in the port, where upstream
-        scores Chrome's error page. `tools/phash_compare.py`'s `/empty`
-        page shows this difference; its other pages match upstream.
+        fail: a target that really sends an empty response gets no
+        `phash` in the port, where upstream scores Chrome's error page.
+        `tools/phash_compare.py`'s `/empty` page shows this difference;
+        its other pages (`/nonhttp` included) match upstream.
     - **Error text** is the DevTools error (`net::ERR_CONNECTION_REFUSED`,
       `page load timed out after 12.0 s`), not selenium's `Message: ...`
       with a stack trace.

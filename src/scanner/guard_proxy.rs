@@ -15,7 +15,11 @@
 //! end is accepted, harmless since heads are re-serialised with `\r\n`);
 //! response heads leniently, as Chrome reads them, and their framing
 //! (length, chunked, to the close) decides whether the client connection
-//! stays open.
+//! stays open. A reply that is not HTTP at all, as Chrome tells
+//! (`reply_kind`), is relayed verbatim up to the target's close, then the
+//! client connection is closed: Chrome sees the bytes it would see without
+//! the guard (an HTTP/0.9 body on the scheme's default port, else
+//! `net::ERR_INVALID_HTTP_RESPONSE`; deviation 23).
 //!
 //! **Routing.** When [`Proxies::for_scheme_no_bypass`] names an upstream
 //! proxy (`https` for `CONNECT`, `http` for absolute-form), the request is
@@ -35,7 +39,9 @@
 //! `net::ERR_TUNNEL_CONNECTION_FAILED`); an absolute-form request gets
 //! its client connection closed without a response (Chrome: a navigation
 //! error such as `net::ERR_EMPTY_RESPONSE`). A connect failure is refused
-//! the same way.
+//! the same way. A refusal thus never sends a byte that is not a
+//! well-formed response, so it never reaches Chrome as
+//! `net::ERR_INVALID_HTTP_RESPONSE`, which `Browser::get` renders.
 //!
 //! **Bounds.** At most `min(256, max(16, soft RLIMIT_NOFILE / 8))` client
 //! connections are served at once (more wait in the listen backlog); each
@@ -451,6 +457,19 @@ impl Peer {
         }
     }
 
+    /// What the reply starting in `buf` is (`reply_kind`), reading as
+    /// much as that takes (at most 8 bytes).
+    fn classify_reply(&mut self, cx: &Ctx<'_>) -> Result<ReplyKind, Closed> {
+        loop {
+            if let Some(kind) = reply_kind(&self.buf, false) {
+                return Ok(kind);
+            }
+            if !self.fill(cx)? {
+                return Ok(reply_kind(&self.buf, true).unwrap_or(ReplyKind::NotHttp));
+            }
+        }
+    }
+
     /// One line, through its `\n`, of at most `max` bytes.
     fn line(&mut self, cx: &Ctx<'_>, max: usize) -> Result<Vec<u8>, Closed> {
         let mut from = 0;
@@ -534,6 +553,39 @@ impl Peer {
 }
 
 // ------------------------------------------------------------- parsing
+
+/// What a target's reply is to Chrome.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ReplyKind {
+    /// It starts like a status line.
+    Http,
+    /// HTTP/0.9 to Chrome: no status line.
+    NotHttp,
+    /// The target closed without a byte (`net::ERR_EMPTY_RESPONSE`).
+    Empty,
+}
+
+/// How Chrome classifies a reply beginning with `buf`
+/// (`HttpUtil::LocateStartOfStatusLine` and
+/// `HttpStreamParser::FindAndParseResponseHeaders`): HTTP when `http`, in
+/// any case, starts at one of its first 5 bytes; not HTTP once 8 bytes
+/// hold none, or when the target closed (`eof`) after fewer; `None` while
+/// that is undecided.
+fn reply_kind(buf: &[u8], eof: bool) -> Option<ReplyKind> {
+    let http = (0..=4).any(|i| {
+        buf.get(i..i + 4)
+            .is_some_and(|w| w.eq_ignore_ascii_case(b"http"))
+    });
+    if http {
+        Some(ReplyKind::Http)
+    } else if buf.len() >= 8 || (eof && !buf.is_empty()) {
+        Some(ReplyKind::NotHttp)
+    } else if eof {
+        Some(ReplyKind::Empty)
+    } else {
+        None
+    }
+}
 
 /// The index just past the blank line ending a head (`\r\n\r\n` or a
 /// bare `\n\n`), looking from `from`.
@@ -1028,6 +1080,16 @@ fn forward(
         client.copy_body(cx, body, &server.stream)?;
     }
 
+    match server.classify_reply(cx)? {
+        // Closed before a byte: refused like a failed connect.
+        ReplyKind::Empty => return Err(Closed),
+        // Not HTTP: what Chrome would read without the guard.
+        ReplyKind::NotHttp => {
+            server.copy_to_end(cx, &client.stream)?;
+            return Ok(false);
+        }
+        ReplyKind::Http => {}
+    }
     loop {
         let raw = server.head(cx, MAX_RESPONSE_HEAD)?.ok_or(Closed)?;
         let (reply, reply_old, code) = Head::response(&raw).ok_or(Closed)?;
@@ -1070,6 +1132,27 @@ mod tests {
 
     fn head(raw: &str) -> Head {
         Head::request(raw.as_bytes()).expect("parses")
+    }
+
+    #[test]
+    fn reply_kinds() {
+        use ReplyKind::*;
+        for (buf, eof, want) in [
+            (&b"HTTP/1.1 200 OK"[..], false, Some(Http)),
+            (b"http", false, Some(Http)),
+            (b"\r\nHtTp/1.0", false, Some(Http)),
+            (b"xxxxhttp", false, Some(Http)),
+            (b"xxxxxhttp", false, Some(NotHttp)),
+            (b"SSH-2.0-", false, Some(NotHttp)),
+            (b"SSH-2.0", false, None),
+            (b"htt", false, None),
+            (b"", false, None),
+            (b"htt", true, Some(NotHttp)),
+            (b"x", true, Some(NotHttp)),
+            (b"", true, Some(Empty)),
+        ] {
+            assert_eq!(reply_kind(buf, eof), want, "{buf:?} {eof}");
+        }
     }
 
     #[test]

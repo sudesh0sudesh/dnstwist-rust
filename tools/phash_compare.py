@@ -11,14 +11,16 @@ Selenium Manager may download chromedriver from Google's Chrome for Testing
 site the first time upstream's side runs. This tool is never run by
 `cargo test` or CI.
 
---pages DIR serves every file in DIR instead of the 13 built-in pages.
+--pages DIR serves every file in DIR instead of the 14 built-in pages.
 
-The built-in pages include five that are navigation errors in Chrome:
+The built-in pages include six that are navigation errors in Chrome:
 /e404-empty and /e500-empty (an error status with an empty body,
 net::ERR_HTTP_RESPONSE_CODE_FAILURE), /e204 and /dl (a 204 and an
-attachment, net::ERR_ABORTED) and /empty (the connection closed without a
-response, net::ERR_EMPTY_RESPONSE). Upstream renders all five; the port
-renders the first four and fails /empty (deviation 23).
+attachment, net::ERR_ABORTED), /nonhttp (a reply that is not HTTP,
+net::ERR_INVALID_HTTP_RESPONSE on this non-default port) and /empty (the
+connection closed without a response, net::ERR_EMPTY_RESPONSE). Upstream
+renders all six; the port renders the first five and fails /empty
+(deviation 23).
 """
 
 import argparse
@@ -78,6 +80,10 @@ def handler_for(pages, dirmode):
             if path == "/empty":
                 self.close_connection = True
                 return
+            if path == "/nonhttp":
+                self.wfile.write(b"SSH-2.0-OpenSSH_9.6\r\nProtocol mismatch.\n")
+                self.close_connection = True
+                return
             if path == "/slow":
                 time.sleep(3)
                 path = "/text"
@@ -113,7 +119,7 @@ def main():
     else:
         pages = dict(BUILTIN)
         paths = ["/text", "/images", "/css", "/redirect", "/js", "/meta", "/slow", "/notfound",
-                 "/e404-empty", "/e500-empty", "/e204", "/dl", "/empty"]
+                 "/e404-empty", "/e500-empty", "/e204", "/dl", "/nonhttp", "/empty"]
 
     srv = ThreadingHTTPServer(("127.0.0.1", 0), handler_for(pages, bool(args.pages)))
     port = srv.server_address[1]

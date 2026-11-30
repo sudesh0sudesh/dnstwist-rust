@@ -220,6 +220,10 @@ const STOP_TIMEOUT: Duration = Duration::from_secs(1);
 /// The `Page.navigate` error for an error status with an empty body, which
 /// chromedriver renders (Chrome commits its error document).
 const HTTP_RESPONSE_CODE_FAILURE: &str = "net::ERR_HTTP_RESPONSE_CODE_FAILURE";
+/// The `Page.navigate` error for a reply that is not HTTP (on a port other
+/// than the scheme's default), which chromedriver renders (Chrome commits
+/// its error document).
+const INVALID_HTTP_RESPONSE: &str = "net::ERR_INVALID_HTTP_RESPONSE";
 /// The `Page.navigate` error for a 204 or a download, which chromedriver
 /// renders (no document is committed; the page shown stays).
 const ABORTED: &str = "net::ERR_ABORTED";
@@ -993,11 +997,13 @@ impl Browser {
     ///
     /// - `Page.navigate` failing (`errorText`, such as
     ///   `net::ERR_CONNECTION_REFUSED`) fails with that text, except for
-    ///   the two errors chromedriver 158 still renders that the guard
-    ///   never causes (deviation 23): `net::ERR_HTTP_RESPONSE_CODE_FAILURE`
-    ///   (an error status with an empty body; Chrome's error document is
-    ///   waited for like any page) and `net::ERR_ABORTED` (a 204 or a
-    ///   download; it returns at once, and the page shown stays).
+    ///   the errors chromedriver 158 still renders that the guard's
+    ///   refusals never cause (deviation 23):
+    ///   `net::ERR_HTTP_RESPONSE_CODE_FAILURE` (an error status with an
+    ///   empty body) and `net::ERR_INVALID_HTTP_RESPONSE` (a reply that is
+    ///   not HTTP), whose error document is waited for like any page, and
+    ///   `net::ERR_ABORTED` (a 204 or a download; it returns at once, and
+    ///   the page shown stays).
     ///   `net::ERR_EMPTY_RESPONSE` and `net::ERR_TUNNEL_CONNECTION_FAILED`,
     ///   which chromedriver renders too, still fail: they are how the
     ///   guard's refusals reach Chrome (deviation 21).
@@ -1054,9 +1060,10 @@ impl Browser {
         let reply = self.page_request("Page.navigate", json!({ "url": url }), deadline, cancel)?;
         match reply["errorText"].as_str().filter(|t| !t.is_empty()) {
             None => {}
-            // An error status with an empty body: Chrome commits its error
-            // document, whose load is awaited as any page's.
-            Some(HTTP_RESPONSE_CODE_FAILURE) => {}
+            // An error status with an empty body, or a reply that is not
+            // HTTP: Chrome commits its error document, whose load is
+            // awaited as any page's.
+            Some(HTTP_RESPONSE_CODE_FAILURE | INVALID_HTTP_RESPONSE) => {}
             // A 204 or a download: no new document is committed, so there
             // is no load to wait for; what is shown stays.
             Some(ABORTED) => return Ok(()),

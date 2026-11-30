@@ -657,6 +657,8 @@ fn html(body: &str) -> HttpReply {
 /// - `/dl-named?name=F`: an attachment named `F`;
 /// - `/empty`: the connection closed without a response
 ///   (`net::ERR_EMPTY_RESPONSE`);
+/// - `/nonhttp`: a reply that is not HTTP (an SSH banner), then the close
+///   (`net::ERR_INVALID_HTTP_RESPONSE` on a port other than 80);
 /// - `/drip`: a head promising 1 MB, then one byte every 100 ms;
 /// - `/silent`: no response at all.
 fn page_server() -> FakeHttp {
@@ -728,6 +730,7 @@ fn page_server() -> FakeHttp {
                 .into_bytes(),
             ),
             "/empty" => HttpReply::Bytes(Vec::new()),
+            "/nonhttp" => HttpReply::Bytes(NON_HTTP.to_vec()),
             "/drip" => HttpReply::Drip {
                 head: b"HTTP/1.1 200 OK\r\ncontent-type: text/html\r\ncontent-length: 1000000\r\n\r\n<html><body>drip"
                     .to_vec(),
@@ -738,6 +741,9 @@ fn page_server() -> FakeHttp {
         }
     })
 }
+
+/// `/nonhttp`'s reply.
+const NON_HTTP: &[u8] = b"SSH-2.0-OpenSSH_9.6\r\nProtocol mismatch.\n";
 
 /// The guard with `hooks`, as the scanner starts it.
 fn guard_with(proxies: Proxies, hooks: TestHooks) -> GuardProxy {
@@ -965,6 +971,95 @@ fn rendered_navigation_errors() {
     let err = get(&mut b, "http://page.test/empty").unwrap_err();
     assert_eq!(err, "net::ERR_EMPTY_RESPONSE");
     assert!(started.elapsed() < Duration::from_secs(5));
+}
+
+/// Follow-up 2 (deviation 23): a reply that is not HTTP renders as under
+/// upstream. On a port other than the scheme's default Chrome reports
+/// `net::ERR_INVALID_HTTP_RESPONSE` and commits its error document, which
+/// `get` waits for (directly and through the guard, which relays such a
+/// reply verbatim); on port 80 Chrome reads it as an HTTP/0.9 body. A
+/// target the guard refuses still fails.
+#[test]
+fn non_http_reply_renders() {
+    let Some(chrome) = chrome() else { return };
+    let web = page_server();
+    let private = Untouched::bind();
+    let g = guard_with(
+        Proxies::default(),
+        TestHooks {
+            connect_map: Some(vec![
+                (("page.test".to_string(), 80), web.addr),
+                (("page.test".to_string(), 8080), web.addr),
+            ]),
+            resolve_map: Some(vec![(
+                "private.test".to_string(),
+                vec![IpAddr::V4(Ipv4Addr::LOCALHOST)],
+            )]),
+            ..TestHooks::default()
+        },
+    );
+    let registry = BrowserRegistry::default();
+    let mut direct = launch(&config(chrome.clone(), None), &registry);
+    let mut guarded_b = launch(&guarded(chrome, &g, Duration::from_secs(12)), &registry);
+    let shot = |b: &mut Browser, what: &str| {
+        let png = b
+            .screenshot(&CancelToken::new())
+            .unwrap_or_else(|e| panic!("{what}: {e}"));
+        assert_eq!(&png[..8], b"\x89PNG\r\n\x1a\n", "{what}");
+    };
+
+    // Chrome's error page, directly and through the guard.
+    for (b, url) in [
+        (&mut direct, format!("http://{}/nonhttp", web.addr)),
+        (&mut guarded_b, "http://page.test:8080/nonhttp".to_string()),
+    ] {
+        let started = Instant::now();
+        get(b, &url).unwrap_or_else(|e| panic!("{url}: {e}"));
+        let elapsed = started.elapsed();
+        let state = page_state(b);
+        println!("{url}: Ok after {elapsed:?}; page {state}");
+        assert!(elapsed < Duration::from_secs(5), "{url}: {elapsed:?}");
+        assert_eq!(
+            state["href"], "chrome-error://chromewebdata/",
+            "{url}: {state}"
+        );
+        assert_eq!(state["ready"], "complete", "{url}: {state}");
+        assert!(
+            state["text"]
+                .as_str()
+                .unwrap()
+                .contains("ERR_INVALID_HTTP_RESPONSE"),
+            "{url}: {state}"
+        );
+        shot(b, &url);
+    }
+
+    // Port 80: the bytes are the page (HTTP/0.9).
+    let url = "http://page.test/nonhttp";
+    get(&mut guarded_b, url).unwrap_or_else(|e| panic!("{url}: {e}"));
+    let state = page_state(&mut guarded_b);
+    println!("{url}: page {state}");
+    assert_eq!(state["href"], url, "{state}");
+    assert!(
+        state["text"]
+            .as_str()
+            .unwrap()
+            .contains("SSH-2.0-OpenSSH_9.6"),
+        "{state}"
+    );
+    shot(&mut guarded_b, url);
+
+    // A refused target is still a navigation error, never rendered.
+    for url in [
+        format!("http://private.test:{}/", private.port()),
+        "http://private.test/".to_string(),
+    ] {
+        let err = get(&mut guarded_b, &url).unwrap_err();
+        println!("{url}: {err}");
+        assert!(err.starts_with("net::ERR_"), "{url}: {err}");
+        assert_ne!(err, "net::ERR_INVALID_HTTP_RESPONSE", "{url}");
+    }
+    private.assert_untouched();
 }
 
 /// Whether `name` is the download's file, or (`temporary`) Chrome's

@@ -817,6 +817,16 @@ fn framing_server(seen: Arc<Mutex<Vec<Vec<u8>>>>) -> ScriptedTcp {
                 let _ = conn.write_all(b"HTTP/1.0 200 OK\r\n\r\nuntil close");
                 return;
             }
+            // Not HTTP (HTTP/0.9 to Chrome): long, short, and nothing.
+            "/nonhttp" => {
+                let _ = conn.write_all(b"SSH-2.0-OpenSSH_9.6\r\nProtocol mismatch.\n");
+                return;
+            }
+            "/short" => {
+                let _ = conn.write_all(b"abc");
+                return;
+            }
+            "/nothing" => return,
             _ => b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n",
         };
         let _ = conn.write_all(reply);
@@ -918,4 +928,38 @@ fn response_framing_is_relayed() {
     assert!(post.ends_with(
         b"\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n3\r\nabc\r\n0\r\n\r\n"
     ));
+}
+
+/// Follow-up 2: a reply that is not HTTP (no `http` in its first bytes,
+/// as Chrome tells) is relayed verbatim up to the target's close, then the
+/// client connection closes, so Chrome reads what it would without the
+/// guard. A target that closes without a byte, and a refused one, get the
+/// client connection closed without a byte.
+#[test]
+fn non_http_reply_is_relayed_verbatim() {
+    let web = framing_server(Arc::new(Mutex::new(Vec::new())));
+    let g = guard(TestHooks {
+        connect_map: mapped(&[("f.test", 80, web.addr)]),
+        ..TestHooks::default()
+    });
+    for (path, want) in [
+        (
+            "/nonhttp",
+            &b"SSH-2.0-OpenSSH_9.6\r\nProtocol mismatch.\n"[..],
+        ),
+        ("/short", b"abc"),
+        ("/nothing", b""),
+    ] {
+        let mut s = client(&g);
+        s.write_all(format!("GET http://f.test{path} HTTP/1.1\r\n\r\n").as_bytes())
+            .unwrap();
+        assert_eq!(read_to_close(&mut s), want, "{path}");
+    }
+    let private = Untouched::bind(IpAddr::V4(Ipv4Addr::LOCALHOST)).unwrap();
+    let g = guard(TestHooks {
+        resolve_map: resolved(&[("private.test", &[IpAddr::V4(Ipv4Addr::LOCALHOST)])]),
+        ..TestHooks::default()
+    });
+    assert_get_closed(&g, &format!("http://private.test:{}/", private.port()));
+    private.assert_untouched();
 }
