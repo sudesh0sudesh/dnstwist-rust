@@ -726,7 +726,11 @@ fn not_scanned_rows_lose_screenshots() {
     );
     let mut o = options(&dns, 1, &[("lost.test", web.addr)]);
     o.strict_parity = false;
-    o.dns_outage_budget = Duration::from_millis(500);
+    // The budget runs on the wall clock from when the resolver goes Down
+    // (the MX streak's failed probe, before the page steps), and its
+    // expiry cancels the scan: it must outlast a Chrome launch and render
+    // on a loaded host, or the page is never requested.
+    o.dns_outage_budget = Duration::from_secs(5);
     o.test_hooks.health_backoff_unit = Some(Duration::from_millis(50));
     let mut rows = perms(&["lost.test"]);
     let messages = scan(
