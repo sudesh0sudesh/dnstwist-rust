@@ -559,6 +559,20 @@ tools/live_compare.py --upstream /path/to/ref --binary target/release/dnstwist-r
 Fields that differ by design (`whois_*`, `mx_spy`, `dns_status`) are
 ignored in the comparison.
 
+### pHash parity check (opt-in)
+
+`tools/phash_compare.py` serves a few local pages on 127.0.0.1 and prints
+upstream's `HeadlessBrowser` pHash next to the one from `examples/phash.rs`,
+with their `__sub__` score. It needs Chrome and the `venv-phash` python built
+by `tools/reference/setup.sh`, and Selenium Manager may download chromedriver
+from Google's Chrome for Testing site. It is never run by `cargo test` or CI.
+
+```sh
+cargo build --example phash
+/path/to/ref/venv-phash/bin/python tools/phash_compare.py --upstream /path/to/ref \
+    --example target/debug/examples/phash [--pages DIR]
+```
+
 ## Licence
 
 Apache-2.0, see `LICENSE`, with two exceptions:
