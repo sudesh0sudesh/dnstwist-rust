@@ -19,8 +19,8 @@ use crate::scanner::page::{lsh_reference_with, phash_reference_with, probe_brows
 use crate::scanner::proxy::Proxies;
 use crate::scanner::{
     BrowserError, BrowserRegistry, CancelToken, FetchError, LshAlgorithm, PageReferences,
-    ReferencePage, Registration, ScanCallbacks, ScanError, ScanOptions, ScanReport, Scanner,
-    fill_registration_debug,
+    ReferencePage, Registration, Resolvers, ScanCallbacks, ScanError, ScanOptions, ScanReport,
+    Scanner, fill_registration_debug,
 };
 use crate::tld::SuffixList;
 use crate::url::Url;
@@ -91,7 +91,7 @@ pub struct Options {
     pub phash_url: Option<String>,
     /// Where pHash saves screenshots (`--screenshots`).
     pub screenshots: Option<PathBuf>,
-    /// How the scan runs: threads, nameservers, the GeoIP database,
+    /// How the scan runs: threads, resolvers, the GeoIP database,
     /// banners, mxcheck, User-Agent, timeouts and DNS health.
     pub scan: ScanOptions,
 }
@@ -491,7 +491,7 @@ fn valid_nameserver(addr: &str) -> bool {
 /// 3. `format`, then `threads` (`scan.threads` 0);
 /// 4. `fuzzers`: `dictionary` or `tld` without their fuzzer, then unknown
 ///    names;
-/// 5. `scan.nameservers`;
+/// 5. the `scan.resolvers` list ([`Resolvers::Custom`]);
 /// 6. reading `dictionary`, `tld`, then `psl_file` (deviation 14).
 ///
 /// (Upstream's `--ssdeep` and `--ssdeep-url` deprecation warnings sit
@@ -561,7 +561,9 @@ pub fn validate_pre_output(o: &Options) -> Result<Prepared, Error> {
         }
     }
 
-    if let Some(bad) = o.scan.nameservers.iter().find(|a| !valid_nameserver(a)) {
+    if let Resolvers::Custom(list) = &o.scan.resolvers
+        && let Some(bad) = list.iter().find(|a| !valid_nameserver(a))
+    {
         return Err(Error::Usage(format!("invalid nameserver: {bad}")));
     }
 

@@ -86,7 +86,7 @@ pub use browser::{BrowserError, BrowserRegistry};
 pub use geoip::default_geoip_path;
 pub use http::{FetchError, FetchErrorKind, FetchOptions, Page, fetch_page};
 pub use lsh::{ssdeep_compare, ssdeep_hash, tlsh_diff, tlsh_hash, tlsh_score};
-pub use options::{ScanOptions, Tunables};
+pub use options::{Resolvers, ScanOptions, Tunables};
 pub use page::{
     LshAlgorithm, PageReferences, ReferencePage, lsh_reference, phash_reference,
     phash_reference_debug, probe_browser,
@@ -156,8 +156,9 @@ impl CancelToken {
 #[non_exhaustive]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ScanError {
-    /// No nameservers: none configured and none (or no readable
-    /// configuration) in `/etc/resolv.conf` (deviation 18).
+    /// No nameservers: [`Resolvers::System`] with none (or no readable
+    /// configuration) in `/etc/resolv.conf`, or an empty
+    /// [`Resolvers::Custom`] list (deviation 18).
     NoResolvers,
     /// A nameserver that is neither an IP address nor an `https` URL.
     InvalidNameserver(String),
@@ -682,17 +683,56 @@ pub struct Scanner {
     no_dns_helpers: bool,
 }
 
+/// The resolver upstream's workers build (L1001-1012), with upstream's
+/// timeouts and rotate:
+///
+/// - non-empty test-hook `dns_servers`: exactly those (Do53);
+/// - else [`Resolvers::Public`]: Cloudflare and Google, with their IPv6
+///   addresses when the host has a usable IPv6 route (deviation 25);
+/// - [`Resolvers::System`]: the nameservers in `/etc/resolv.conf`, else
+///   `NoResolvers` (deviation 18);
+/// - [`Resolvers::Custom`]: those, each an IP address or an `https` URL,
+///   else `InvalidNameserver`; an empty list is `NoResolvers`.
+#[doc(hidden)]
+pub fn scan_resolver(options: &ScanOptions) -> Result<Resolver, ScanError> {
+    let hooks = &options.test_hooks;
+    let mut resolver = if !hooks.dns_servers.is_empty() {
+        Resolver::with_nameservers(hooks.dns_servers.iter().map(|a| NsAddr::Udp(*a)).collect())
+    } else {
+        match &options.resolvers {
+            Resolvers::Public => {
+                let ipv6 = hooks
+                    .public_ipv6
+                    .unwrap_or_else(dns::public::host_has_ipv6_route);
+                Resolver::with_nameservers(dns::public::public_nameservers(ipv6))
+            }
+            Resolvers::System => match &hooks.resolv_conf {
+                Some(path) => Resolver::from_resolv_conf(path)?,
+                None => Resolver::from_system()?,
+            },
+            Resolvers::Custom(list) if list.is_empty() => return Err(ScanError::NoResolvers),
+            Resolvers::Custom(list) => {
+                let nameservers = list
+                    .iter()
+                    .map(|ns| {
+                        enrich_nameserver(ns)
+                            .ok_or_else(|| ScanError::InvalidNameserver(ns.clone()))
+                    })
+                    .collect::<Result<Vec<_>, _>>()?;
+                Resolver::with_nameservers(nameservers)
+            }
+        }
+    };
+    resolver.set_upstream_timeouts(options.tunables.dns_timeout(), options.tunables.dns_retries);
+    resolver.shuffle_seed = hooks.shuffle_seed;
+    Ok(resolver)
+}
+
 impl Scanner {
     /// Opens the `options.geoip` database, if set (`GeoipDatabase` when it
     /// cannot be opened; first, as upstream checks it while parsing its
     /// arguments), then builds the resolver upstream's workers build
-    /// (L1001-1012):
-    ///
-    /// - non-empty test-hook `dns_servers`: exactly those (Do53);
-    /// - else non-empty `nameservers`: those, each an IP address or an
-    ///   `https` URL, else `InvalidNameserver`;
-    /// - else the system's `/etc/resolv.conf`, else `NoResolvers`
-    ///   (deviation 18).
+    /// (L1001-1012) for `options.resolvers` (see [`scan_resolver`]).
     ///
     /// The DNS health recursion check asks under the origin's public
     /// suffix in the embedded list; [`with_suffix_list`](Self::with_suffix_list)
@@ -733,24 +773,7 @@ impl Scanner {
             Some(db) => Some(Box::new(move |ip| db.lookup(ip))),
             None => None,
         };
-        let hooks = &options.test_hooks;
-        let mut resolver = if !hooks.dns_servers.is_empty() {
-            Resolver::with_nameservers(hooks.dns_servers.iter().map(|a| NsAddr::Udp(*a)).collect())
-        } else if !options.nameservers.is_empty() {
-            let nameservers = options
-                .nameservers
-                .iter()
-                .map(|ns| {
-                    enrich_nameserver(ns).ok_or_else(|| ScanError::InvalidNameserver(ns.clone()))
-                })
-                .collect::<Result<Vec<_>, _>>()?;
-            Resolver::with_nameservers(nameservers)
-        } else {
-            Resolver::from_system()?
-        };
-        resolver
-            .set_upstream_timeouts(options.tunables.dns_timeout(), options.tunables.dns_retries);
-        resolver.shuffle_seed = hooks.shuffle_seed;
+        let resolver = scan_resolver(&options)?;
         Ok(Scanner {
             origin: origin.clone(),
             origin_domain: origin.domain.clone(),
@@ -1621,7 +1644,7 @@ mod tests {
     #[test]
     fn geoip_error_comes_before_resolver_errors() {
         let options = ScanOptions {
-            nameservers: vec!["not-an-ip".into()],
+            resolvers: Resolvers::Custom(vec!["not-an-ip".into()]),
             geoip: Some("/nonexistent/GeoLite2-Country.mmdb".into()),
             ..ScanOptions::default()
         };
@@ -1635,7 +1658,7 @@ mod tests {
     #[test]
     fn invalid_nameserver_is_an_error() {
         let options = ScanOptions {
-            nameservers: vec!["192.0.2.53".into(), "not-an-ip".into()],
+            resolvers: Resolvers::Custom(vec!["192.0.2.53".into(), "not-an-ip".into()]),
             ..ScanOptions::default()
         };
         let origin = Url::parse("origin.test").unwrap();

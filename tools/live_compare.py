@@ -128,6 +128,10 @@ def commands(args, py, script, binary, domain):
     up = [str(py), "-c", WRAPPER % str(script), json.dumps(a)]
     # no --allow-private-targets: deviation 21 applies to the Rust run
     rs = [str(binary), "--strict-parity"] + a
+    if not args.nameservers:
+        # Deviation 25: the Rust binary defaults to public resolvers;
+        # upstream reads /etc/resolv.conf, so ask for that explicitly.
+        rs[2:2] = ["--nameservers", "system"]
     return up, rs
 
 

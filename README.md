@@ -38,6 +38,14 @@ target/release/dnstwist-rust -f list -d dictionaries/english.dict --tld dictiona
 
 `DOMAIN` may be a hostname or a URL.
 
+DNS lookups go to Cloudflare and Google (`1.1.1.1`, `1.0.0.1`, `8.8.8.8`,
+`8.8.4.4`, plus their IPv6 addresses when the host has a global IPv6
+route), not to the system's resolvers as in upstream (deviation 25):
+filtering ISP resolvers answer many lookalikes with a block page.
+`--nameservers system` uses `/etc/resolv.conf` as upstream does, and
+`--nameservers LIST` any servers you choose. `--strict-parity` does not
+change the resolvers.
+
 Scanning sends real DNS queries (and with `-b`, `-m`, `-w` HTTP, SMTP and
 WHOIS/RDAP traffic) for every candidate: use it only on domains you are
 authorised to test. `--psl-file FILE` replaces the embedded public suffix
@@ -148,8 +156,10 @@ the binary and is not covered by semver).
 
 `run(&Options, &CancelToken, ScanCallbacks) -> Result<RunOutput, Error>` is
 upstream's `run()` without printing (deviation 10). `Options::new(domain)`
-gives upstream's defaults; `Options::scan` (`ScanOptions`) holds the threads,
-nameservers, GeoIP database, banners, mxcheck, timeouts and DNS health
+gives upstream's defaults, except the resolvers; `Options::scan`
+(`ScanOptions`) holds the threads, resolvers (`ScanOptions::resolvers`:
+`Resolvers::Public` by default, `Resolvers::System` or
+`Resolvers::Custom(list)`), GeoIP database, banners, mxcheck, timeouts and DNS health
 settings. `RunOutput` has the sorted `rows` and a `report` (`ScanReport`:
 `timeouts`, `not_scanned`, `outage_exceeded`, `servfail_outage`).
 
@@ -349,8 +359,9 @@ use the `ScanCallbacks` methods).
 17. When `dns_mx[0]` is `''` (null MX `0 .`), the SMTP banner and mxcheck
     are skipped. Upstream's `connect(('', 25))` reaches the *local* host
     and reports the local mail server as the candidate's.
-18. When no nameservers are configured (empty or missing
-    `/etc/resolv.conf` and no `--nameservers`), the scan fails with an
+18. When no nameservers are configured (`--nameservers system` with an
+    empty or missing `/etc/resolv.conf`, or an empty `Resolvers::Custom`
+    list), the scan fails with an
     error. Upstream workers die with `NoResolverConfiguration` and the
     main loop spins forever.
 19. `DEBUG` output text differs. Upstream prints `<file>:<line> <msg>`;
@@ -501,6 +512,20 @@ use the `ScanCallbacks` methods).
 24. **`using proxy:` line.** Upstream joins `set(proxies.values())`, whose
     order changes between runs; the port prints the distinct values in
     first-seen order.
+25. **Default public resolvers.** Without `--nameservers` the DNS fields
+    come from Cloudflare and Google (`1.1.1.1`, `1.0.0.1`, `8.8.8.8`,
+    `8.8.4.4`), plus `2606:4700:4700::1111`, `2606:4700:4700::1001`,
+    `2001:4860:4860::8888` and `2001:4860:4860::8844` when the host has a
+    usable IPv6 route: a UDP `connect` towards `2606:4700:4700::1111`
+    (which sends nothing) picks a global unicast source address. Upstream
+    reads `/etc/resolv.conf`; the port does that with `--nameservers
+    system` (library: `Resolvers::System`). `system` is a keyword only on
+    its own; in a list it is an invalid nameserver. `--strict-parity`
+    keeps the public resolvers: for upstream's behaviour pass
+    `--strict-parity --nameservers system`. Banners, mxcheck, WHOIS, page
+    fetches and Chrome still resolve through the system resolver. An IPv6
+    route that drops packets is handled by the DNS health layer
+    (deviation 20), which marks those resolvers down.
 
 The full text of each deviation is in the design spec
 (`docs/superpowers/specs/2026-11-29-pure-port-rebuild-design.md`).

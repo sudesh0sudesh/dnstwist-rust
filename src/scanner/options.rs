@@ -115,15 +115,44 @@ fn seconds(value: f64, default: f64) -> Duration {
     Duration::try_from_secs_f64(value).unwrap_or(Duration::MAX)
 }
 
+/// Which DNS servers a scan queries ([`ScanOptions::resolvers`]).
+///
+/// Only the DNS fields (`dns_ns`, `dns_a`, `dns_aaaa`, `dns_mx`) come from
+/// these. Banners, mxcheck, WHOIS, page fetches and Chrome resolve their
+/// targets through the system resolver, as upstream does.
+#[non_exhaustive]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum Resolvers {
+    /// Cloudflare and Google (deviation 25, the default): `1.1.1.1`,
+    /// `1.0.0.1`, `8.8.8.8`, `8.8.4.4`, plus `2606:4700:4700::1111`,
+    /// `2606:4700:4700::1001`, `2001:4860:4860::8888` and
+    /// `2001:4860:4860::8844` when the host has a usable IPv6 route (a UDP
+    /// `connect` towards `2606:4700:4700::1111` picks a global unicast
+    /// source address; nothing is sent). Upstream uses the system's
+    /// resolvers instead; filtering ISP resolvers hide 12-23 % of the
+    /// registered rows behind a block page.
+    #[default]
+    Public,
+    /// The system's resolvers, as upstream: the nameservers in
+    /// `/etc/resolv.conf` (CLI `--nameservers system`). None there, or no
+    /// readable file, is `ScanError::NoResolvers` (deviation 18).
+    System,
+    /// These servers (upstream `--nameservers LIST`, already split at
+    /// commas): IPv4 or IPv6 addresses (deviation 13) or DoH `https` URLs.
+    /// An empty list is `ScanError::NoResolvers`.
+    Custom(Vec<String>),
+}
+
 /// How a [`Scanner`](crate::Scanner) runs.
 #[non_exhaustive]
 #[derive(Clone, Debug)]
 pub struct ScanOptions {
     /// Worker threads (upstream `--threads`); 0 counts as 1.
     pub threads: usize,
-    /// DNS servers to query instead of the system's: IP addresses or DoH
-    /// `https` URLs (upstream `--nameservers`, already split at commas).
-    pub nameservers: Vec<String>,
+    /// Which DNS servers to query. Default [`Resolvers::Public`]
+    /// (deviation 25); upstream queries the system's
+    /// ([`Resolvers::System`]).
+    pub resolvers: Resolvers,
     /// The GeoIP database (upstream `--geoip`): the country of each row's
     /// first A address. [`Scanner::new`](crate::Scanner::new) opens it and
     /// fails with `ScanError::GeoipDatabase` when it cannot.
@@ -175,14 +204,14 @@ pub struct ScanOptions {
 }
 
 impl Default for ScanOptions {
-    /// Upstream's defaults: `min(32, CPUs + 4)` threads, the system's
-    /// resolvers, no GeoIP, banners or mxcheck, upstream's User-Agent and
+    /// Upstream's defaults, except the resolvers: `min(32, CPUs + 4)`
+    /// threads, the public resolvers (deviation 25), no GeoIP, banners or mxcheck, upstream's User-Agent and
     /// the default tunables (not read from the environment); DNS health
     /// handling on, with a 60 s outage budget.
     fn default() -> ScanOptions {
         ScanOptions {
             threads: default_threads(),
-            nameservers: Vec::new(),
+            resolvers: Resolvers::Public,
             geoip: None,
             banners: false,
             mxcheck: false,
@@ -257,8 +286,14 @@ fn default_useragent() -> String {
 pub struct TestHooks {
     /// Non-empty: the scanner queries exactly these Do53 servers (UDP, with
     /// TCP fallback, on the given ports) and never reads the system's
-    /// configuration nor `ScanOptions::nameservers`.
+    /// configuration nor `ScanOptions::resolvers`.
     pub dns_servers: Vec<SocketAddr>,
+    /// `Some`: [`Resolvers::Public`] takes this as the answer to "does the
+    /// host have a usable IPv6 route?" instead of checking.
+    pub public_ipv6: Option<bool>,
+    /// `Some`: [`Resolvers::System`] reads this file instead of
+    /// `/etc/resolv.conf`.
+    pub resolv_conf: Option<PathBuf>,
     /// `None`: connect for real. `Some(map)`: every TCP connect is looked
     /// up by the literal `(host, port)` it was given and goes to the mapped
     /// address instead, bypassing the private-target guard (deviation 21).

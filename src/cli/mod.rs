@@ -21,7 +21,7 @@ use crate::py::os_reason;
 use crate::run::{Error, Options, validate_post_output_with, validate_pre_output};
 use crate::scanner::geoip::geoip_path_from;
 use crate::scanner::options::TestHooks;
-use crate::scanner::{ScanError, Tunables};
+use crate::scanner::{Resolvers, ScanError, Tunables};
 use std::collections::HashMap;
 use std::ffi::OsString;
 use std::fs::{File, OpenOptions};
@@ -248,9 +248,13 @@ pub fn options_from_args(args: &Args, env: &HashMap<String, String>) -> Options 
     } else {
         usize::try_from(args.threads).unwrap_or(usize::MAX)
     };
-    scan.nameservers = given(&args.nameservers)
-        .map(|list| list.split(',').map(str::to_string).collect())
-        .unwrap_or_default();
+    // Deviation 25: no list means the public resolvers, and the keyword
+    // `system` (on its own) means upstream's /etc/resolv.conf.
+    scan.resolvers = match given(&args.nameservers) {
+        None => Resolvers::Public,
+        Some("system") => Resolvers::System,
+        Some(list) => Resolvers::Custom(list.split(',').map(str::to_string).collect()),
+    };
     scan.geoip = args.geoip.then(|| {
         geoip_path_from(
             env.get("GEOLITE2_MMDB").map(OsString::from),

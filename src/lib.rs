@@ -27,10 +27,10 @@ pub use run::{
 pub use scanner::{
     BrowserError, BrowserRegistry, CancelToken, FetchError, FetchErrorKind, FetchOptions,
     LshAlgorithm, MAX_WHOIS_AT_ONCE, PHash, Page, PageReferences, PhashError, Progress,
-    ReferencePage, Registration, ScanCallbacks, ScanError, ScanOptions, ScanReport, Scanner,
-    Tunables, default_geoip_path, fetch_page, fill_registration, lsh_reference, phash_reference,
-    phash_reference_debug, probe_browser, ssdeep_compare, ssdeep_hash, tlsh_diff, tlsh_hash,
-    tlsh_score,
+    ReferencePage, Registration, Resolvers, ScanCallbacks, ScanError, ScanOptions, ScanReport,
+    Scanner, Tunables, default_geoip_path, fetch_page, fill_registration, lsh_reference,
+    phash_reference, phash_reference_debug, probe_browser, ssdeep_compare, ssdeep_hash, tlsh_diff,
+    tlsh_hash, tlsh_score,
 };
 pub use tld::{DomainParts, SuffixList, domain_tld, domain_tld_with};
 pub use url::{Url, UrlError, valid_fqdn};
@@ -65,7 +65,7 @@ pub mod testing {
     pub use crate::scanner::registration::{
         PyDateTime, brute_datetime, py_strptime, whois_extract, whois_refer,
     };
-    pub use crate::scanner::{CancelToken, ScanError};
+    pub use crate::scanner::{CancelToken, ScanError, scan_resolver};
 }
 
 // The public types are `Send + Sync`: callers share them across threads

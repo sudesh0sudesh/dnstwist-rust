@@ -402,9 +402,11 @@ decisions where the Rust side needs a choice.
     reference only.
 - **DNS.** Upstream's `Scanner` resolver setup (L1000-1040), on dnspython
   2.9.2 semantics.
-  - **Resolvers.** Without `--nameservers`, read `/etc/resolv.conf` with
-    `search=[]`. With it, use `Resolver(configure=False)` and the given
-    servers. `rotate=True`, so the starting server is random per query,
+  - **Resolvers.** Upstream, without `--nameservers`, reads
+    `/etc/resolv.conf` with `search=[]`; the port queries the public
+    resolvers instead (deviation 25), and reads `/etc/resolv.conf` with
+    `--nameservers system`. With a list, use `Resolver(configure=False)`
+    and the given servers. `rotate=True`, so the starting server is random per query,
     as upstream.
   - **Timing.** `timeout = REQUEST_TIMEOUT_DNS` (2.5 s) per try, and
     `lifetime = REQUEST_TIMEOUT_DNS * REQUEST_RETRIES_DNS` (5 s), set
@@ -428,7 +430,9 @@ decisions where the Rust side needs a choice.
   follow-up): `_banner_http` connects to `dns_a[0]`; SMTP banner and
   mxcheck connect by MX hostname through the system resolver, IPv4 only;
   page fetch and Chrome use the system resolver. `--nameservers` affects
-  only the DNS fields, as upstream. No hard-wired Google DNS.
+  only the DNS fields, as upstream. The default public resolvers
+  (deviation 25) also affect only the DNS fields; nothing else is
+  hard-wired to Cloudflare or Google DNS.
 - **Registration data (`-w/--whois`): RDAP first, WHOIS fallback**
   (decided by the user, who considers RDAP more accurate; intentional
   deviation 6).
@@ -675,8 +679,9 @@ Kept short and listed in the README:
 17. When `dns_mx[0]` is `''` (null MX `0 .`), the SMTP banner and mxcheck
     are skipped. Upstream's `connect(('', 25))` reaches the *local* host
     and reports the local mail server as the candidate's.
-18. When no nameservers are configured (empty or missing
-    `/etc/resolv.conf` and no `--nameservers`), the scan fails with an
+18. When no nameservers are configured (`--nameservers system` or
+    `Resolvers::System` with an empty or missing `/etc/resolv.conf`, or
+    an empty `Resolvers::Custom` list), the scan fails with an
     error. Upstream workers die with `NoResolverConfiguration` and the
     main loop spins forever.
 19. `DEBUG` output text differs. Upstream prints `<file>:<line> <msg>`;
@@ -1140,6 +1145,61 @@ Kept short and listed in the README:
     `' '.join(set(proxies.values()))`, whose order changes between runs
     (string hashing is randomised). The port prints the distinct values
     in first-seen order (`getproxies()` order).
+
+25. **Default public resolvers** (Plan 4, Task P5; user decision U-D1).
+    Without `--nameservers`, the scan queries Cloudflare and Google:
+    `1.1.1.1`, `1.0.0.1`, `8.8.8.8`, `8.8.4.4`, then
+    `2606:4700:4700::1111`, `2606:4700:4700::1001`,
+    `2001:4860:4860::8888` and `2001:4860:4860::8844` when the host has a
+    usable IPv6 route. Upstream reads `/etc/resolv.conf`.
+    - **Why.** The resolver the Plan 4 parity campaign ran on (an ISP
+      resolver with a "WebSafe" filter) answered 12-23 % of the
+      registered rows with a block page in place of the real records, so
+      their DNS fields, banners, mxcheck, pHash and LSH described the
+      filter, not the lookalike.
+    - **IPv6 rule.** Once per scanner (`Scanner::new`), a UDP socket bound
+      to `[::]:0` is `connect`ed to `[2606:4700:4700::1111]:53`. That sends
+      nothing; the kernel only picks a route and a source address. The
+      IPv6 addresses are added when it succeeds and the source is global
+      unicast: not unspecified, loopback, link-local, site-local,
+      unique-local (`fc00::/7`), IPv4-mapped, documentation or multicast.
+      A route that exists but drops packets is not caught here; the
+      health layer (deviation 20) then sees timeouts, probes those four
+      resolvers, marks them down and leaves them out. Until then a lookup
+      that draws one of them loses a 2.5 s attempt, and one that draws
+      two in a row times out; its row is scanned again once, as for any
+      resolver whose probe failed.
+    - **Overrides.** `--nameservers LIST` and `Resolvers::Custom` as
+      before; `--nameservers system` and `Resolvers::System` read
+      `/etc/resolv.conf` as upstream does (deviation 18 then applies).
+      `system` is a keyword only on its own: in a list, or in another
+      case, it is an invalid nameserver (exit 2), as is any other name.
+      `--nameservers ''` is "not given", as upstream treats it, so it
+      means the public resolvers. The library field is
+      `ScanOptions::resolvers` (`Resolvers::{Public, System, Custom}`,
+      non-exhaustive; default `Public`); it replaces the earlier
+      `ScanOptions::nameservers`.
+    - **`--strict-parity`** does not switch back to the system resolvers
+      (user decision); pass `--nameservers system` for upstream's.
+      `tools/live_compare.py` does so for the Rust run when no
+      `--nameservers` is given.
+    - **Health layer and warm retry.** Deviations 20 and 26 work on the
+      public list as on any other: probes go to each of the 4 or 8
+      resolvers, "all down" needs all of them down, and the recursion
+      check's random name reaches the registry servers through them. The
+      warm retry (deviation 26) draws a fresh rotate shuffle, so it may
+      ask a different provider than the first resolution did, whose cache
+      is cold; it still helps when that provider's own recursion
+      finishes in time.
+    - **Not changed.** Only the DNS fields come from these resolvers.
+      Banners, mxcheck, WHOIS, page fetches, Chrome and DoH URL hosts
+      resolve through the system resolver, as before. `-f list` sends no
+      DNS and is unchanged.
+    - **Parity.** On an unfiltered system resolver, results match
+      upstream's up to resolver differences (caches, anycast site,
+      EDNS client subnet). On a filtering one, the port reports the real
+      records where upstream reports the filter's. Strict comparison:
+      `--strict-parity --nameservers system`.
 
 26. **Warm DNS retry** (Plan 4, Task P4; user decision U-D2). Part of the
     health layer (deviation 20): on by default, off with

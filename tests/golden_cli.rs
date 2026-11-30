@@ -382,7 +382,18 @@ fn nameservers_accept_ipv6_and_doh_only_as_upstream_regex() {
     assert!(got.stdout.starts_with("x.com\n"), "{}", got.stdout);
     let got = run_ns("https://dns.google/dns-query");
     assert_eq!((got.exit, got.stderr.as_str()), (0, ""));
+    // Deviation 25: the keyword `system` (upstream: "invalid nameserver")
+    // leaves the list output as it is without the flag.
+    let got = run_ns("system");
+    let plain = invoke(
+        &["-f".to_string(), "list".into(), "x.com".into()],
+        &HashMap::new(),
+        false,
+    );
+    assert_eq!((got.exit, got.stderr.as_str()), (0, ""));
+    assert_eq!(got.stdout, plain.stdout);
     for (given, bad) in [
+        ("system,1.2.3.4", "system"),
         ("https://bad/dns-query", "https://bad/dns-query"),
         ("dns.google", "dns.google"),
         ("1.2.3.4,bad", "bad"),

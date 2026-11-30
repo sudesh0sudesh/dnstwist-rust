@@ -7,8 +7,9 @@ mod support;
 use dnstwist::cli::args::{self, Parsed};
 use dnstwist::cli::options_from_args;
 use dnstwist::{
-    CancelToken, Error, FetchErrorKind, Format, Fuzzer, Options, Permutation, ScanCallbacks,
-    ScanError, ScanReport, run, sort_permutations, validate_post_output, validate_pre_output,
+    CancelToken, Error, FetchErrorKind, Format, Fuzzer, Options, Permutation, Resolvers,
+    ScanCallbacks, ScanError, ScanReport, run, sort_permutations, validate_post_output,
+    validate_pre_output,
 };
 use serde_json::{Value, json};
 use std::cell::RefCell;
@@ -459,7 +460,7 @@ fn errors_are_typed() {
         "number of threads must be greater than zero"
     );
     let mut o = Options::new("example.test");
-    o.scan.nameservers = vec!["1.2.3.4".into(), "::1".into(), "bad".into()];
+    o.scan.resolvers = Resolvers::Custom(vec!["1.2.3.4".into(), "::1".into(), "bad".into()]);
     assert_eq!(
         validate_pre_output(&o).unwrap_err().to_string(),
         "invalid nameserver: bad"
@@ -498,11 +499,11 @@ fn stable_api_builds_a_scan_without_test_hooks() {
     let psl = std::sync::Arc::new(SuffixList::parse("test\n"));
     let _ = Registration::new_shared(&Tunables::from_env(), psl).allow_private_targets(false);
     let mut o = Options::new("example.test");
-    o.scan.nameservers = vec!["192.0.2.53".into()];
+    o.scan.resolvers = Resolvers::Custom(vec!["192.0.2.53".into()]);
     let validated = validate_post_output(&o, validate_pre_output(&o).unwrap()).unwrap();
     assert!(validated.scanner(o.scan.clone()).is_ok());
     let mut scan = ScanOptions::default();
-    scan.nameservers = vec!["not-an-ip".into()];
+    scan.resolvers = Resolvers::Custom(vec!["not-an-ip".into()]);
     assert_eq!(
         validated.scanner(scan).err(),
         Some(ScanError::InvalidNameserver("not-an-ip".into()))
