@@ -534,6 +534,36 @@ fn is_label_char(c: char) -> bool {
 /// Callers pass `idna::encode` output, which is ASCII. Python's `$` also
 /// matches before one trailing `\n`, which is reproduced here.
 pub fn valid_fqdn(s: &str) -> bool {
+    if s.is_ascii() {
+        return valid_fqdn_ascii(s.as_bytes());
+    }
+    valid_fqdn_chars(s)
+}
+
+/// [`valid_fqdn`] for ASCII input, on bytes: a byte is a char, and the only
+/// ASCII label characters are letters, digits and `-`.
+fn valid_fqdn_ascii(s: &[u8]) -> bool {
+    let body = s.strip_suffix(b"\n").unwrap_or(s);
+    if !(4..=253).contains(&body.len()) || body.contains(&b'\n') {
+        return false;
+    }
+    // At least one `label.`, then the final label.
+    let Some(dot) = body.iter().rposition(|&b| b == b'.') else {
+        return false;
+    };
+    let ok = |b: &u8| b.is_ascii_alphanumeric() || *b == b'-';
+    let (init, last) = (&body[..dot], &body[dot + 1..]);
+    init.split(|&b| b == b'.').all(|l| {
+        (1..=63).contains(&l.len())
+            && l.iter().all(ok)
+            && l.first() != Some(&b'-')
+            && l.last() != Some(&b'-')
+    }) && (2..=63).contains(&last.len())
+        && last.iter().all(ok)
+}
+
+/// [`valid_fqdn`] on chars, for input with non-ASCII characters.
+fn valid_fqdn_chars(s: &str) -> bool {
     let body = s.strip_suffix('\n').unwrap_or(s);
     let n = body.chars().count();
     if !(4..=253).contains(&n) || body.contains('\n') {
@@ -771,5 +801,61 @@ mod tests {
                 (got, want) => panic!("{url:?}: {got:?} != {want:?}"),
             }
         }
+    }
+
+    /// The ASCII byte path agrees with the char path on random ASCII
+    /// strings over an alphabet of label characters, dots, newlines and
+    /// non-label bytes, plus long `a…a.b…b` names around the length limits.
+    #[test]
+    fn valid_fqdn_ascii_path_matches_char_path() {
+        let alpha: Vec<char> = "ab9-.\n_Z".chars().collect();
+        let mut x: u64 = 0x9E37_79B9_7F4A_7C15;
+        let mut valid = 0;
+        for _ in 0..300_000 {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            let len = (x % 80) as usize;
+            let mut y = x;
+            let mut s = String::new();
+            for _ in 0..len {
+                y = y
+                    .wrapping_mul(6_364_136_223_846_793_005)
+                    .wrapping_add(1_442_695_040_888_963_407);
+                s.push(alpha[(y >> 59) as usize % alpha.len()]);
+            }
+            if x.is_multiple_of(7) {
+                let (a, b) = ((x % 70) as usize, (x >> 8) as usize % 70);
+                s = format!("{}.{}", "a".repeat(a), "b".repeat(b));
+            }
+            let want = valid_fqdn_chars(&s);
+            assert_eq!(valid_fqdn_ascii(s.as_bytes()), want, "{s:?}");
+            assert_eq!(valid_fqdn(&s), want, "{s:?}");
+            valid += usize::from(want);
+        }
+        assert!(valid > 1000, "{valid}");
+        let long = format!(
+            "{}.{}.{}.{}",
+            "a".repeat(63),
+            "b".repeat(63),
+            "c".repeat(63),
+            "d".repeat(61)
+        );
+        assert_eq!(long.len(), 253);
+        assert!(valid_fqdn(&long) && !valid_fqdn(&format!("x{long}")));
+    }
+
+    /// Non-ASCII input keeps the char path: `[a-z0-9-]` under IGNORECASE
+    /// also matches `ſ`, `K` (Kelvin), `İ` and `ı`, and lengths count chars.
+    #[test]
+    fn valid_fqdn_non_ascii_keeps_char_rules() {
+        for c in ['\u{17f}', '\u{212a}', '\u{130}', '\u{131}'] {
+            assert!(valid_fqdn(&format!("a{c}.com")), "{c}");
+            assert!(valid_fqdn(&format!("ab.c{c}")), "{c}");
+        }
+        assert!(!valid_fqdn("a\u{e9}.com"));
+        // 63 chars of `ſ` (126 bytes) is still one valid label.
+        assert!(valid_fqdn(&format!("{}.com", "\u{17f}".repeat(63))));
+        assert!(!valid_fqdn(&format!("{}.com", "\u{17f}".repeat(64))));
     }
 }
