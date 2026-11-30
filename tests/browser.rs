@@ -706,6 +706,14 @@ fn html(body: &str) -> HttpReply {
 /// - `/meta-later`: a meta refresh to `/text` after 1 s;
 /// - `/onload-redirect` and `/timeout-redirect`: `location.href` set in
 ///   `onload`, directly or in a 0 ms timer;
+/// - with the query `held`, `/parity-meta`, `/onload-redirect` and
+///   `/timeout-redirect` go to `/slowimg?ms=500` instead (a page B whose
+///   load is held by a 500 ms image);
+/// - `/onload-replace`: `location.replace('/slowimg?ms=500')` run
+///   synchronously in `onload`;
+/// - `/chain`: `location.href = '/chain-b'` in a 0 ms timer started in
+///   `onload`; `/chain-b` runs `location.replace('/slowimg?ms=500')` in
+///   its head;
 /// - `/e404-empty` and `/e500-empty`: an error status with an empty body
 ///   (`net::ERR_HTTP_RESPONSE_CODE_FAILURE` in Chrome);
 /// - `/e204` and `/dl`: a 204 and an attachment (`net::ERR_ABORTED`);
@@ -723,6 +731,13 @@ fn page_server() -> FakeHttp {
             .strip_prefix("ms=")
             .and_then(|v| v.parse().ok())
             .unwrap_or(0);
+        // Where the redirect pages go: `/text`, or with `?held` a page
+        // whose load is held by a 500 ms image.
+        let to = if query == "held" {
+            "/slowimg?ms=500"
+        } else {
+            "/text"
+        };
         match path {
             "/" | "/fast" => html("<html><body>fast page</body></html>"),
             "/img" => {
@@ -741,21 +756,33 @@ fn page_server() -> FakeHttp {
                  <body>first page</body></html>",
             ),
             // The page from tools/phash_compare.py, verbatim, and its target.
-            "/parity-meta" => html(
-                "<html><head><meta http-equiv='refresh' content='0;url=/text'>\
-                 </head><body>meta</body></html>",
-            ),
+            "/parity-meta" => html(&format!(
+                "<html><head><meta http-equiv='refresh' content='0;url={to}'>\
+                 </head><body>meta</body></html>"
+            )),
             "/text" => html("<html><body><h1>Hello</h1><p>Plain text page.</p></body></html>"),
             "/meta-later" => html(
                 "<html><head><meta http-equiv='refresh' content='1;url=/text'>\
                  </head><body>meta later</body></html>",
             ),
-            "/onload-redirect" => {
-                html("<html><body onload=\"location.href='/text'\">onload</body></html>")
-            }
-            "/timeout-redirect" => html(
-                "<html><body onload=\"setTimeout(function(){location.href='/text'},0)\">\
-                 timeout</body></html>",
+            "/onload-redirect" => html(&format!(
+                "<html><body onload=\"location.href='{to}'\">onload</body></html>"
+            )),
+            "/timeout-redirect" => html(&format!(
+                "<html><body onload=\"setTimeout(function(){{location.href='{to}'}},0)\">\
+                 timeout</body></html>"
+            )),
+            "/onload-replace" => html(
+                "<html><body onload=\"location.replace('/slowimg?ms=500')\">\
+                 onload replace</body></html>",
+            ),
+            "/chain" => html(
+                "<html><body onload=\"setTimeout(function(){location.href='/chain-b'},0)\">\
+                 chain</body></html>",
+            ),
+            "/chain-b" => html(
+                "<html><head><script>location.replace('/slowimg?ms=500')</script></head>\
+                 <body>chain b</body></html>",
             ),
             "/meta-redirect" => html(
                 "<html><head><meta http-equiv=\"refresh\" content=\"0;url=/fast\"></head>\
@@ -1434,11 +1461,13 @@ fn redirect_during_load_is_followed() {
     }
 }
 
-/// A navigation that starts right after the page's own load (a meta
-/// refresh after 0 s, an `onload` redirect, a 0 ms timer) is waited for,
-/// as chromedriver's `normal` strategy does, and the screenshot is of the
-/// final page; one scheduled later (a 1 s refresh) is not, as under
-/// chromedriver. The pages are tools/phash_compare.py's.
+/// A navigation announced right after the page's own load (a meta
+/// refresh after 0 s, a 0 ms timer started in `onload`) ends the wait at
+/// its commit, as chromedriver 158's `get` does (fix-plan Task 3;
+/// measured on loopback: B `interactive` 6 of 6 and 5 of 6): page B is
+/// shown, its load still held by a 500 ms image, and the screenshot is of
+/// it as it stands. One scheduled later (a 1 s refresh) is not waited for
+/// at all, as under chromedriver.
 #[test]
 fn navigation_right_after_load_is_followed() {
     let Some(chrome) = chrome() else { return };
@@ -1461,38 +1490,78 @@ fn navigation_right_after_load_is_followed() {
             direct_base.as_str(),
         ),
     ] {
-        let target = format!("{base}/text");
-        let direct = {
-            let mut b = launch(&cfg, &registry);
-            get(&mut b, &target).expect("get /text");
-            let png = b.screenshot(&CancelToken::new()).expect("screenshot");
-            PHash::from_png(&png).expect("pHash of /text")
-        };
+        let target = format!("{base}/slowimg?ms=500");
         let mut b = launch(&cfg, &registry);
-        for round in 0..5 {
-            for first in ["/parity-meta", "/onload-redirect", "/timeout-redirect"] {
+        for round in 0..3 {
+            for first in ["/parity-meta", "/timeout-redirect"] {
                 // Each first on a fresh browser too, as a reference render is.
                 if round == 0 {
                     b = launch(&cfg, &registry);
                 }
-                let url = format!("{base}{first}");
-                let started = Instant::now();
+                let url = format!("{base}{first}?held");
                 get(&mut b, &url).unwrap_or_else(|e| panic!("{url}: {e}"));
                 let state = page_state(&mut b);
                 assert_eq!(state["href"], target.as_str(), "{url} ({round}): {state}");
-                assert_eq!(state["ready"], "complete", "{url}: {state}");
+                assert_ne!(state["ready"], "complete", "{url} ({round}): {state}");
                 let png = b
                     .screenshot(&CancelToken::new())
                     .unwrap_or_else(|e| panic!("{url}: {e}"));
-                assert!(started.elapsed() < Duration::from_secs(3), "{url}");
-                let hash = PHash::from_png(&png).expect("pHash");
-                assert_eq!(hash.to_string(), direct.to_string(), "{url} ({round})");
+                assert_eq!(&png[..8], b"\x89PNG\r\n\x1a\n", "{url}");
             }
         }
         let later = format!("{base}/meta-later");
         get(&mut b, &later).expect("get");
         assert_eq!(page_state(&mut b)["href"], later.as_str());
         b.screenshot(&CancelToken::new()).expect("screenshot");
+    }
+}
+
+/// A navigation started synchronously in `onload` (`location.href` or
+/// `location.replace`) is announced before the page's `load` lifecycle
+/// event, so it is a redirect during load (R18) and its document's load
+/// is waited for, as chromedriver 158 does (measured on loopback: B
+/// `complete` 6 of 6 for each).
+#[test]
+fn navigation_in_onload_waits_for_its_load() {
+    let Some(chrome) = chrome() else { return };
+    let web = page_server();
+    let g = page_guard(&web);
+    let registry = BrowserRegistry::default();
+    let mut b = launch(&guarded(chrome, &g, Duration::from_secs(5)), &registry);
+    for round in 0..3 {
+        for url in [
+            "http://page.test/onload-replace",
+            "http://page.test/onload-redirect?held",
+        ] {
+            get(&mut b, url).unwrap_or_else(|e| panic!("{url}: {e}"));
+            let state = page_state(&mut b);
+            assert_eq!(
+                state["href"], "http://page.test/slowimg?ms=500",
+                "{url} ({round}): {state}"
+            );
+            assert_eq!(state["ready"], "complete", "{url} ({round}): {state}");
+        }
+    }
+}
+
+/// A navigation after the load ends `get` at its commit; when that page
+/// navigates again from its head, the screenshot follows it through the
+/// retry on a capture lost to a navigation (R19), with no "kept
+/// navigating" error.
+#[test]
+fn chain_after_load_is_captured() {
+    let Some(chrome) = chrome() else { return };
+    let web = page_server();
+    let g = page_guard(&web);
+    let registry = BrowserRegistry::default();
+    let mut b = launch(&guarded(chrome, &g, Duration::from_secs(5)), &registry);
+    for round in 0..3 {
+        let url = "http://page.test/chain";
+        get(&mut b, url).unwrap_or_else(|e| panic!("{url} ({round}): {e}"));
+        let png = b
+            .screenshot(&CancelToken::new())
+            .unwrap_or_else(|e| panic!("{url} ({round}): {e}"));
+        assert_eq!(&png[..8], b"\x89PNG\r\n\x1a\n", "{url} ({round})");
     }
 }
 
@@ -1613,7 +1682,9 @@ fn fake_chrome_main() {
                     send(lifecycle("load", "F1", "L31"));
                 }
                 // Loaded; then a meta refresh after 0 s is scheduled and
-                // runs 300 ms later (Chrome's order of events).
+                // runs 300 ms later (Chrome's order of events). The new
+                // document commits and never loads: its commit ends the
+                // wait (fix-plan Task 3).
                 "http://after-load.test/" => {
                     send(reply(json!({"frameId": "F1", "loaderId": "L40"})));
                     send(lifecycle("init", "F1", "L40"));
@@ -1643,8 +1714,6 @@ fn fake_chrome_main() {
                                 json!({"frameId": "F1"}),
                             ),
                             lifecycle("init", "F1", "L41"),
-                            lifecycle("load", "F1", "L41"),
-                            page_event("Page.frameStoppedLoading", json!({"frameId": "F1"})),
                         ],
                     ));
                 }
@@ -1750,11 +1819,14 @@ fn navigation_against_a_scripted_chrome() {
     assert_eq!(err, "page load timed out after 1.0 s");
     assert!(started.elapsed() >= Duration::from_secs(1));
 
-    // A navigation scheduled right after load is waited for; one
-    // scheduled later is not; one that never commits ends the wait too.
+    // A navigation scheduled right after load is waited for up to its
+    // commit (its load never comes); one scheduled later is not; one that
+    // never commits ends the wait too.
     let started = Instant::now();
     get(&mut b, "http://after-load.test/").expect("after load");
-    assert!(started.elapsed() >= Duration::from_millis(300));
+    let elapsed = started.elapsed();
+    assert!(elapsed >= Duration::from_millis(300), "{elapsed:?}");
+    assert!(elapsed < Duration::from_millis(900), "{elapsed:?}");
     let started = Instant::now();
     get(&mut b, "http://later.test/").expect("later");
     assert!(started.elapsed() < Duration::from_millis(300));

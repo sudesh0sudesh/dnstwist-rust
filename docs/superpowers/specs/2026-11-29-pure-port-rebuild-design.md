@@ -952,19 +952,33 @@ Kept short and listed in the README:
         becomes the loader whose `load` is awaited;
       - after that load, a settle check lets one round of the page's task
         queue run (`setTimeout(0)` awaited, at most 1 s); a navigation of
-        the frame announced by then (an `onload` or 0 ms timer redirect,
-        or a meta refresh after 0 s, which Chrome may start only after
-        the load) is waited for in turn, and one that never commits (a
-        204) ends when its loading stops;
+        the frame announced by then (a 0 ms timer redirect, or a meta
+        refresh after 0 s, which Chrome may start only after the load)
+        is waited for up to its commit, and `get` returns there with the
+        new document still loading, with no further settle check (Plan 4
+        fix-plan Task 3); one that never commits (a 204) ends when its
+        loading stops;
       - at most 8 navigations are followed; after that the last
         document's load ends the wait, within the page-load timeout.
 
       Events of other loaders (iframes, or a previous navigation's late
       events) never end the wait. A redirect scheduled for later (a meta
       refresh after 1 s, a 300 ms timer) is not followed; neither does
-      chromedriver 158 follow those (measured with it: meta
-      refresh 0 s, `onload` and 0 ms timer redirects followed; 1 s and
-      3 s refreshes and a 300 ms timer not). HTTP redirects are the same
+      chromedriver 158 follow those (measured with it: 1 s and 3 s
+      refreshes and a 300 ms timer not followed). A navigation started
+      synchronously in `onload` is announced before the `load` lifecycle
+      event, so it is a redirect during load and its document's load is
+      awaited, as under chromedriver (measured on loopback, page B held by
+      a 500 ms image: `complete` 6 of 6 for `location.href` and
+      `location.replace`). One announced after the load ends at its
+      commit, as chromedriver 158's `get` returns there (measured: B
+      `interactive` 6 of 6 for a 0 ms timer, 5 of 6 for a 0 s meta
+      refresh; 14 of 16 in the review's busy-`onload` timer run); the
+      earlier "followed" measurement held only for B pages without slow
+      subresources. Where B itself redirects from its head, chromedriver
+      waits for that third document's load, while the port returns at
+      B's commit and the screenshot follows the navigation through R19's
+      retry. HTTP redirects are the same
       navigation and are followed. A screenshot whose capture is lost to
       a navigation (Chrome never answers it) is sent again within
       R19's 2 s bound.

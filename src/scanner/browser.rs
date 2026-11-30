@@ -201,7 +201,8 @@ const STOPPED_LOADING: &str = "Page.frameStoppedLoading";
 const SETTLE_CHECK_TIMEOUT: Duration = Duration::from_secs(1);
 /// What [`Browser::get`]'s settle check evaluates: one round of the
 /// page's task queue, so a navigation the `load` handlers or a 0 s meta
-/// refresh start has been requested by the time it resolves.
+/// refresh start has been requested by the time it resolves. It runs only
+/// on a loaded document: a wait ended at a commit returns without one.
 const SETTLE_CHECK: &str = "new Promise(r => setTimeout(r, 0))";
 /// The internal error that ends a wait because the page started to
 /// navigate.
@@ -1128,11 +1129,13 @@ impl Browser {
     ///   queue run (`setTimeout(0)` awaited, at most 1 s). A navigation of
     ///   the frame announced by then (an `onload` or 0 ms timer redirect,
     ///   a meta refresh after 0 s, which Chrome may start only after the
-    ///   load) is waited for in turn, as chromedriver's `normal` strategy
-    ///   does; one scheduled later (a meta refresh after 1 s) is not. A
-    ///   navigation that never commits (a 204) ends when its loading
-    ///   stops. At most [`MAX_FOLLOWS`] navigations are followed in all
-    ///   (see `LoadWait`).
+    ///   load) is waited for up to its commit, and the call returns there
+    ///   with the new document still loading, as chromedriver 158's `get`
+    ///   does (fix-plan Task 3); no settle check runs after that commit.
+    ///   One scheduled later (a meta refresh after 1 s) is not waited for.
+    ///   A navigation that never commits (a 204) ends when its loading
+    ///   stops, and a settle check follows it. At most [`MAX_FOLLOWS`]
+    ///   navigations are followed in all (see `LoadWait`).
     /// - The whole call, the first call's `Page.enable` and
     ///   `Page.setLifecycleEventsEnabled` included, is bounded by
     ///   `pageload_timeout`: past it, the load is stopped
@@ -1263,9 +1266,15 @@ impl Browser {
         }
         let mut wait = LoadWait::new(reply["frameId"].as_str(), loader);
         // After each load, one settle check (bounded by the follows) for a
-        // navigation started right after it.
+        // navigation started right after it. A navigation found by it ends
+        // the wait at its commit: no settle check runs on the half-loaded
+        // document.
         for _ in 0..=MAX_FOLLOWS {
             self.feed_until_loaded(&mut wait, deadline, cancel)?;
+            wait.after_load = true;
+            if wait.ended_at_commit {
+                return Ok(());
+            }
             let Some(frame) = wait.frame.clone() else {
                 return Ok(());
             };
@@ -1630,9 +1639,12 @@ impl Browser {
 /// script or meta-refresh redirect) becomes the awaited one (ruling R18).
 /// A navigation of that frame announced after the load (requested,
 /// started, or a meta refresh scheduled after 0 s) is pending until its
-/// document commits (and is followed) or its loading stops without a new
-/// document (a 204, a download). At most [`MAX_FOLLOWS`] navigations are
-/// followed or awaited; after that the last document's load ends it.
+/// document commits or its loading stops without a new document (a 204,
+/// a download). Once `after_load` is set, that commit ends the wait
+/// (`ended_at_commit`) and the new document's load is not awaited, as
+/// chromedriver's `get` returns at it (fix-plan Task 3). At most
+/// [`MAX_FOLLOWS`] navigations are followed or awaited; after that the
+/// last document's load ends it.
 struct LoadWait {
     frame: Option<String>,
     loader: String,
@@ -1645,6 +1657,13 @@ struct LoadWait {
     started: bool,
     /// The pending navigation's request was sent (`frameStartedNavigating`).
     navigating: bool,
+    /// The navigation's first wait is over ([`Browser::get`] sets it after
+    /// the first load): a document committed from here on ends the wait
+    /// at its commit, as chromedriver's `get` returns there (fix-plan
+    /// Task 3).
+    after_load: bool,
+    /// The wait ended at a commit after the load, not at a `load`.
+    ended_at_commit: bool,
 }
 
 impl LoadWait {
@@ -1657,6 +1676,8 @@ impl LoadWait {
             pending: false,
             started: false,
             navigating: false,
+            after_load: false,
+            ended_at_commit: false,
         }
     }
 
@@ -1702,7 +1723,10 @@ impl LoadWait {
                 } else if p["name"] == "init" && self.follows < MAX_FOLLOWS {
                     self.loader = loader.to_string();
                     self.follows += 1;
-                    self.loaded = false;
+                    // During the load its document's load is awaited
+                    // (R18); after it, the commit ends the wait.
+                    self.loaded = self.after_load;
+                    self.ended_at_commit = self.after_load;
                     self.pending = false;
                     self.started = false;
                     self.navigating = false;
@@ -2090,6 +2114,80 @@ mod tests {
             page_gone(&event("Target.detachedFromTarget", None, json!({}))).to_string(),
             "page went away (Target.detachedFromTarget)"
         );
+    }
+
+    #[test]
+    fn load_wait_after_load_ends_at_commit() {
+        let lifecycle = |name: &str, frame: &str, loader: &str| {
+            event(
+                "Page.lifecycleEvent",
+                Some("S1"),
+                json!({"name": name, "frameId": frame, "loaderId": loader}),
+            )
+        };
+        let page = |method: &str, params: Value| event(method, Some("S1"), params);
+        let fed = |w: &mut LoadWait, e: Value| {
+            w.feed(&e);
+            w.done()
+        };
+        let requested = || {
+            page(
+                REQUESTED_NAVIGATION,
+                json!({"frameId": "F", "disposition": "currentTab"}),
+            )
+        };
+
+        // A commit after the load (as `get` marks it) ends the wait at
+        // once; that document's load is not awaited.
+        let mut w = LoadWait::new(Some("F"), "L2");
+        assert!(fed(&mut w, lifecycle("load", "F", "L2")));
+        w.after_load = true;
+        assert!(!fed(&mut w, requested()));
+        assert!(!fed(&mut w, page(STARTED_LOADING, json!({"frameId": "F"}))));
+        assert!(fed(&mut w, lifecycle("init", "F", "L3")));
+        assert!(w.ended_at_commit);
+        assert_eq!(w.loader, "L3");
+
+        // A commit during the load still waits for the new document's
+        // load (R18), also when announced before the first one's load.
+        let mut w = LoadWait::new(Some("F"), "L2");
+        assert!(!fed(&mut w, requested()));
+        assert!(!fed(&mut w, lifecycle("load", "F", "L2")));
+        assert!(!fed(&mut w, lifecycle("init", "F", "L3")));
+        assert!(!w.ended_at_commit);
+        assert!(fed(&mut w, lifecycle("load", "F", "L3")));
+        assert!(!w.ended_at_commit);
+
+        // A 204 after the load ends on its loading stopped.
+        let mut w = LoadWait::new(Some("F"), "L2");
+        assert!(fed(&mut w, lifecycle("load", "F", "L2")));
+        w.after_load = true;
+        assert!(!fed(&mut w, requested()));
+        assert!(!fed(&mut w, page(STARTED_LOADING, json!({"frameId": "F"}))));
+        assert!(fed(&mut w, page(STOPPED_LOADING, json!({"frameId": "F"}))));
+        assert!(!w.ended_at_commit);
+
+        // MAX_FOLLOWS is honoured: with the follows used up, a commit
+        // after the load is neither followed nor awaited.
+        let mut w = LoadWait::new(Some("F"), "L0");
+        for i in 1..=MAX_FOLLOWS {
+            assert!(!fed(&mut w, lifecycle("init", "F", &format!("L{i}"))));
+        }
+        assert!(fed(
+            &mut w,
+            lifecycle("load", "F", &format!("L{MAX_FOLLOWS}"))
+        ));
+        w.after_load = true;
+        assert!(fed(&mut w, requested()));
+        assert!(fed(&mut w, lifecycle("init", "F", "L99")));
+        assert!(!w.ended_at_commit);
+        assert_eq!(w.loader, format!("L{MAX_FOLLOWS}"));
+
+        // Without a frame in the reply, nothing is followed.
+        let mut w = LoadWait::new(None, "L2");
+        w.after_load = true;
+        assert!(!fed(&mut w, lifecycle("init", "F", "L3")));
+        assert!(!w.ended_at_commit);
     }
 
     #[test]
