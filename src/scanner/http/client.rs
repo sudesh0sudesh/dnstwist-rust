@@ -58,7 +58,8 @@ pub enum FetchErrorKind {
     /// unreachable, a non-public address refused by the guard, a proxy
     /// tunnel that failed).
     Connect,
-    /// The TLS handshake failed (certificate, protocol, server name).
+    /// The TLS handshake failed (certificate, protocol, server name). A
+    /// reset or close by the peer during it is [`Connect`](Self::Connect).
     Tls,
     /// The server answered with this non-2xx status (a redirect error
     /// included).
@@ -106,6 +107,18 @@ impl FetchError {
             FetchError::Raw(_) => FetchErrorKind::Protocol,
         }
     }
+}
+
+/// Whether `e` is the peer resetting or closing the connection, which
+/// during the TLS handshake [`FetchError::kind`] reports as
+/// [`FetchErrorKind::Connect`], not [`FetchErrorKind::Tls`] (final review
+/// M6).
+fn is_connection_loss(e: &std::io::Error) -> bool {
+    use std::io::ErrorKind as K;
+    matches!(
+        e.kind(),
+        K::ConnectionReset | K::ConnectionAborted | K::UnexpectedEof | K::BrokenPipe
+    )
 }
 
 impl fmt::Display for FetchError {
@@ -966,6 +979,10 @@ impl Connection<'_> {
             wire = wire
                 .start_tls(server_name, self.verify)
                 .map_err(|e| match e {
+                    // The peer resetting or closing mid-handshake (a
+                    // common way to block) is a connection failure, not a
+                    // TLS one; the text is the same either way.
+                    IoFail::Io(e) if is_connection_loss(&e) => FetchError::Url(os_error_text(&e)),
                     IoFail::Io(e) => FetchError::Tls(os_error_text(&e)),
                     other => wrapped(other),
                 })?;

@@ -485,6 +485,71 @@ fn unguarded_reaches_private() {
     assert_eq!(r.code, 200);
 }
 
+/// A 127.0.0.1 listener whose first connection reads the ClientHello and
+/// then closes (`reset`: with `SO_LINGER` 0, an RST; else a FIN).
+fn handshake_breaker(reset: bool) -> (u16, thread::JoinHandle<()>) {
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let handle = thread::spawn(move || {
+        let (mut conn, _) = listener.accept().unwrap();
+        conn.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+        let mut hello = [0u8; 4096];
+        let _ = conn.read(&mut hello);
+        if reset {
+            use std::os::fd::AsRawFd;
+            let linger = libc::linger {
+                l_onoff: 1,
+                l_linger: 0,
+            };
+            // SAFETY: a valid socket and a `linger` of the size given.
+            let rc = unsafe {
+                libc::setsockopt(
+                    conn.as_raw_fd(),
+                    libc::SOL_SOCKET,
+                    libc::SO_LINGER,
+                    (&linger as *const libc::linger).cast(),
+                    std::mem::size_of::<libc::linger>() as libc::socklen_t,
+                )
+            };
+            assert_eq!(rc, 0);
+        }
+        drop(conn);
+    });
+    (port, handle)
+}
+
+/// Final review M6: a reset or close during the TLS handshake (a common
+/// way to block) is a connection failure, not a TLS one; the text stays
+/// as before.
+#[test]
+fn handshake_reset_or_close_is_not_tls() {
+    use dnstwist::FetchErrorKind;
+    // The text is the one `FetchError::Tls` gave before: the OS error of
+    // the reset (or a broken pipe, if the reset beats the client's next
+    // write), and std's text for the end of file.
+    let os = |errno: i32| format!("<urlopen error {}>", errno_text(errno));
+    for (reset, want) in [
+        (true, vec![os(libc::ECONNRESET), os(libc::EPIPE)]),
+        (
+            false,
+            vec!["<urlopen error unexpected end of file>".to_string()],
+        ),
+    ] {
+        let (port, server) = handshake_breaker(reset);
+        let err = http_get(
+            &hop(&format!("https://127.0.0.1:{port}/"), false, false, None),
+            Duration::from_secs(2),
+            &TestHooks::default(),
+            &CancelToken::new(),
+        )
+        .unwrap_err();
+        server.join().unwrap();
+        println!("reset {reset}: {err} ({:?})", err.kind());
+        assert!(want.contains(&err.to_string()), "reset {reset}: {err}");
+        assert_eq!(err.kind(), FetchErrorKind::Connect, "reset {reset}: {err}");
+    }
+}
+
 const KEY: &str = "www.example.test:80";
 
 fn start_one(endpoint: Value) -> ConnectFakes {
