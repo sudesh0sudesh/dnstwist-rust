@@ -1311,6 +1311,59 @@ Kept short and listed in the README:
       `_homoglyph` with the cut, run through upstream's `generate`
       (count and SHA-256 per reference domain, for `--fuzzers homoglyph`
       and all fuzzers, in both modes).
+29. **Wildcard probe** (Plan 4, Task A4; user decision U-D6; algorithm
+    review item 5). Opt-in: `--wildcard-check` (hidden, exact match),
+    `ScanOptions::wildcard_check`. Off by default; `--strict-parity` does
+    not change it (the user picks).
+    - **Rule.** A row is probed when its DNS answered (an NS, A, AAAA or
+      MX answer; not `!ServFail`). Its parent is the domain without its
+      first label (`com` for `githubg.com`, `eople.com` for
+      `pentestp.eople.com`, `ph` for `github.ph`). The probe resolves
+      `<16 random hex>.<parent> A` on the row's worker lane, through the
+      health layer and warm retry like any lookup. NOERROR (an answer, or
+      NODATA: the name exists) gives `wildcard: true`; NXDOMAIN gives
+      `false`; anything else leaves the field out (with a `DEBUG` line)
+      and the parent is probed again for the next row under it, at most
+      twice. The review's rule "the random sibling resolves" was chosen
+      over exact A-set equality (it flaps on rotating parking pools) and
+      NS checks (wildcard parents answer NS too).
+    - **Cache.** One verdict per parent per scan call; rows under a parent
+      wait for its first probe. A `.com`-only scan sends one probe.
+    - **Rows.** Marked, never dropped or reordered; `wildcard` does not
+      count for `is_registered`. The probe's verdict tags and timeouts are
+      not the row's.
+    - **Output.** `Permutation::wildcard: Option<bool>`, set only with the
+      option. `Format::with_wildcard(true)` (the CLI with the flag) adds
+      the JSON key `wildcard` (when set) and an always-present CSV column
+      in sorted key order (`True`, `False` or empty); `cli` and `list`
+      never show it. Without the flag the output is upstream's.
+    - **Tests.** tests/scan_trust.rs against loopback fakes with wildcard
+      zones (`*.<parent> TYPE` table keys).
+30. **Resolver check** (Plan 4, Task A4; user decision U-D6; algorithm
+    review item 6). Opt-in: `--resolver-check` (hidden, exact match),
+    `ScanOptions::resolver_check` (the report gets
+    `ScanReport::resolver_warnings`), and `Scanner::check_resolvers` for
+    library callers.
+    - **Rule.** Each configured resolver, on its own (a copy of the scan's
+      resolver limited to it, upstream's timeout and lifetime), is asked
+      `<16 random hex>.<origin suffix> A`, which must be NXDOMAIN, and
+      `<TLD> NS` (the last label of the origin's suffix), which must
+      answer. NOERROR for the random name is
+      `ResolverProblem::AnswersMissingName` (with its A records: the
+      block page), any other failure `MissingNameFailed`, and no NS answer
+      `NoNs`. All questions run at once, so the check takes at most one
+      lifetime.
+    - **CLI.** Before the scan (after the banner on a terminal), one
+      `warning: DNS resolver <ns>: <finding>` line per finding on stderr,
+      then `warning: the DNS resolvers may filter or rewrite answers, so
+      results may describe their block pages; use --nameservers with an
+      unfiltered resolver`. Exit status and output are unchanged; `-f
+      list` sends nothing.
+    - **Limits.** It catches resolvers that rewrite NXDOMAIN (the 86-row
+      filter of the Plan 4 campaign answered random names with its block
+      page). A filter that answers only listed names, or answers NXDOMAIN
+      or `0.0.0.0` for blocked ones, passes; no per-row rule is added
+      (the measured "A TTL 0 and NS NODATA" rule fits only one ISP).
 
 **Plan 3 status (LSH and pHash): complete.** `--lsh` (ssdeep, TLSH),
 `--lsh-url`, `-p/--phash`, `--phash-url` and `--screenshots` work in the

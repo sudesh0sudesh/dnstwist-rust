@@ -27,10 +27,10 @@ pub use run::{
 pub use scanner::{
     BrowserError, BrowserRegistry, CancelToken, FetchError, FetchErrorKind, FetchOptions,
     LshAlgorithm, MAX_WHOIS_AT_ONCE, PHash, Page, PageReferences, PhashError, Progress,
-    ReferencePage, Registration, Resolvers, ScanCallbacks, ScanError, ScanOptions, ScanReport,
-    Scanner, Tunables, default_geoip_path, fetch_page, fill_registration, lsh_reference,
-    phash_reference, phash_reference_debug, probe_browser, ssdeep_compare, ssdeep_hash, tlsh_diff,
-    tlsh_hash, tlsh_score,
+    ReferencePage, Registration, ResolverProblem, ResolverWarning, Resolvers, ScanCallbacks,
+    ScanError, ScanOptions, ScanReport, Scanner, Tunables, default_geoip_path, fetch_page,
+    fill_registration, lsh_reference, phash_reference, phash_reference_debug, probe_browser,
+    ssdeep_compare, ssdeep_hash, tlsh_diff, tlsh_hash, tlsh_score,
 };
 pub use tld::{
     DomainParts, SuffixList, domain_tld, domain_tld_with, is_icann_suffix, is_icann_tld,
@@ -87,6 +87,7 @@ const _: () = {
     send_sync::<Validated>();
     send_sync::<Prepared>();
     send_sync::<ScanReport>();
+    send_sync::<ResolverWarning>();
     send_sync::<PHash>();
     send_sync::<PhashError>();
     send_sync::<FetchError>();

@@ -54,6 +54,10 @@ pub struct Args {
     pub chrome: Option<String>,
     /// Hidden `--homoglyph-mode {normal,fast}` (deviation 28).
     pub homoglyph_mode: HomoglyphMode,
+    /// Hidden `--wildcard-check` (deviation 29).
+    pub wildcard_check: bool,
+    /// Hidden `--resolver-check` (deviation 30).
+    pub resolver_check: bool,
 }
 
 /// What a successful parse asks for.
@@ -130,6 +134,8 @@ enum Dest {
     AllowPrivateTargets,
     Chrome,
     HomoglyphMode,
+    WildcardCheck,
+    ResolverCheck,
 }
 
 struct Opt {
@@ -142,7 +148,8 @@ struct Opt {
     help: Option<&'static str>,
     /// The options that are not upstream's (`--psl-file`, deviation 14,
     /// the hidden health, SSRF and Chrome flags, deviations 20, 21
-    /// and 23, and `--homoglyph-mode`, deviation 28) refuse
+    /// and 23, `--homoglyph-mode`, deviation 28, and the scan-trust
+    /// flags, deviations 29 and 30) refuse
     /// abbreviations, so every upstream command line keeps its meaning.
     abbrev: bool,
 }
@@ -188,7 +195,7 @@ const fn port(
 
 /// Upstream L1259-1286, in order, then the port's hidden options.
 #[rustfmt::skip]
-const OPTS: [Opt; 30] = [
+const OPTS: [Opt; 32] = [
     opt(Dest::All, Some("-a"), "--all", Kind::Flag, None,
         Some("Print all DNS records instead of the first ones")),
     opt(Dest::Banners, Some("-b"), "--banners", Kind::Flag, None,
@@ -240,6 +247,8 @@ const OPTS: [Opt; 30] = [
     hidden(Dest::Chrome, "--chrome", Kind::Value, Some("PATH")),
     port(Dest::HomoglyphMode, "--homoglyph-mode", Kind::Value, Some("{normal,fast}"),
         Some("Homoglyph mode (default: normal); fast is quicker but can miss registered domains")),
+    hidden(Dest::WildcardCheck, "--wildcard-check", Kind::Flag, None),
+    hidden(Dest::ResolverCheck, "--resolver-check", Kind::Flag, None),
 ];
 
 const DESCRIPTION: &str = "Domain name permutation engine for detecting homograph phishing attacks, \
@@ -417,6 +426,8 @@ pub fn parse(args: &[String], threads: i64, useragent: &str) -> Result<Parsed, S
         allow_private_targets: false,
         chrome: None,
         homoglyph_mode: HomoglyphMode::Normal,
+        wildcard_check: false,
+        resolver_check: false,
     };
 
     // Classify: 'O' option, 'A' argument, '-' for the first `--`.
@@ -629,6 +640,8 @@ fn take_action(o: &Opt, values: Vec<String>, ns: &mut Args) -> Result<bool, Stri
                 Dest::StrictParity => &mut ns.strict_parity,
                 Dest::DnsStatus => &mut ns.dns_status,
                 Dest::AllowPrivateTargets => &mut ns.allow_private_targets,
+                Dest::WildcardCheck => &mut ns.wildcard_check,
+                Dest::ResolverCheck => &mut ns.resolver_check,
                 d => unreachable!("{d:?} is not a flag"),
             };
             *flag = true;

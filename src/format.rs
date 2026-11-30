@@ -40,6 +40,8 @@ pub struct Format<'a> {
     rows: &'a [Permutation],
     /// Print `dns_status` in `json` and `csv` (deviation 20).
     dns_status: bool,
+    /// Print `wildcard` in `json` and `csv` (deviation 29).
+    wildcard: bool,
 }
 
 /// A present field value, in the shapes the upstream dict can hold.
@@ -51,8 +53,9 @@ enum Val<'a> {
 }
 
 /// Present fields of a row, sorted by key (matches `sort_keys=True`), with
-/// `dns_status` only when `status` is set.
-fn fields(p: &Permutation, status: bool) -> Vec<(&'static str, Val<'_>)> {
+/// `dns_status` only when `status` is set and `wildcard` only when
+/// `wildcard` is.
+fn fields(p: &Permutation, status: bool, wildcard: bool) -> Vec<(&'static str, Val<'_>)> {
     let mut v: Vec<(&'static str, Val<'_>)> = vec![
         ("domain", Val::Str(&p.domain)),
         ("fuzzer", Val::Str(&p.fuzzer)),
@@ -90,6 +93,9 @@ fn fields(p: &Permutation, status: bool) -> Vec<(&'static str, Val<'_>)> {
     int("tlsh", &p.tlsh, &mut v);
     string("whois_created", &p.whois_created, &mut v);
     string("whois_registrar", &p.whois_registrar, &mut v);
+    if wildcard && let Some(b) = p.wildcard {
+        v.push(("wildcard", Val::Bool(b)));
+    }
     v.sort_by(|a, b| a.0.cmp(b.0));
     v
 }
@@ -147,6 +153,7 @@ impl<'a> Format<'a> {
         Self {
             rows,
             dns_status: false,
+            wildcard: false,
         }
     }
 
@@ -163,6 +170,19 @@ impl<'a> Format<'a> {
         }
     }
 
+    /// With `on`, [`json`](Self::json) and [`csv`](Self::csv) include each
+    /// row's [`wildcard`](crate::Permutation::wildcard) mark (deviation
+    /// 29): the JSON key `wildcard` (`true` or `false`), omitted when the
+    /// row has none, and a CSV column of the same name in sorted key order
+    /// (`True`, `False` or empty), always present. Off by default, which
+    /// keeps the output upstream's. The other formats never show it.
+    pub fn with_wildcard(self, on: bool) -> Self {
+        Self {
+            wildcard: on,
+            ..self
+        }
+    }
+
     /// `json.dumps(rows, indent=4, sort_keys=True)`; absent fields are
     /// omitted. No trailing newline.
     pub fn json(&self) -> String {
@@ -175,7 +195,10 @@ impl<'a> Format<'a> {
                 out.push_str(",\n");
             }
             out.push_str("    {\n");
-            for (fi, (k, v)) in fields(row, self.dns_status).iter().enumerate() {
+            for (fi, (k, v)) in fields(row, self.dns_status, self.wildcard)
+                .iter()
+                .enumerate()
+            {
                 if fi > 0 {
                     out.push_str(",\n");
                 }
@@ -217,8 +240,11 @@ impl<'a> Format<'a> {
             // Asked for: the column is there even if no row has a status.
             extra.insert("dns_status");
         }
+        if self.wildcard {
+            extra.insert("wildcard");
+        }
         for r in self.rows {
-            for (k, _) in fields(r, self.dns_status) {
+            for (k, _) in fields(r, self.dns_status, self.wildcard) {
                 if k != "fuzzer" && k != "domain" {
                     extra.insert(k);
                 }
@@ -228,7 +254,7 @@ impl<'a> Format<'a> {
         cols.extend(extra);
         let mut lines = vec![cols.join(",")];
         for r in self.rows {
-            let f = fields(r, self.dns_status);
+            let f = fields(r, self.dns_status, self.wildcard);
             let row: Vec<String> = cols
                 .iter()
                 .map(|c| match f.iter().find(|(k, _)| k == c) {

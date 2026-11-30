@@ -6,8 +6,9 @@
 //! LSH and pHash reference lines (`using proxy:`, `fetching content
 //! from:`, `> url [n KB]`, `rendering web page:`), the "started" line, the progress line every 0.2 s, the WHOIS progress and
 //! the blank lines between them. The results follow in the chosen format;
-//! the DNS health warnings (deviation 20) and `DEBUG` lines (deviation 19)
-//! go to stderr.
+//! the DNS health warnings (deviation 20), the resolver check's warnings
+//! (`--resolver-check`, deviation 30; before the scan) and `DEBUG` lines
+//! (deviation 19) go to stderr.
 //!
 //! The scan and the registration lookups run on a helper thread while
 //! this one prints: it receives their progress and debug messages over a
@@ -18,7 +19,9 @@ use super::{Exit, Output};
 use crate::format::{CliStyle, Format};
 use crate::fuzzer::Permutation;
 use crate::run::{Error, Options, RefStep, Validated, registration, select_rows};
-use crate::scanner::{CancelToken, Progress, ScanCallbacks, ScanReport, fill_registration_debug};
+use crate::scanner::{
+    CancelToken, Progress, ResolverWarning, ScanCallbacks, ScanReport, fill_registration_debug,
+};
 use std::io::Write;
 use std::sync::Mutex;
 use std::sync::mpsc::{self, RecvTimeoutError, Sender};
@@ -201,6 +204,21 @@ fn pump<T: Send>(
     })
 }
 
+/// The resolver check's warnings (deviation 30) on stderr: one line per
+/// finding, then the advice, when there is any.
+fn resolver_warnings(warnings: &[ResolverWarning], stderr: &mut dyn Write) {
+    for w in warnings {
+        let _ = writeln!(stderr, "warning: DNS resolver {w}");
+    }
+    if !warnings.is_empty() {
+        let _ = writeln!(
+            stderr,
+            "warning: the DNS resolvers may filter or rewrite answers, so results may describe \
+             their block pages; use --nameservers with an unfiltered resolver"
+        );
+    }
+}
+
 /// A scan run from the command line.
 pub(super) struct ScanRun<'a> {
     pub args: &'a super::Args,
@@ -226,10 +244,18 @@ impl ScanRun<'_> {
         let tty = self.args.format == "cli" && out.is_tty();
 
         // Built first: its errors (no resolvers, a bad nameserver) come
-        // before any terminal output, as upstream's do.
-        let scanner = validated.scanner(o.scan.clone()).map_err(Error::Scan)?;
+        // before any terminal output, as upstream's do. The resolver check
+        // runs here, not in the scan, so its warnings come first.
+        let mut scan_options = o.scan.clone();
+        scan_options.resolver_check = false;
+        let scanner = validated.scanner(scan_options).map_err(Error::Scan)?;
         if tty {
             self.print(out, &banner(random_colour()))?;
+        }
+        if o.scan.resolver_check {
+            let warnings = scanner.check_resolvers(cancel);
+            self.interrupt.halt_if_interrupted();
+            resolver_warnings(&warnings, stderr);
         }
 
         // The pHash and LSH references (L1484-1530), with upstream's lines.
@@ -358,7 +384,9 @@ impl ScanRun<'_> {
         }
 
         if !rows.is_empty() {
-            let f = Format::new(&rows).with_dns_status(self.args.dns_status);
+            let f = Format::new(&rows)
+                .with_dns_status(self.args.dns_status)
+                .with_wildcard(o.scan.wildcard_check);
             let text = match self.args.format.as_str() {
                 "csv" => f.csv(),
                 "json" => f.json(),

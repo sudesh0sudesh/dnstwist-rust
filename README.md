@@ -52,8 +52,26 @@ WHOIS/RDAP traffic) for every candidate: use it only on domains you are
 authorised to test. `--psl-file FILE` replaces the embedded public suffix
 list for the run (deviation 14). It is hidden from `--help`, as are
 `--strict-parity`, `--dns-status`, `--dns-outage-budget SECONDS` (deviation
-20), `--allow-private-targets` (deviation 21) and `--chrome PATH`
-(deviation 23).
+20), `--allow-private-targets` (deviation 21), `--chrome PATH`
+(deviation 23), `--wildcard-check` (deviation 29) and `--resolver-check`
+(deviation 30).
+
+Two opt-in checks say how far the scan's rows can be trusted. Neither
+changes which rows you get:
+
+- `--wildcard-check` probes, once per distinct parent of a registered
+  candidate (the name without its first label: `com` for `githubg.com`,
+  `eople.com` for `pentestp.eople.com`), a random 16-character sibling. If
+  the sibling resolves, the parent answers any name, so the row may only
+  echo a wildcard: `-f json` and `-f csv` then carry `"wildcard": true`
+  (`false` when the sibling is NXDOMAIN; no value when the probe got
+  neither). Rows are marked, never dropped; the other formats are
+  unchanged, and without the flag the field never appears.
+- `--resolver-check` asks each resolver, before the scan, for a random
+  name under the origin's suffix (it must be NXDOMAIN) and for the NS
+  records of the TLD (they must answer). A resolver that fails either gets
+  a `warning: DNS resolver ...` line on stderr, followed by advice to use
+  `--nameservers` with an unfiltered resolver. Warning only.
 
 `--homoglyph-mode fast` (deviation 28, listed in `--help` with that
 warning) cuts the
@@ -169,7 +187,8 @@ you pass them). The first line of each file records its source.
   screenshots at the block page; one ISP resolver did this for 12-23 % of
   registered rows. The default public resolvers (Cloudflare and Google,
   above) do not filter. If you pass `--nameservers system` or your own
-  `--nameservers LIST`, make sure those servers do not filter either.
+  `--nameservers LIST`, make sure those servers do not filter either;
+  `--resolver-check` warns about one that answers names that do not exist.
 
 ## Library
 
@@ -203,9 +222,10 @@ upstream's `run()` without printing (deviation 10). `Options::new(domain)`
 gives upstream's defaults, except the resolvers; `Options::scan`
 (`ScanOptions`) holds the threads, resolvers (`ScanOptions::resolvers`:
 `Resolvers::Public` by default, `Resolvers::System` or
-`Resolvers::Custom(list)`), GeoIP database, banners, mxcheck, timeouts and DNS health
-settings. `RunOutput` has the sorted `rows` and a `report` (`ScanReport`:
-`timeouts`, `not_scanned`, `outage_exceeded`, `servfail_outage`).
+`Resolvers::Custom(list)`), GeoIP database, banners, mxcheck, timeouts, DNS health
+settings and the opt-in `wildcard_check` and `resolver_check`. `RunOutput`
+has the sorted `rows` and a `report` (`ScanReport`: `timeouts`,
+`not_scanned`, `outage_exceeded`, `servfail_outage`, `resolver_warnings`).
 
 - **Timeouts and the environment.** `Options::new` and
   `ScanOptions::default()` use upstream's default timeouts and never read
@@ -585,6 +605,17 @@ use the `ScanCallbacks` methods).
     `--help` (the only help deviation), with the warning that fast mode
     can miss registered domains; with `--strict-parity` on the command
     line, `--help` prints upstream's help byte for byte.
+29. **Wildcard probe** (opt-in). `--wildcard-check` (library:
+    `ScanOptions::wildcard_check`) marks each registered row with
+    `wildcard`: whether `<16 random hex>.<parent> A` gets NOERROR, probed
+    once per parent per scan. The field is printed in `-f json` and
+    `-f csv` only with the flag (`Format::with_wildcard`); rows are never
+    dropped.
+30. **Resolver check** (opt-in). `--resolver-check` (library:
+    `ScanOptions::resolver_check`, `Scanner::check_resolvers`,
+    `ScanReport::resolver_warnings`) warns on stderr, before the scan,
+    about each resolver that answers a random name under the origin's
+    suffix or gives no NS answer for its TLD. Warning only.
 
 The full text of each deviation is in the design spec
 (`docs/superpowers/specs/2026-11-29-pure-port-rebuild-design.md`).

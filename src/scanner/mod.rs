@@ -16,6 +16,8 @@
 //! - `net`: the connect and sliced-wait helpers;
 //! - `py_word`: generated Python `re` tables for the meta-refresh pattern;
 //! - `options`: [`ScanOptions`], [`Tunables`] and the test hooks;
+//! - `trust`: the opt-in wildcard probe and resolver check (deviations 29
+//!   and 30);
 //! - `page`: the per-row pHash and LSH steps, their references and the
 //!   scan call's browsers (L1124-1166, L1486-1530; deviation 23);
 //! - this module: [`Scanner`], its worker pool and the per-domain pipeline.
@@ -44,7 +46,9 @@
 //! asks A, AAAA, then MX, one after the other; the answers do not depend
 //! on the order, and the fields and debug lines follow upstream's order).
 //! `NoNameservers` gives `['!ServFail']`; every other error leaves the
-//! field absent and goes to `on_debug`. Then mxcheck, GeoIP and banners,
+//! field absent and goes to `on_debug`. With `wildcard_check`, a row whose
+//! DNS answered gets its parent's wildcard verdict (see `trust`). Then
+//! mxcheck, GeoIP and banners,
 //! in upstream's order, and then, with [`PageReferences`], pHash and LSH
 //! (see `page`).
 //!
@@ -87,6 +91,7 @@ pub(crate) mod proxy;
 pub(crate) mod py_word;
 pub(crate) mod refusals;
 pub(crate) mod registration;
+pub(crate) mod trust;
 
 pub use browser::{BrowserError, BrowserRegistry};
 pub use geoip::default_geoip_path;
@@ -100,6 +105,7 @@ pub use page::{
 pub use phash::{PHash, PhashError};
 pub(crate) use registration::fill_registration_debug;
 pub use registration::{MAX_WHOIS_AT_ONCE, Registration, fill_registration};
+pub use trust::{ResolverProblem, ResolverWarning};
 
 use crate::fuzzer::{DnsStatus, Permutation};
 use crate::tld::SuffixList;
@@ -220,6 +226,10 @@ pub struct ScanReport {
     /// With `strict_parity`, only `timeouts` is counted: the other
     /// fields stay 0 and false.
     pub servfail_outage: bool,
+    /// What the resolver check found before the scan
+    /// ([`ScanOptions::resolver_check`]; deviation 30): empty when it is
+    /// off or every resolver passed.
+    pub resolver_warnings: Vec<trust::ResolverWarning>,
 }
 
 /// Callbacks for [`Scanner::scan`] and [`run`](crate::run). `on_row` and
@@ -506,6 +516,8 @@ struct Ctx<'s> {
     on_debug: Debug<'s>,
     /// The pHash and LSH steps, if any.
     page: Option<&'s PageRun>,
+    /// The wildcard verdicts per parent (`wildcard_check`).
+    wildcards: Option<trust::WildcardCache>,
 }
 
 impl Ctx<'_> {
@@ -834,6 +846,23 @@ impl Scanner {
         self
     }
 
+    /// The filtered-resolver check (deviation 30): asks each configured
+    /// resolver, on its own, for `<16 random hex>.<origin suffix> A`,
+    /// which must be NXDOMAIN, and for the NS records of the suffix's last
+    /// label (the TLD apex: `com` for `github.com`, `uk` for
+    /// `example.co.uk`), which must answer. Each question has upstream's
+    /// timeout and lifetime, and all run at once, so this takes at most
+    /// one lifetime (5 s by default). Returns a warning per failed
+    /// question, in nameserver order; a resolver that rewrites NXDOMAIN
+    /// (as filtering resolvers do) answers the random name with its block
+    /// page. A cancel ends it early.
+    ///
+    /// Warnings only: nothing else changes. `--nameservers` (or
+    /// [`ScanOptions::resolvers`]) with an unfiltered resolver is the fix.
+    pub fn check_resolvers(&self, cancel: &CancelToken) -> Vec<ResolverWarning> {
+        trust::check_resolvers(&self.pool.template, &self.origin_tld, cancel)
+    }
+
     /// The health layer of one scan call (none with `strict_parity`).
     fn health(
         &self,
@@ -876,9 +905,17 @@ impl Scanner {
             on_progress,
             on_debug,
         } = callbacks;
+        let resolver_warnings = if self.options.resolver_check {
+            self.check_resolvers(cancel)
+        } else {
+            Vec::new()
+        };
         let total = rows.len();
         if total == 0 {
-            return ScanReport::default();
+            return ScanReport {
+                resolver_warnings,
+                ..ScanReport::default()
+            };
         }
         let snapshot: Arc<[Permutation]> = rows.to_vec().into();
         let stop = cancel.child();
@@ -904,6 +941,10 @@ impl Scanner {
             health,
             on_debug,
             page: page.as_ref(),
+            wildcards: self
+                .options
+                .wildcard_check
+                .then(trust::WildcardCache::default),
         };
         let mut sink = Sink {
             found: rows.iter().filter(|r| r.is_registered()).count(),
@@ -980,6 +1021,7 @@ impl Scanner {
         }
         sink.report.outage_exceeded = outage_exceeded;
         sink.report.servfail_outage = servfail_outage;
+        sink.report.resolver_warnings = resolver_warnings;
         sink.report
     }
 
@@ -1008,7 +1050,14 @@ impl Scanner {
                 browser: &mut browser,
             };
             let result = panic::catch_unwind(AssertUnwindSafe(|| {
-                self.process(&mut row, &lanes, &ctx.stop, ctx.on_debug, page)
+                self.process(
+                    &mut row,
+                    &lanes,
+                    &ctx.stop,
+                    ctx.on_debug,
+                    ctx.wildcards.as_ref(),
+                    page,
+                )
             }));
             match result {
                 Ok(Ok(outcome)) => ctx.finish(index, attempt, row, outcome),
@@ -1050,6 +1099,7 @@ impl Scanner {
         lanes: &Lanes,
         cancel: &CancelToken,
         on_debug: Debug<'_>,
+        wildcards: Option<&trust::WildcardCache>,
         page: PageStep<'_>,
     ) -> Result<RowOutcome, Cancelled> {
         let domain = row.domain.clone();
@@ -1114,6 +1164,14 @@ impl Scanner {
             if let Some(mx) = mx {
                 dns_mx = fill(&mut outcome, &mut row.dns_mx, RType::MX, mx);
             }
+        }
+
+        // Deviation 29: rows whose DNS answered (not `!ServFail`) get their
+        // parent's wildcard verdict.
+        if let Some(cache) = wildcards
+            && (dns_ns || dns_a || dns_aaaa || dns_mx)
+        {
+            row.wildcard = cache.check(&lanes.main, &domain, cancel, on_debug)?;
         }
 
         if self.options.mxcheck

@@ -274,6 +274,8 @@ pub fn options_from_args(args: &Args, env: &HashMap<String, String>) -> Options 
         scan.dns_outage_budget = outage_budget(seconds);
     }
     scan.allow_private_targets = args.allow_private_targets;
+    scan.wildcard_check = args.wildcard_check;
+    scan.resolver_check = args.resolver_check;
     scan.chrome_path = given(&args.chrome).map(PathBuf::from);
     o
 }

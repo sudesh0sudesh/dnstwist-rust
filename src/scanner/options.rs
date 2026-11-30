@@ -199,6 +199,22 @@ pub struct ScanOptions {
     /// and leaves the unfinished rows `NotScanned` (deviation 20). Default
     /// 60 s.
     pub dns_outage_budget: Duration,
+    /// The wildcard probe (deviation 29; CLI `--wildcard-check`): each
+    /// registered row gets [`Permutation::wildcard`](crate::Permutation::wildcard),
+    /// from one probe per distinct parent (the domain without its first
+    /// label): `true` when `<16 random hex>.<parent> A` gets NOERROR (an
+    /// answer or NODATA), `false` when it gets NXDOMAIN, left out when the
+    /// probe gets neither. Rows are marked, never dropped. Off by default;
+    /// independent of `strict_parity`.
+    pub wildcard_check: bool,
+    /// The filtered-resolver check (deviation 30; CLI `--resolver-check`):
+    /// each scan call first runs
+    /// [`Scanner::check_resolvers`](crate::Scanner::check_resolvers) and
+    /// puts what it finds in
+    /// [`ScanReport::resolver_warnings`](crate::ScanReport::resolver_warnings).
+    /// Warnings only: the rows are the same. Off by default; independent
+    /// of `strict_parity`.
+    pub resolver_check: bool,
     #[doc(hidden)]
     pub test_hooks: TestHooks,
 }
@@ -207,7 +223,8 @@ impl Default for ScanOptions {
     /// Upstream's defaults, except the resolvers: `min(32, CPUs + 4)`
     /// threads, the public resolvers (deviation 25), no GeoIP, banners or mxcheck, upstream's User-Agent and
     /// the default tunables (not read from the environment); DNS health
-    /// handling on, with a 60 s outage budget.
+    /// handling on, with a 60 s outage budget; no wildcard probe or
+    /// resolver check.
     fn default() -> ScanOptions {
         ScanOptions {
             threads: default_threads(),
@@ -221,6 +238,8 @@ impl Default for ScanOptions {
             chrome_path: None,
             strict_parity: false,
             dns_outage_budget: DEFAULT_DNS_OUTAGE_BUDGET,
+            wildcard_check: false,
+            resolver_check: false,
             test_hooks: TestHooks::default(),
         }
     }

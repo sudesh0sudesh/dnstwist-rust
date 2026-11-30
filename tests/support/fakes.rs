@@ -382,7 +382,30 @@ pub fn dns_reply_mode(table: &DnsTable, data: &[u8], tcp: bool, mode: Mode) -> D
         key: Some(key.clone()),
         ..DnsReply::default()
     };
-    let entry = table.0.get(&key);
+    let mut entry = table.0.get(&key);
+    // A wildcard entry (`*.<parent> TYPE`) answers every name under
+    // `<parent>` the table does not list, with `*` in its owners replaced
+    // by the question name (RFC 4592 synthesis, enough for these tests).
+    let mut synthesized = None;
+    if entry.is_none() {
+        let rtype = q.query_type().to_string();
+        for start in 1..qlabels.len() {
+            let wild = format!("*.{}", dns_key(&qlabels[start..], &rtype));
+            if let Some(found) = table.0.get(&wild) {
+                let mut found = found.clone();
+                for rr in found.answer.iter_mut() {
+                    if rr.owner.first().is_some_and(|l| l.as_slice() == b"*") {
+                        rr.owner = qlabels.clone();
+                    }
+                }
+                synthesized = Some(found);
+                break;
+            }
+        }
+    }
+    if synthesized.is_some() {
+        entry = synthesized.as_ref();
+    }
     if mode == Mode::Down
         || entry.is_some_and(|e| e.drop)
         || (mode == Mode::DropUnknown && entry.is_none())

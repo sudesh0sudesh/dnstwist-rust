@@ -80,8 +80,9 @@ impl DnsStatus {
 ///
 /// With the `serde` feature, `Permutation` is `Serialize` as upstream's
 /// dict: the field names as here and absent (`None`) fields left out.
-/// `dns_status`, which upstream does not have, is left out too unless set
-/// (never with `strict_parity`). Key order follows the struct, not upstream's sorted
+/// `dns_status` and `wildcard`, which upstream does not have, are left out
+/// too unless set (`dns_status` never with `strict_parity`, `wildcard` only
+/// with `ScanOptions::wildcard_check`). Key order follows the struct, not upstream's sorted
 /// `json.dumps`; [`Format::json`](crate::Format::json) remains the
 /// byte-exact rendering.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -137,6 +138,15 @@ pub struct Permutation {
     /// [`is_registered`](Self::is_registered).
     #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none"))]
     pub dns_status: Option<DnsStatus>,
+    /// Whether a random sibling of the domain resolves, so its parent
+    /// answers any name (deviation 29): set only by
+    /// [`ScanOptions::wildcard_check`](crate::ScanOptions::wildcard_check),
+    /// on registered rows whose probe got NOERROR (`true`) or NXDOMAIN
+    /// (`false`). Not an upstream field: it does not count for
+    /// [`is_registered`](Self::is_registered), and output formats print it
+    /// only when asked ([`Format::with_wildcard`](crate::Format::with_wildcard)).
+    #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none"))]
+    pub wildcard: Option<bool>,
 }
 
 impl Permutation {

@@ -43,6 +43,7 @@ pub fn rows() -> Vec<Permutation> {
                 whois_registrar: s("whois_registrar"),
                 whois_created: s("whois_created"),
                 dns_status: None,
+                wildcard: None,
             }
         })
         .collect()

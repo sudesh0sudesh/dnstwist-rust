@@ -811,18 +811,7 @@ impl Health {
     /// `<16 random hex>.<origin tld>`: never cached, and it only reaches
     /// registry servers the scan already queries.
     fn probe_name(&self) -> Name {
-        let mut bytes = [0u8; 8];
-        if getrandom::fill(&mut bytes).is_err() {
-            // No OS randomness: the clock is unpredictable enough here.
-            let nanos = std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map_or(0, |d| d.as_nanos());
-            bytes = (nanos as u64).to_ne_bytes();
-        }
-        let mut label = String::with_capacity(16);
-        for b in bytes {
-            let _ = write!(label, "{b:02x}");
-        }
+        let label = random_label();
         let text = if self.cfg.tld.is_empty() {
             label.clone()
         } else {
@@ -935,6 +924,24 @@ impl Health {
         self.cv.notify_all();
         true
     }
+}
+
+/// 16 random lower-case hex digits: a DNS label no zone lists (the health
+/// probes, the wildcard probe and the resolver check).
+pub(crate) fn random_label() -> String {
+    let mut bytes = [0u8; 8];
+    if getrandom::fill(&mut bytes).is_err() {
+        // No OS randomness: the clock is unpredictable enough here.
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos());
+        bytes = (nanos as u64).to_ne_bytes();
+    }
+    let mut label = String::with_capacity(16);
+    for b in bytes {
+        let _ = write!(label, "{b:02x}");
+    }
+    label
 }
 
 fn all_down(st: &State) -> bool {
