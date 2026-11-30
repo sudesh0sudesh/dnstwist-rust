@@ -145,16 +145,21 @@ mod signals {
         signal: i32,
         ready: impl Fn() -> bool,
     ) -> Interrupted {
-        interrupt_env(args, hooks, signal, ready, &[])
+        interrupt_env(args, hooks, signal, ready, &[], SETTLE)
     }
 
-    /// [`interrupt`] with `env` added to the binary's environment.
+    /// How long [`interrupt`] waits before it asks `ready`.
+    const SETTLE: Duration = Duration::from_millis(300);
+
+    /// [`interrupt`] with `env` added to the binary's environment, asking
+    /// `ready` (every 2 ms) after `settle`.
     fn interrupt_env(
         args: &[String],
         hooks: &str,
         signal: i32,
         ready: impl Fn() -> bool,
         env: &[(&str, &str)],
+        settle: Duration,
     ) -> Interrupted {
         // The first start of a freshly built binary can be slow (macOS
         // checks it); pay that here.
@@ -171,10 +176,18 @@ mod signals {
             .stderr(Stdio::piped())
             .spawn()
             .unwrap();
-        std::thread::sleep(Duration::from_millis(300));
+        std::thread::sleep(settle);
         let waiting = Instant::now();
         while !ready() {
             if waiting.elapsed() > Duration::from_secs(10) {
+                // SIGINT first, so that the handler kills any Chrome and
+                // removes its profile; SIGKILL if that does not end it.
+                // SAFETY: kill(2) on our own child's pid.
+                unsafe { libc::kill(child.id() as libc::pid_t, libc::SIGINT) };
+                let deadline = Instant::now() + Duration::from_secs(5);
+                while child.try_wait().unwrap().is_none() && Instant::now() < deadline {
+                    std::thread::sleep(Duration::from_millis(10));
+                }
                 let _ = child.kill();
                 let out = child.wait_with_output().unwrap();
                 panic!(
@@ -182,7 +195,7 @@ mod signals {
                     String::from_utf8_lossy(&out.stderr)
                 );
             }
-            std::thread::sleep(Duration::from_millis(10));
+            std::thread::sleep(Duration::from_millis(2));
         }
         assert!(
             child.try_wait().unwrap().is_none(),
@@ -510,12 +523,25 @@ mod signals {
         let silent = FakeHttp::start(|_| HttpReply::Silent);
         let origin = format!("http://ref.localhost:{}/", silent.addr.port());
         let args = ["-p", "-f", "json", "--fuzzers", "addition", origin.as_str()].map(String::from);
+        let probe_profile = std::cell::RefCell::new(None::<String>);
         let got = interrupt_env(
             &args,
             &hooks(&fake, json!({})),
             libc::SIGINT,
-            || tmp.processes() > 0 && silent.connections() == 0,
+            || {
+                // The first profile directory to appear is the probe's
+                // (the render's comes after it is gone). The probe can
+                // take only ~150 ms (Chromium on Linux), so this asks at
+                // once and reads the directory, not `pgrep`.
+                let now = tmp.profiles();
+                let mut first = probe_profile.borrow_mut();
+                if first.is_none() {
+                    *first = now.first().cloned();
+                }
+                now.len() == 1 && now.first() == first.as_ref() && silent.connections() == 0
+            },
             &[("TMPDIR", tmp.path())],
+            Duration::ZERO,
         );
         assert_eq!(silent.connections(), 0, "signalled after the probe");
         // Threads have not started: no "stopping threads".
@@ -537,6 +563,7 @@ mod signals {
             libc::SIGINT,
             || silent.connections() > 0,
             &[("TMPDIR", tmp.path())],
+            SETTLE,
         );
         assert!(fake.queries().is_empty(), "the scan never started");
         assert_interrupted(&got, "KeyboardInterrupt\n", "render");
@@ -580,6 +607,7 @@ mod signals {
             libc::SIGINT,
             || silent.connections() >= 3,
             &[("TMPDIR", tmp.path())],
+            SETTLE,
         );
         assert!(reference.connections() > 0, "reference rendered");
         assert_interrupted(&got, case["stderr"].as_str().unwrap(), "mid-scan");
