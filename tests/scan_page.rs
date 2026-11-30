@@ -380,6 +380,90 @@ fn phash_different_page_scores_lower() {
     assert_eq!(rows[1].phash, Some(100), "{messages:?}");
 }
 
+// ------------------------------- Plan 4 Task A5 (U-D3): settle wait (Chrome)
+
+/// `LEFT` fading out while `BOTTOM` fades in, over 1 s: it ends as
+/// `BOTTOM`. A capture right after the load shows mostly `LEFT`.
+const CROSSFADE: &str = "<html><head><style>\
+    body{margin:0;background:#fff}\
+    @keyframes out{from{opacity:1}to{opacity:0}}\
+    @keyframes in{from{opacity:0}to{opacity:1}}\
+    #l{position:absolute;left:0;top:0;width:683px;height:681px;background:#000;\
+    animation:out 1s linear forwards}\
+    #b{position:absolute;left:0;top:340px;width:1366px;height:341px;background:#000;\
+    opacity:0;animation:in 1s linear forwards}\
+    </style></head><body><div id=\"l\"></div><div id=\"b\"></div></body></html>";
+
+/// Serves `BOTTOM` at `/bottom` and `CROSSFADE` everywhere else.
+fn fade_web() -> FakeHttp {
+    FakeHttp::start(|r| {
+        if r.target == "/bottom" {
+            html(BOTTOM)
+        } else {
+            html(CROSSFADE)
+        }
+    })
+}
+
+/// The reference pHash of `path` on `web`, with or without the wait.
+fn reference_at(web: &FakeHttp, path: &str, settle: bool, registry: &BrowserRegistry) -> PHash {
+    let mut o = reference_options();
+    o.phash_settle_animations = settle;
+    phash_reference(
+        &format!("http://{}{path}", web.addr),
+        &o,
+        registry,
+        &CancelToken::new(),
+    )
+    .expect("the reference renders")
+}
+
+#[test]
+fn phash_settle_reference_is_the_end_state() {
+    let Some(_lock) = chrome() else { return };
+    let before = profiles();
+    let web = fade_web();
+    let registry = BrowserRegistry::default();
+    let end = reference_at(&web, "/bottom", false, &registry);
+    let first = reference_at(&web, "/", true, &registry);
+    let second = reference_at(&web, "/", true, &registry);
+    assert_eq!(first, end, "settled: the fade's end state");
+    assert_eq!(second, end, "settled twice: the same pHash");
+    // Without the option the capture is right after the load, as before.
+    let unsettled = reference_at(&web, "/", false, &registry);
+    assert_ne!(unsettled, end, "unsettled: mid-fade");
+    assert_eq!(registry.live(), 0);
+    assert_eq!(profiles(), before);
+}
+
+#[test]
+fn phash_settle_rows_score_the_end_state() {
+    let Some(_lock) = chrome() else { return };
+    let before = profiles();
+    let web = fade_web();
+    let registry = BrowserRegistry::default();
+    let end = reference_at(&web, "/bottom", false, &registry);
+    let mut table = DnsTable::default();
+    zone(&mut table, "fade.test", true, false);
+    let dns = FakeDns::start(table);
+    let run = |settle: bool| {
+        let mut o = options(&dns, 1, &[("fade.test", web.addr)]);
+        o.phash_settle_animations = settle;
+        let mut rows = perms(&["fade.test"]);
+        let messages = scan(o, phash_refs(end, None), Some(&registry), &mut rows);
+        (rows[0].phash, messages)
+    };
+    let (first, messages) = run(true);
+    assert_eq!(first, Some(100), "{messages:?}");
+    let (second, messages) = run(true);
+    assert_eq!(second, Some(100), "{messages:?}");
+    let (unsettled, messages) = run(false);
+    let unsettled = unsettled.expect("scored without the wait");
+    assert!(unsettled < 100, "{unsettled} {messages:?}");
+    assert_eq!(registry.live(), 0);
+    assert_eq!(profiles(), before);
+}
+
 #[test]
 fn screenshots_named_with_run_id() {
     let Some(_lock) = chrome() else { return };

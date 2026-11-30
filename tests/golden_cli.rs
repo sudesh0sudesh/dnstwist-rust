@@ -420,3 +420,50 @@ fn cli_uses_the_library_defaults() {
     );
     assert_eq!(default_threads(), o.threads);
 }
+
+/// Plan 4 Task A5 (U-D3): `--phash-settle` is hidden, exact match only,
+/// sets `ScanOptions::phash_settle_animations` (off by default) and leaves
+/// `-f list` output and upstream's abbreviations alone.
+#[test]
+fn phash_settle_flag_is_hidden_exact_and_reaches_the_scan_options() {
+    use dnstwist::cli::args::{Parsed, parse};
+    use dnstwist::cli::options_from_args;
+    let options = |args: &[&str]| {
+        let Ok(Parsed::Args(a)) = parse(&owned(args), 4, "ua") else {
+            panic!("{args:?}");
+        };
+        options_from_args(&a, &HashMap::new())
+    };
+    assert!(!options(&["x.com"]).scan.phash_settle_animations);
+    assert!(!dnstwist::ScanOptions::default().phash_settle_animations);
+    assert!(
+        options(&["--phash-settle", "x.com"])
+            .scan
+            .phash_settle_animations
+    );
+    // `--phash-` still abbreviates upstream's `--phash-url` only.
+    let o = options(&["--phash-", "http://u.test/", "x.com"]);
+    assert_eq!(o.phash_url.as_deref(), Some("http://u.test/"));
+    assert!(!o.scan.phash_settle_animations);
+
+    let env = HashMap::from([("COLUMNS".to_string(), "80".to_string())]);
+    let help = invoke(&owned(&["--help"]), &env, false);
+    assert!(!help.stdout.contains("settle"), "{}", help.stdout);
+    let list = invoke(&owned(&["-f", "list", "x.com"]), &env, false);
+    assert_eq!(list.exit, 0);
+    let settled = invoke(
+        &owned(&["--phash-settle", "-f", "list", "x.com"]),
+        &env,
+        false,
+    );
+    assert_eq!(
+        (settled.exit, &settled.stdout, &settled.stderr),
+        (list.exit, &list.stdout, &list.stderr)
+    );
+    let abbrev = invoke(&owned(&["--phash-s", "-f", "list", "x.com"]), &env, false);
+    assert_eq!(abbrev.exit, 2);
+    assert_eq!(
+        abbrev.stderr,
+        "usage: dnstwist [OPTION]... DOMAIN\ndnstwist: error: unrecognized arguments: --phash-s\n"
+    );
+}

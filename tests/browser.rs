@@ -726,7 +726,9 @@ fn html(body: &str) -> HttpReply {
 /// - `/nonhttp`: a reply that is not HTTP (an SSH banner), then the close
 ///   (`net::ERR_INVALID_HTTP_RESPONSE` on a port other than 80);
 /// - `/drip`: a head promising 1 MB, then one byte every 100 ms;
-/// - `/silent`: no response at all.
+/// - `/silent`: no response at all;
+/// - `/anim-fade`, `/anim-infinite`, `/anim-long`, `/anim-hostile`,
+///   `/anim-busy`: pages for the animation settle wait ([`anim_page`]).
 fn page_server() -> FakeHttp {
     FakeHttp::start(|r| {
         let (path, query) = r.target.split_once('?').unwrap_or((&r.target, ""));
@@ -822,6 +824,38 @@ fn page_server() -> FakeHttp {
                 every: Duration::from_millis(100),
             },
             "/silent" => HttpReply::Silent,
+            "/anim-fade" => html(&anim_page(
+                "@keyframes f{from{opacity:0}to{opacity:1}}\
+                 #b{animation:f 300ms linear forwards}",
+                "",
+            )),
+            "/anim-infinite" => html(&anim_page(
+                "@keyframes f{from{opacity:0}to{opacity:1}}\
+                 #b{animation:f 400ms linear infinite alternate}",
+                "",
+            )),
+            "/anim-long" => html(&anim_page(
+                "@keyframes f{from{opacity:0}to{opacity:1}}\
+                 #b{animation:f 10s linear forwards}",
+                "",
+            )),
+            // The page's own world breaks every API the wait uses, and a
+            // 300 ms fade runs: the wait (in an isolated world) still
+            // sees the fade and ends after it.
+            "/anim-hostile" => html(&anim_page(
+                "@keyframes f{from{opacity:0}to{opacity:1}}\
+                 #b{animation:f 300ms linear forwards}",
+                "Document.prototype.getAnimations=function(){while(true){}};\
+                 document.getAnimations=Document.prototype.getAnimations;\
+                 window.Promise=undefined;window.setTimeout=function(){};\
+                 window.requestAnimationFrame=function(){};",
+            )),
+            // A main thread busy for 8 s from just after the load.
+            "/anim-busy" => html(&anim_page(
+                "",
+                "addEventListener('load',function(){setTimeout(function(){\
+                 var t=Date.now();while(Date.now()-t<8000){}},0)});",
+            )),
             _ => HttpReply::Bytes(http_response(404, "Not Found", "text/html", b"no")),
         }
     })
@@ -2380,4 +2414,122 @@ fn scan_end_kills_worker_browsers() {
     assert!(rows[0].phash.is_some(), "{:?}", messages.lock().unwrap());
     assert_eq!(registry.live(), 0);
     assert_launches_gone(&dir, 1);
+}
+
+// ------------------------------------- Plan 4 Task A5 (U-D3): settle wait
+
+/// A page with a black block `#b` styled by `css`, and `script` run in
+/// its head.
+fn anim_page(css: &str, script: &str) -> String {
+    format!(
+        "<html><head><style>body{{margin:0;background:#fff}}\
+         #b{{position:absolute;left:0;top:0;width:683px;height:681px;background:#000}}\
+         {css}</style><script>{script}</script></head><body><div id=\"b\"></div></body></html>"
+    )
+}
+
+/// `settle_animations` on `url` after `get`: its time and result.
+fn settle(b: &mut Browser, url: &str) -> (Duration, Result<(), String>) {
+    get(b, url).unwrap_or_else(|e| panic!("{url}: {e}"));
+    let started = Instant::now();
+    let r = b
+        .settle_animations(&CancelToken::new())
+        .map_err(|e| e.to_string());
+    (started.elapsed(), r)
+}
+
+/// The block's animations still running.
+fn running_animations(b: &mut Browser) -> Value {
+    evaluate(
+        b,
+        "document.getElementById('b').getAnimations()\
+         .filter(a => a.playState === 'running').length",
+    )
+}
+
+#[test]
+fn settle_animations_waits_for_a_fade() {
+    let Some(chrome) = chrome() else { return };
+    let web = page_server();
+    let g = page_guard(&web);
+    let registry = BrowserRegistry::default();
+    let mut b = launch(&guarded(chrome, &g, Duration::from_secs(12)), &registry);
+
+    // A static page costs about two frames.
+    let (took, r) = settle(&mut b, "http://page.test/fast");
+    println!("static: {took:?}");
+    r.expect("static");
+    assert!(took < Duration::from_millis(300), "static: {took:?}");
+
+    // A 300 ms fade has finished when the wait ends.
+    let (took, r) = settle(&mut b, "http://page.test/anim-fade");
+    println!("fade: {took:?}");
+    r.expect("fade");
+    assert_eq!(running_animations(&mut b), 0, "fade: {took:?}");
+    assert!(took < Duration::from_millis(1000), "fade: {took:?}");
+
+    // An infinite animation, or one longer than the bound, is not
+    // waited for.
+    for url in [
+        "http://page.test/anim-infinite",
+        "http://page.test/anim-long",
+    ] {
+        let (took, r) = settle(&mut b, url);
+        println!("{url}: {took:?}");
+        r.unwrap_or_else(|e| panic!("{url}: {e}"));
+        assert_eq!(running_animations(&mut b), 1, "{url}");
+        assert!(took < Duration::from_millis(300), "{url}: {took:?}");
+    }
+
+    // The page's own getAnimations, Promise, setTimeout and rAF are not
+    // the wait's: it runs in an isolated world.
+    let (took, r) = settle(&mut b, "http://page.test/anim-hostile");
+    println!("hostile: {took:?}");
+    r.expect("hostile");
+    let left = evaluate(
+        &mut b,
+        "Element.prototype.getAnimations.call(document.getElementById('b'))\
+         .filter(a => a.playState === 'running').length",
+    );
+    assert_eq!(left, 0, "hostile: {took:?}");
+    assert!(took < Duration::from_millis(1500), "hostile: {took:?}");
+
+    // A page whose main thread never yields is captured anyway: the wait
+    // gives up at its 2 s bound, without an error.
+    let (took, r) = settle(&mut b, "http://page.test/anim-busy");
+    println!("busy: {took:?}");
+    r.expect("busy");
+    assert!(took < Duration::from_millis(2500), "busy: {took:?}");
+    drop(b);
+    assert_eq!(registry.live(), 0);
+}
+
+#[test]
+fn settle_animations_cancels_within_200ms() {
+    let Some(chrome) = chrome() else { return };
+    let web = page_server();
+    let g = page_guard(&web);
+    let registry = BrowserRegistry::default();
+    let mut b = launch(&guarded(chrome, &g, Duration::from_secs(12)), &registry);
+    get(&mut b, "http://page.test/anim-busy").expect("get");
+    let cancel = CancelToken::new();
+    let at: Arc<Mutex<Option<Instant>>> = Arc::default();
+    let (c, a) = (cancel.clone(), at.clone());
+    let canceller = thread::spawn(move || {
+        thread::sleep(Duration::from_millis(300));
+        *a.lock().unwrap() = Some(Instant::now());
+        c.cancel();
+    });
+    let err = b.settle_animations(&cancel).unwrap_err().to_string();
+    let ended = Instant::now();
+    canceller.join().unwrap();
+    let cancelled_at = at.lock().unwrap().expect("cancelled");
+    assert_eq!(err, "cancelled");
+    assert!(
+        ended.duration_since(cancelled_at) < Duration::from_millis(200),
+        "{:?} after cancel",
+        ended.duration_since(cancelled_at)
+    );
+    drop(b);
+    assert_eq!(registry.live(), 0);
 }

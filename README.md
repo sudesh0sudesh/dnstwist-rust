@@ -53,8 +53,8 @@ authorised to test. `--psl-file FILE` replaces the embedded public suffix
 list for the run (deviation 14). It is hidden from `--help`, as are
 `--strict-parity`, `--dns-status`, `--dns-outage-budget SECONDS` (deviation
 20), `--allow-private-targets` (deviation 21), `--chrome PATH`
-(deviation 23), `--wildcard-check` (deviation 29) and `--resolver-check`
-(deviation 30).
+(deviation 23), `--phash-settle` (deviation 23, see "LSH and pHash"),
+`--wildcard-check` (deviation 29) and `--resolver-check` (deviation 30).
 
 Two opt-in checks say how far the scan's rows can be trusted. Neither
 changes which rows you get:
@@ -138,6 +138,21 @@ target/release/dnstwist-rust -p --screenshots /tmp/shots -r -f json example.com
   `--debug` prints `reference rendered Chrome's error page: <error>;
   scores compare against it` (library: `phash_reference_debug`, or
   `run`'s `on_debug`).
+- **Fading pages give unstable scores, under upstream too.** A page that
+  fades its content in at load (CSS `opacity` transitions or animations)
+  is captured at whatever point of the fade Chrome's frame timing gives.
+  The port captures at the same point as chromedriver (load + about 10
+  ms), and both tools are in this race: on the microsoft.com en-gb rows
+  the mean pHash difference between two upstream runs is 33.2 (port vs
+  port 30.9, upstream vs port 45.4). Under `-t 8` the port catches the
+  fades unfinished more often (60-71 % of those rows low, against
+  upstream's 23-34 %); that excess is not explained. The hidden flag
+  `--phash-settle` (library: `ScanOptions::phash_settle_animations`)
+  waits before each screenshot, the reference's too, until running
+  finite animations that can end within 1.5 s have ended, then two
+  frames; never more than 2 s. Fading pages then score the same every
+  run, at the cost of about 30 ms per page plus the fade's length. It
+  captures later than upstream, so it is off by default.
 - Ctrl-C at any point kills every Chrome the run started and removes its
   profile directory before the process dies (in Docker, use `--init` so
   that Chrome's child processes are reaped too; see above).
@@ -572,7 +587,11 @@ use the `ScanCallbacks` methods).
     starts goes to the browser's own profile, removed when it ends, not to
     `~/Downloads`. A Ctrl-C during the startup
     browser probe prints `KeyboardInterrupt` and kills Chrome (upstream
-    dies there with a traceback).
+    dies there with a traceback). pHash on pages with load-time CSS
+    fades is a Chrome frame-timing race in both tools (see "LSH and
+    pHash"); the opt-in `--phash-settle`
+    (`ScanOptions::phash_settle_animations`) waits for those fades to
+    end, at most 2 s, and so captures later than chromedriver.
 24. **`using proxy:` line.** Upstream joins `set(proxies.values())`, whose
     order changes between runs; the port prints the distinct values in
     first-seen order.

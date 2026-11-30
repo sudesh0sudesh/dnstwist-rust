@@ -194,7 +194,7 @@ pub(crate) fn phash_reference_with(
 ) -> Result<PHash, BrowserError> {
     let cfg = unguarded_config(options, Some(options.useragent.clone()), proxies)?;
     let mut b = Browser::launch(&cfg, registry, cancel)?;
-    let png = b.get(url, cancel).and_then(|()| b.screenshot(cancel))?;
+    let png = capture(&mut b, url, options.phash_settle_animations, cancel)?;
     if let Some(text) = b.last_error_page() {
         debug(on_debug, || {
             format!("reference rendered Chrome's error page: {text}; scores compare against it")
@@ -229,6 +229,21 @@ pub(crate) fn probe_browser_with(
     // Dropped: killed, not closed (a graceful close costs about 0.8 s).
     drop(Browser::launch(&cfg, registry, &CancelToken::new())?);
     Ok(())
+}
+
+/// `get`, then (with `settle`, `ScanOptions::phash_settle_animations`)
+/// the animation settle wait, then the screenshot.
+fn capture(
+    b: &mut Browser,
+    url: &str,
+    settle: bool,
+    cancel: &CancelToken,
+) -> Result<Vec<u8>, BrowserError> {
+    b.get(url, cancel)?;
+    if settle {
+        b.settle_animations(cancel)?;
+    }
+    b.screenshot(cancel)
 }
 
 /// A browser with upstream's `--proxy-server`, for the references.
@@ -285,6 +300,8 @@ pub(crate) struct PageRun {
     fetch: Option<FetchOptions>,
     /// When rows are rendered.
     render: Option<Render>,
+    /// `ScanOptions::phash_settle_animations`.
+    settle: bool,
     /// The screenshot written for each row index (deleted if the row
     /// ends `NotScanned`).
     written: Mutex<HashMap<usize, PathBuf>>,
@@ -328,6 +345,7 @@ impl PageRun {
             run_id: getrandom::u32().unwrap_or_else(|_| rand_fallback()),
             fetch,
             render,
+            settle: options.phash_settle_animations,
             written: Mutex::new(HashMap::new()),
         })
     }
@@ -402,9 +420,7 @@ impl PageRun {
         else {
             return Ok(None);
         };
-        let shot = browser
-            .get(url, cancel)
-            .and_then(|()| browser.screenshot(cancel));
+        let shot = capture(browser, url, self.settle, cancel);
         let png = match shot {
             Ok(png) => png,
             Err(_) if cancel.is_cancelled() => return Err(Cancelled),

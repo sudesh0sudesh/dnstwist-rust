@@ -58,6 +58,9 @@ pub struct Args {
     pub wildcard_check: bool,
     /// Hidden `--resolver-check` (deviation 30).
     pub resolver_check: bool,
+    /// Hidden `--phash-settle` (deviation 23, Plan 4 user decision U-D3):
+    /// the animation settle wait before each pHash screenshot.
+    pub phash_settle: bool,
 }
 
 /// What a successful parse asks for.
@@ -136,6 +139,7 @@ enum Dest {
     HomoglyphMode,
     WildcardCheck,
     ResolverCheck,
+    PhashSettle,
 }
 
 struct Opt {
@@ -195,7 +199,7 @@ const fn port(
 
 /// Upstream L1259-1286, in order, then the port's hidden options.
 #[rustfmt::skip]
-const OPTS: [Opt; 32] = [
+const OPTS: [Opt; 33] = [
     opt(Dest::All, Some("-a"), "--all", Kind::Flag, None,
         Some("Print all DNS records instead of the first ones")),
     opt(Dest::Banners, Some("-b"), "--banners", Kind::Flag, None,
@@ -249,6 +253,7 @@ const OPTS: [Opt; 32] = [
         Some("Homoglyph mode (default: normal); fast is quicker but can miss registered domains")),
     hidden(Dest::WildcardCheck, "--wildcard-check", Kind::Flag, None),
     hidden(Dest::ResolverCheck, "--resolver-check", Kind::Flag, None),
+    hidden(Dest::PhashSettle, "--phash-settle", Kind::Flag, None),
 ];
 
 const DESCRIPTION: &str = "Domain name permutation engine for detecting homograph phishing attacks, \
@@ -428,6 +433,7 @@ pub fn parse(args: &[String], threads: i64, useragent: &str) -> Result<Parsed, S
         homoglyph_mode: HomoglyphMode::Normal,
         wildcard_check: false,
         resolver_check: false,
+        phash_settle: false,
     };
 
     // Classify: 'O' option, 'A' argument, '-' for the first `--`.
@@ -642,6 +648,7 @@ fn take_action(o: &Opt, values: Vec<String>, ns: &mut Args) -> Result<bool, Stri
                 Dest::AllowPrivateTargets => &mut ns.allow_private_targets,
                 Dest::WildcardCheck => &mut ns.wildcard_check,
                 Dest::ResolverCheck => &mut ns.resolver_check,
+                Dest::PhashSettle => &mut ns.phash_settle,
                 d => unreachable!("{d:?} is not a flag"),
             };
             *flag = true;

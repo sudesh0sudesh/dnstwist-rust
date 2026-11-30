@@ -215,6 +215,18 @@ pub struct ScanOptions {
     /// Warnings only: the rows are the same. Off by default; independent
     /// of `strict_parity`.
     pub resolver_check: bool,
+    /// The animation settle wait for pHash (deviation 23; hidden CLI flag
+    /// `--phash-settle`; Plan 4 user decision U-D3): before each
+    /// screenshot (the reference's too), wait until the page's running
+    /// finite CSS and Web Animations that can end within 1.5 s have
+    /// ended, then two animation frames. Infinite animations and longer
+    /// ones are not waited for; the wait never takes more than 2 s, a page
+    /// that does not answer is captured anyway, and a cancel ends it. A
+    /// page whose load-time fade upstream catches at a random point then
+    /// gives the same pHash every run. It captures later than
+    /// chromedriver, so it is off by default (upstream's capture point);
+    /// independent of `strict_parity`. Used only with pHash.
+    pub phash_settle_animations: bool,
     #[doc(hidden)]
     pub test_hooks: TestHooks,
 }
@@ -223,8 +235,8 @@ impl Default for ScanOptions {
     /// Upstream's defaults, except the resolvers: `min(32, CPUs + 4)`
     /// threads, the public resolvers (deviation 25), no GeoIP, banners or mxcheck, upstream's User-Agent and
     /// the default tunables (not read from the environment); DNS health
-    /// handling on, with a 60 s outage budget; no wildcard probe or
-    /// resolver check.
+    /// handling on, with a 60 s outage budget; no wildcard probe,
+    /// resolver check or animation settle wait.
     fn default() -> ScanOptions {
         ScanOptions {
             threads: default_threads(),
@@ -240,6 +252,7 @@ impl Default for ScanOptions {
             dns_outage_budget: DEFAULT_DNS_OUTAGE_BUDGET,
             wildcard_check: false,
             resolver_check: false,
+            phash_settle_animations: false,
             test_hooks: TestHooks::default(),
         }
     }

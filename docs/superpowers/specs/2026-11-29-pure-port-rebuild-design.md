@@ -1142,6 +1142,57 @@ Kept short and listed in the README:
       the probe when `--phash` is given: it prints `KeyboardInterrupt`,
       kills the probe's Chrome and dies by SIGINT, as it does later in
       the run.
+    - **pHash on fading pages is a race in both tools** (Plan 4 fix-plan
+      Task 11; parity report U2). A page that fades in at load (CSS
+      `opacity` transitions or animations) is captured at whatever point
+      of the fade Chrome's frame timing gives, by upstream as by the
+      port: the capture point is the same (`Page.captureScreenshot` at
+      load + 9 ms under chromedriver, + 10 ms in the port, medians of 60
+      rows each; the captured frame at load + 36-52 ms in both on a local
+      clock page, alone and with 8 browsers). On the microsoft.com en-gb
+      rows (about 90 web components with 300 ms transitions) the mean
+      absolute pHash difference between two runs is 33.2 for upstream
+      against upstream, 30.9 for the port against the port and 45.4 for
+      upstream against the port. The port lands in the late mode (the
+      fades not yet ended, scores 0-27) more often under `-t 8`: 60-71 %
+      of rows low against upstream's 23-34 %. That excess is unexplained;
+      ruled out: the guard proxy, page focus, `Target.activateTarget` and
+      chromedriver's Runtime, Log and autoAttach domains. Evidence:
+      `gaps/screenshot-timing/NOTES.md` (Plan 4 campaign scratch).
+    - **Animation settle wait** (opt-in; Plan 4 Task A5, user decision
+      U-D3; `ScanOptions::phash_settle_animations`, hidden CLI flag
+      `--phash-settle`, exact match). Off by default: the capture point
+      stays chromedriver's. With it, every pHash render (the reference's
+      and each row's) calls `Browser::settle_animations` between `get`
+      and the screenshot:
+      - one `Page.createIsolatedWorld` for the main frame and one
+        `Runtime.evaluate` (`awaitPromise`) in it, so the page's own
+        `getAnimations`, `Promise`, timers and `requestAnimationFrame`
+        are not used;
+      - the script, within a 1.5 s page timer, waits while a running
+        animation (CSS animation or transition, Web Animation) with a
+        finite end can end before that timer, until the last such end,
+        and looks again; then two animation frames. Infinite animations
+        and ones ending later are not waited for;
+      - both commands share a 2 s DevTools deadline. A page that does not
+        answer (a busy main thread), a script error or a navigation of
+        the page ends the wait without an error and the screenshot is
+        taken; a cancel ends it at once (`cancelled`), and a crashed or
+        detached page fails it as for `get`.
+
+      Cost (Chrome 158, macOS, loopback): about 30 ms on a static page or
+      one with only infinite animations, the fade's length plus about
+      40 ms on a fading page, at most 2 s on a busy page. A fade the race
+      above samples at a random point is then captured at its end, so
+      two runs give the same pHash; the score can differ from upstream's,
+      which samples the race. `--strict-parity` does not change it (the
+      user picks). Tests: `tests/browser.rs`
+      `settle_animations_waits_for_a_fade` (static, 300 ms fade,
+      infinite, 10 s, hostile page-world overrides, busy main thread) and
+      `settle_animations_cancels_within_200ms`; `tests/scan_page.rs`
+      `phash_settle_reference_is_the_end_state` and
+      `phash_settle_rows_score_the_end_state` (a 1 s crossfade: settled
+      twice, the end state's pHash; without the option, a mid-fade one).
 
 24. **`using proxy:` line** (Plan 3, Task 10). Upstream prints
     `' '.join(set(proxies.values()))`, whose order changes between runs

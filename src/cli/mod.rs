@@ -276,6 +276,7 @@ pub fn options_from_args(args: &Args, env: &HashMap<String, String>) -> Options 
     scan.allow_private_targets = args.allow_private_targets;
     scan.wildcard_check = args.wildcard_check;
     scan.resolver_check = args.resolver_check;
+    scan.phash_settle_animations = args.phash_settle;
     scan.chrome_path = given(&args.chrome).map(PathBuf::from);
     o
 }
