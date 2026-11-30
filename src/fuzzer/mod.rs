@@ -148,6 +148,78 @@ impl Collector<'_> {
         self.keep(fuzzer, name);
     }
 
+    /// `add_with(fuzzer, &[sub, label, tld], 1)` for each of `labels`, in
+    /// order. The subdomain and suffix are encoded once. Encoding a label
+    /// and checking the name are pure, so a batch of [`PARALLEL_MIN`] or
+    /// more labels runs them on up to `workers` threads, over contiguous
+    /// chunks joined back in order. The first-wins dedup stays sequential,
+    /// so the kept rows and their order are those of the one-by-one loop.
+    fn add_labels(
+        &mut self,
+        fuzzer: &str,
+        sub: &str,
+        labels: &[String],
+        tld: &str,
+        workers: usize,
+    ) {
+        let mut sub_enc = String::new();
+        if !sub.is_empty() && !self.encode_into(sub, false, &mut sub_enc) {
+            return;
+        }
+        let mut tld_enc = String::new();
+        if !tld.is_empty() && !self.encode_into(tld, false, &mut tld_enc) {
+            return;
+        }
+        // The name `add_with` builds: empty parts skipped, as
+        // `filter(None, ..)` does, then the FQDN check.
+        let build = |label: &String| -> Option<String> {
+            let mut name = String::with_capacity(sub_enc.len() + label.len() + tld_enc.len() + 16);
+            name.push_str(&sub_enc);
+            if !label.is_empty() {
+                if too_long_for_alabel(label) {
+                    return None;
+                }
+                let enc = idna::encode(label).ok()?;
+                if !name.is_empty() {
+                    name.push('.');
+                }
+                name.push_str(&enc);
+            }
+            if !tld.is_empty() {
+                if !name.is_empty() {
+                    name.push('.');
+                }
+                name.push_str(&tld_enc);
+            }
+            valid_fqdn(&name).then_some(name)
+        };
+        let names: Vec<Option<String>> = if labels.len() < PARALLEL_MIN || workers < 2 {
+            labels.iter().map(build).collect()
+        } else {
+            let build = &build;
+            std::thread::scope(|s| {
+                let handles: Vec<_> = labels
+                    .chunks(labels.len().div_ceil(workers))
+                    .map(|chunk| s.spawn(move || chunk.iter().map(build).collect::<Vec<_>>()))
+                    .collect();
+                handles
+                    .into_iter()
+                    .flat_map(|h| h.join().unwrap_or_else(|e| std::panic::resume_unwind(e)))
+                    .collect()
+            })
+        };
+        self.reserve(labels.len());
+        for name in names.into_iter().flatten() {
+            if self.seen.insert(name.clone()) {
+                self.out.push(Permutation {
+                    fuzzer: fuzzer.to_string(),
+                    domain: name,
+                    ..Permutation::default()
+                });
+            }
+        }
+    }
+
     /// Encode an already joined name as a whole, without dropping empty
     /// labels, and keep it if it is a valid FQDN and unseen.
     fn add_raw(&mut self, fuzzer: &str, joined: &str) {
@@ -173,6 +245,14 @@ impl Collector<'_> {
             ..Permutation::default()
         });
     }
+}
+
+/// Label batches at least this long are encoded on worker threads.
+const PARALLEL_MIN: usize = 4096;
+
+/// Worker threads for a large label batch.
+fn label_workers() -> usize {
+    std::thread::available_parallelism().map_or(1, |n| n.get().min(8))
 }
 
 /// True when `idna::encode` must fail on `label` for length: it is a single
@@ -286,7 +366,18 @@ impl Fuzzer {
     /// Unknown names are ignored, as upstream's `getattr` lookup ignores
     /// missing methods. Callers taking names from users should validate
     /// them against [`ALL_FUZZERS`] first, as the CLI does.
+    ///
+    /// Large label batches (the homoglyph fuzzer's, mainly) are encoded on
+    /// short-lived scoped threads, up to `min(8, available_parallelism)`,
+    /// which have all finished when this returns. The result does not
+    /// depend on the thread count.
     pub fn generate(&mut self, fuzzers: &[String]) {
+        self.generate_with(fuzzers, label_workers());
+    }
+
+    /// [`Fuzzer::generate`] with label batches encoded on up to `workers`
+    /// threads.
+    fn generate_with(&mut self, fuzzers: &[String], workers: usize) {
         let all = fuzzers.is_empty();
         let wants = |n: &str| all || fuzzers.iter().any(|f| f == n);
         if wants("tld-swap") {
@@ -307,10 +398,7 @@ impl Fuzzer {
             }
             for name in DEFAULT_FUZZERS.iter().filter(|n| wants(n)) {
                 let labels = self.label_variants(name);
-                c.reserve(labels.len());
-                for label in labels {
-                    c.add_with(name, &[&self.subdomain, &label, &self.tld], 1);
-                }
+                c.add_labels(name, &self.subdomain, &labels, &self.tld, workers);
             }
             let (sub, dom, tld) = (&self.subdomain, &self.domain, &self.tld);
             if wants("tld-swap") {
@@ -404,5 +492,131 @@ mod tests {
         assert!(too_long_for_alabel(&format!("{}é", "a".repeat(58))));
         assert!(!too_long_for_alabel(&"a".repeat(80)));
         assert!(!too_long_for_alabel(&format!("{}.é", "a".repeat(80))));
+    }
+
+    fn collector(out: &mut Vec<Permutation>) -> Collector<'_> {
+        Collector {
+            cache: FxHashMap::default(),
+            seen: FxHashSet::default(),
+            out,
+        }
+    }
+
+    /// The rows of the one-by-one loop `add_labels` replaces.
+    fn serial(batches: &[(&str, &str, Vec<String>, &str)]) -> Vec<Permutation> {
+        let mut out = Vec::new();
+        let mut c = collector(&mut out);
+        for (fuzzer, sub, labels, tld) in batches {
+            for label in labels {
+                c.add_with(fuzzer, &[sub, label, tld], 1);
+            }
+        }
+        out
+    }
+
+    fn batched(batches: &[(&str, &str, Vec<String>, &str)], workers: usize) -> Vec<Permutation> {
+        let mut out = Vec::new();
+        let mut c = collector(&mut out);
+        for (fuzzer, sub, labels, tld) in batches {
+            c.add_labels(fuzzer, sub, labels, tld, workers);
+        }
+        out
+    }
+
+    fn assert_same(batches: &[(&str, &str, Vec<String>, &str)], workers: &[usize]) {
+        let want = serial(batches);
+        for &w in workers {
+            assert_eq!(batched(batches, w), want, "{w} workers");
+        }
+    }
+
+    /// Every fuzzer's label batch, through one collector as `generate`
+    /// runs them, for 1, 2, 3 and many workers.
+    #[test]
+    fn add_labels_keeps_serial_rows_and_order() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        let english = read_dictionary(&root.join("dictionaries/english.dict")).unwrap();
+        for (domain, dict) in [
+            ("internationalbusinessmachines.com", &[][..]),
+            ("internationalbusinessmachines.com", &english[..]),
+            ("www.paypal.co.uk", &english[..]),
+        ] {
+            let f = Fuzzer::new(domain, dict, &[]).unwrap();
+            let batches: Vec<_> = DEFAULT_FUZZERS
+                .iter()
+                .map(|n| {
+                    (
+                        *n,
+                        f.subdomain.as_str(),
+                        f.label_variants(n),
+                        f.tld.as_str(),
+                    )
+                })
+                .collect();
+            let large = batches.iter().any(|b| b.2.len() >= PARALLEL_MIN);
+            assert_eq!(large, domain.starts_with("intern"), "{domain}");
+            assert_same(&batches, &[1, 2, 3, 8, 13]);
+        }
+    }
+
+    /// `generate` is the same for any worker count.
+    #[test]
+    fn generate_is_independent_of_worker_count() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        let english = read_dictionary(&root.join("dictionaries/english.dict")).unwrap();
+        let tlds = read_tld_dictionary(&root.join("dictionaries/common_tlds.dict")).unwrap();
+        let run = |workers| {
+            let mut f = Fuzzer::new("internationalbusinessmachines.com", &english, &tlds).unwrap();
+            f.generate_with(&[], workers);
+            f.into_domains()
+        };
+        let want = run(1);
+        assert_eq!(want.len(), 65_779);
+        for w in [2, 3, 8] {
+            assert_eq!(run(w), want, "{w} workers");
+        }
+    }
+
+    #[test]
+    fn add_labels_edge_cases() {
+        let s = |v: &[&str]| v.iter().map(|x| x.to_string()).collect::<Vec<_>>();
+        let bad = "xn--a";
+        assert!(idna::encode(bad).is_err());
+        let long_uni = format!("{}\u{e9}", "a".repeat(60));
+        assert!(too_long_for_alabel(&long_uni));
+        let labels = s(&[
+            "",
+            "a",
+            "",
+            "b",
+            "a",
+            bad,
+            &"a".repeat(64),
+            &long_uni,
+            "\u{e9}",
+        ]);
+        // An empty label with a subdomain joins as `sub.tld`; duplicates and
+        // labels that fail to encode or exceed 63 octets drop out.
+        assert_same(&[("x", "www", labels.clone(), "com")], &[1, 2, 3]);
+        assert_same(&[("x", "", labels.clone(), "com")], &[1, 2]);
+        assert_same(&[("x", "www", labels.clone(), "")], &[1, 2]);
+        // A subdomain or suffix that does not encode keeps no rows.
+        assert!(batched(&[("x", bad, labels.clone(), "com")], 2).is_empty());
+        assert!(batched(&[("x", "www", labels.clone(), bad)], 2).is_empty());
+        assert_same(&[("x", bad, labels.clone(), "com")], &[1]);
+        assert_same(&[("x", "www", labels, bad)], &[1]);
+        // Batches either side of the parallel threshold, with duplicates
+        // and rejects spread through them.
+        for n in [PARALLEL_MIN - 1, PARALLEL_MIN, PARALLEL_MIN + 1] {
+            let labels: Vec<String> = (0..n)
+                .map(|i| match i % 5 {
+                    0 => format!("d{}", i % 97),
+                    1 => format!("{}\u{e9}{i}", "a".repeat(i % 70)),
+                    2 => String::new(),
+                    _ => format!("l{i}\u{430}"),
+                })
+                .collect();
+            assert_same(&[("y", "sub", labels, "co.uk")], &[1, 2, 3, 8]);
+        }
     }
 }
