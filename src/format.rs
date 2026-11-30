@@ -249,13 +249,16 @@ impl<'a> Format<'a> {
     ///
     /// [`sort_permutations`]: crate::sort_permutations
     pub fn list(&self) -> String {
-        let mut sorted: Vec<&Permutation> = self.rows.iter().collect();
-        sorted.sort_by_cached_key(|p| p.owned_sort_key());
-        sorted
-            .iter()
-            .map(|p| p.domain.as_str())
-            .collect::<Vec<_>>()
-            .join("\n")
+        let order = crate::fuzzer::display_order(self.rows);
+        let len = self.rows.iter().map(|p| p.domain.len() + 1).sum::<usize>();
+        let mut out = String::with_capacity(len.saturating_sub(1));
+        for (n, &i) in order.iter().enumerate() {
+            if n > 0 {
+                out.push('\n');
+            }
+            out.push_str(&self.rows[i].domain);
+        }
+        out
     }
 
     /// Upstream's aligned table: fuzzer, Unicode domain, then the present

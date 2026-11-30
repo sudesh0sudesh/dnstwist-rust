@@ -16,6 +16,7 @@ pub use input::{
     InputError, NotUtf8, parse_dictionary, parse_tld_dictionary, read_dictionary,
     read_tld_dictionary,
 };
+pub(crate) use permutation::display_order;
 pub use permutation::{DnsStatus, Permutation, permutations, sort_permutations};
 
 /// Fuzzers run on a default (or empty) selection, in upstream order.

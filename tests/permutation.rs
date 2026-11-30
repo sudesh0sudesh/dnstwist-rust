@@ -1,3 +1,4 @@
+use dnstwist::Format;
 use dnstwist::fuzzer::{Permutation, permutations, sort_permutations};
 
 fn reg(f: &str, d: &str, a: &[&str]) -> Permutation {
@@ -96,4 +97,72 @@ fn star_original_sorts_first() {
     ];
     sort_permutations(&mut v);
     assert_eq!(v[0].fuzzer, "*original");
+}
+
+/// `sort_permutations` and `Format::list` against the reference: a stable
+/// sort on an owned copy of `Permutation::sort_key`. Random row sets cover
+/// registered rows with and without an A record, an empty `dns_a`,
+/// duplicate keys and odd fuzzer names.
+#[test]
+fn display_sort_matches_cached_key_stable_sort() {
+    let fuzz = [
+        "homoglyph",
+        "addition",
+        "*original",
+        "zz",
+        "",
+        "tld-swap",
+        "\u{3a9}",
+        "addition ",
+    ];
+    let doms = [
+        "a.com",
+        "b.com",
+        "xn--a-1ga.com",
+        "a.com",
+        "",
+        "\u{e9}.com",
+        "1.2.3.4",
+    ];
+    let ips = ["1.2.3.4", "10.0.0.1", "", "9.9.9.9"];
+    let mut x: u64 = 0x1234_5678_9abc_def1;
+    let mut next = || {
+        x ^= x << 13;
+        x ^= x >> 7;
+        x ^= x << 17;
+        x
+    };
+    for _ in 0..5_000 {
+        let n = (next() % 40) as usize;
+        let rows: Vec<Permutation> = (0..n)
+            .map(|i| {
+                let suffix = if next() % 3 == 0 {
+                    i.to_string()
+                } else {
+                    String::new()
+                };
+                let dom = format!("{}{suffix}", doms[(next() % 7) as usize]);
+                let mut p = Permutation::new(fuzz[(next() % 8) as usize], &dom);
+                match next() % 4 {
+                    0 => p.dns_a = Some(vec![ips[(next() % 4) as usize].to_string()]),
+                    1 => p.dns_a = Some(vec![]),
+                    2 => p.dns_ns = Some(vec!["ns".into()]),
+                    _ => {}
+                }
+                // An identity tag, so equal keys show their relative order.
+                p.banner_http = Some(i.to_string());
+                p
+            })
+            .collect();
+        let mut want = rows.clone();
+        want.sort_by_cached_key(|p| {
+            let (f, s) = p.sort_key();
+            (f.to_string(), s)
+        });
+        let mut got = rows.clone();
+        sort_permutations(&mut got);
+        assert_eq!(got, want);
+        let list_want: Vec<&str> = want.iter().map(|p| p.domain.as_str()).collect();
+        assert_eq!(Format::new(&rows).list(), list_want.join("\n"));
+    }
 }

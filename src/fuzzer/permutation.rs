@@ -1,6 +1,7 @@
 //! `Permutation` record and the `Fuzzer.permutations` filter/sort step.
 
 use crate::idna;
+use std::borrow::Cow;
 
 /// How a scanned row's DNS lookups ended (deviation 20). Upstream has no
 /// such field: it is set only by the DNS health handling, never with
@@ -182,20 +183,64 @@ impl Permutation {
         };
         (self.fuzzer.as_str(), second)
     }
-
-    /// [`Permutation::sort_key`] with an owned first element, for
-    /// `sort_by_cached_key`.
-    pub(crate) fn owned_sort_key(&self) -> (String, String) {
-        let (fuzzer, second) = self.sort_key();
-        (fuzzer.to_string(), second)
-    }
 }
 
 /// Sort rows into dnstwist's display order: by fuzzer name, then by domain
 /// (prefixed with the first A record for registered rows). The sort is
 /// stable, so rows with equal keys keep their relative order.
 pub fn sort_permutations(rows: &mut [Permutation]) {
-    rows.sort_by_cached_key(Permutation::owned_sort_key);
+    let order = display_order(rows);
+    // Apply the permutation in place, one cycle at a time: position `i`
+    // takes the row at `order[i]`.
+    let mut done = vec![false; rows.len()];
+    for start in 0..rows.len() {
+        let mut i = start;
+        while !done[i] {
+            done[i] = true;
+            let j = order[i];
+            if j == start {
+                break;
+            }
+            rows.swap(i, j);
+            i = j;
+        }
+    }
+}
+
+/// Indices of `rows` in [`sort_permutations`] order: the order of a stable
+/// sort on [`Permutation::sort_key`], without an owned key per row. The
+/// fuzzer name becomes its rank among the distinct names (ranks compare as
+/// the names do), the second element is borrowed for unregistered rows,
+/// and ties fall back to the index, which makes the unstable sort stable.
+pub(crate) fn display_order(rows: &[Permutation]) -> Vec<usize> {
+    let mut names: Vec<&str> = Vec::new();
+    for r in rows {
+        if names.last() != Some(&r.fuzzer.as_str()) {
+            names.push(&r.fuzzer);
+        }
+    }
+    names.sort_unstable();
+    names.dedup();
+    let mut keys: Vec<(usize, Cow<'_, str>, usize)> = Vec::with_capacity(rows.len());
+    let mut prev: Option<(&str, usize)> = None;
+    for (i, r) in rows.iter().enumerate() {
+        let rank = match prev {
+            Some((name, rank)) if name == r.fuzzer => rank,
+            _ => {
+                let rank = names.binary_search(&r.fuzzer.as_str()).unwrap_or(0);
+                prev = Some((&r.fuzzer, rank));
+                rank
+            }
+        };
+        let second = if r.is_registered() {
+            Cow::Owned(r.sort_key().1)
+        } else {
+            Cow::Borrowed(r.domain.as_str())
+        };
+        keys.push((rank, second, i));
+    }
+    keys.sort_unstable();
+    keys.into_iter().map(|(_, _, i)| i).collect()
 }
 
 /// Upstream `Fuzzer.permutations`: filter `rows` by registration state,
