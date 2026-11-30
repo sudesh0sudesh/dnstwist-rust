@@ -39,6 +39,11 @@ struct Node {
     children: Option<HashMap<String, Node>>,
     exception: Option<String>,
     leaf: bool,
+    /// A rule from the PSL's ICANN section ends here (not part of the
+    /// Python port: splitting never reads it).
+    icann: bool,
+    /// An ICANN rule ends at or below this node.
+    icann_below: bool,
 }
 
 /// Reversed-label trie of public suffix rules.
@@ -67,9 +72,22 @@ impl SuffixList {
 
     /// Parse Public Suffix List text, as `MozillaTLDSourceParser.get_tld_names`
     /// does (private rules included).
+    ///
+    /// Rules between the `===BEGIN ICANN DOMAINS===` and
+    /// `===END ICANN DOMAINS===` comment lines are also remembered as ICANN
+    /// rules, for [`SuffixList::is_icann_tld`] and
+    /// [`SuffixList::is_icann_suffix`]. Splitting hosts ignores that.
     pub fn parse(text: &str) -> SuffixList {
         let mut list = SuffixList::default();
+        let mut icann = false;
         for raw in py::lines(text) {
+            if raw.starts_with("//") {
+                if raw.contains("===BEGIN ICANN DOMAINS===") {
+                    icann = true;
+                } else if raw.contains("===END ICANN DOMAINS===") {
+                    icann = false;
+                }
+            }
             let mut line = raw;
             if raw.contains("// xn--") {
                 // Python: line.split()[1]; always present after "// xn--".
@@ -82,12 +100,12 @@ impl SuffixList {
                 None | Some('/') | Some('\n') => continue,
                 _ => {}
             }
-            list.add(py::strip(line));
+            list.add(py::strip(line), icann);
         }
         list
     }
 
-    fn add(&mut self, rule: &str) {
+    fn add(&mut self, rule: &str, icann: bool) {
         let mut node = &mut self.root;
         for part in rule.split('.').rev() {
             if let Some(exc) = part.strip_prefix('!') {
@@ -99,8 +117,52 @@ impl SuffixList {
                 .get_or_insert_with(HashMap::new)
                 .entry(part.to_string())
                 .or_default();
+            node.icann_below |= icann;
         }
         node.leaf = true;
+        node.icann |= icann;
+    }
+
+    /// True when `label` is a top-level domain of the list's ICANN section:
+    /// the last label of an ICANN rule, wildcard rules (`*.ck`) included.
+    /// Compared case-insensitively; IDN TLDs match in the forms the list
+    /// stores them (the embedded list: both `xn--fiqs8s` and `中国`).
+    /// A name with a dot is never a TLD.
+    pub fn is_icann_tld(&self, label: &str) -> bool {
+        if label.is_empty() || label.contains('.') {
+            return false;
+        }
+        self.root
+            .children
+            .as_ref()
+            .and_then(|c| c.get(py::py_lower(label).as_str()))
+            .is_some_and(|n| n.icann_below)
+    }
+
+    /// True when `suffix` is a public suffix under the list's ICANN rules:
+    /// it matches an ICANN rule exactly or through a wildcard, and no
+    /// exception rule removes it. As in the PSL algorithm and the trie
+    /// [`domain_tld`] uses, the parent of an exception (`ck` for
+    /// `!www.ck`) is a suffix. Compared case-insensitively.
+    pub fn is_icann_suffix(&self, suffix: &str) -> bool {
+        fn walk(node: &Node, labels: &[&str]) -> bool {
+            let Some((last, rest)) = labels.split_last() else {
+                return node.icann;
+            };
+            if node.exception.as_deref() == Some(*last) {
+                return false;
+            }
+            let Some(children) = node.children.as_ref() else {
+                return false;
+            };
+            [children.get(*last), children.get("*")]
+                .into_iter()
+                .flatten()
+                .any(|child| walk(child, rest))
+        }
+        let suffix = py::py_lower(suffix);
+        let labels: Vec<&str> = suffix.split('.').collect();
+        !labels.iter().any(|l| l.is_empty()) && walk(&self.root, &labels)
     }
 
     /// Port of `process_url` + `get_tld(as_object=True)` + `parse_tld`, for a
@@ -155,6 +217,16 @@ impl SuffixList {
         }
         Some((tld, domain, subdomain))
     }
+}
+
+/// [`SuffixList::is_icann_tld`] on the embedded list.
+pub fn is_icann_tld(label: &str) -> bool {
+    SuffixList::embedded().is_icann_tld(label)
+}
+
+/// [`SuffixList::is_icann_suffix`] on the embedded list.
+pub fn is_icann_suffix(suffix: &str) -> bool {
+    SuffixList::embedded().is_icann_suffix(suffix)
 }
 
 /// Split a bare host (no scheme, credentials or port) using the embedded list.

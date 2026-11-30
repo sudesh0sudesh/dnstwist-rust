@@ -58,6 +58,23 @@ pub const ALL_FUZZERS: [&str; 17] = [
     "vowel-swap",
 ];
 
+/// Fuzzers upstream lacks (Plan 4, algorithm review items 1 and 4). They
+/// run only when named: an empty selection, which runs every upstream
+/// fuzzer, leaves them out, so the default output stays upstream's.
+///
+/// - `tld-typo`: typos of the last suffix label (omission, transposition,
+///   keyboard replacement, bitsquatting, vowel swap, repetition, keyboard
+///   insertion), kept only when the result is an ICANN TLD of the suffix
+///   list (a single-label suffix: `github.com` gives `github.co`,
+///   `github.cm`, `github.om`, `github.cam`, `github.bom`) or an ICANN
+///   public suffix (a longer one: `com.au` gives `com.ai`). A suffix list
+///   without the PSL's ICANN section markers gives none.
+/// - `brand-tld`: the suffix folded into the label, `label-suffix` on
+///   `.com`, `.net` and `.org` and `labelsuffix` on `.net` and `.org`,
+///   with the suffix's dots turned into `-` or dropped (`github.com` gives
+///   `github-com.net` and `githubcom.org`).
+pub const OPT_IN_FUZZERS: [&str; 2] = ["tld-typo", "brand-tld"];
+
 /// Why a [`Fuzzer`] could not be built.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
@@ -88,6 +105,8 @@ pub struct Fuzzer {
     tld: String,
     dictionary: Vec<String>,
     tld_dictionary: Vec<String>,
+    /// `tld-typo`'s suffixes, worked out while the suffix list is at hand.
+    tld_typos: Vec<String>,
     domains: Vec<Permutation>,
 }
 
@@ -274,6 +293,54 @@ fn too_long_for_alabel(label: &str) -> bool {
     4 + basic + usize::from(basic > 0) + other > 63
 }
 
+/// The `tld-typo` suffixes for `tld`: each edit of its last label that
+/// is an ICANN TLD (single-label `tld`) or makes an ICANN public suffix
+/// (longer `tld`), once each, in edit order.
+fn tld_typos(list: &SuffixList, tld: &str) -> Vec<String> {
+    let (head, last) = match tld.rsplit_once('.') {
+        Some((head, last)) => (Some(head), last),
+        None => (None, tld),
+    };
+    let d: Vec<char> = last.chars().collect();
+    let variants = [
+        edits::omission(&d),
+        edits::transposition(&d),
+        edits::replacement(&d),
+        edits::bitsquatting(&d),
+        edits::vowel_swap(&d),
+        edits::repetition(&d),
+        edits::insertion(&d),
+    ];
+    let mut out: Vec<String> = Vec::new();
+    for edit in variants.into_iter().flatten() {
+        if edit == last || edit.is_empty() {
+            continue;
+        }
+        let suffix = match head {
+            Some(head) => format!("{head}.{edit}"),
+            None => edit,
+        };
+        let real = match head {
+            Some(_) => list.is_icann_suffix(&suffix),
+            None => list.is_icann_tld(&suffix),
+        };
+        if real && !out.contains(&suffix) {
+            out.push(suffix);
+        }
+    }
+    out
+}
+
+/// `brand-tld`'s `(label, suffix)` pairs for `domain` and `tld`.
+fn brand_tld(domain: &str, tld: &str) -> Vec<(String, &'static str)> {
+    let dashed = format!("{domain}-{}", tld.replace('.', "-"));
+    let joined = format!("{domain}{}", tld.replace('.', ""));
+    let mut out: Vec<(String, &'static str)> =
+        ["com", "net", "org"].map(|t| (dashed.clone(), t)).into();
+    out.extend(["net", "org"].map(|t| (joined.clone(), t)));
+    out
+}
+
 /// Upstream `Fuzzer._dictionary`.
 fn dictionary(domain: &str, words: &[String]) -> Vec<String> {
     let mut out = Vec::new();
@@ -327,12 +394,14 @@ impl Fuzzer {
     ) -> Result<Fuzzer, FuzzerError> {
         let parts = domain_tld_with(list, domain);
         let label = idna::decode(&parts.domain).map_err(|_| FuzzerError::InvalidDomain)?;
+        let tld_typos = tld_typos(list, &parts.tld);
         Ok(Fuzzer {
             subdomain: parts.subdomain,
             domain: label,
             tld: parts.tld,
             dictionary: dictionary.to_vec(),
             tld_dictionary: tld_dictionary.to_vec(),
+            tld_typos,
             domains: Vec::new(),
         })
     }
@@ -363,9 +432,14 @@ impl Fuzzer {
     /// replace the stored candidates with the result, in generation order.
     /// A name produced by more than one fuzzer is kept for the first.
     ///
+    /// The [`OPT_IN_FUZZERS`] run only when named; an empty `fuzzers` does
+    /// not include them. Their rows follow upstream's fuzzers', so a name
+    /// they share with one keeps that fuzzer's label.
+    ///
     /// Unknown names are ignored, as upstream's `getattr` lookup ignores
     /// missing methods. Callers taking names from users should validate
-    /// them against [`ALL_FUZZERS`] first, as the CLI does.
+    /// them against [`ALL_FUZZERS`] and [`OPT_IN_FUZZERS`] first, as the
+    /// CLI does.
     ///
     /// Large label batches (the homoglyph fuzzer's, mainly) are encoded on
     /// short-lived scoped threads, up to `min(8, available_parallelism)`,
@@ -427,6 +501,17 @@ impl Fuzzer {
                     c.add_raw("various", &format!("{flat}{dom}.{tld}"));
                     c.add_raw("various", &format!("{sub}-{dom}.{tld}"));
                     c.add_raw("various", &format!("{dashed}-{dom}.{tld}"));
+                }
+            }
+            let named = |n: &str| fuzzers.iter().any(|f| f == n);
+            if named("tld-typo") {
+                for typo in &self.tld_typos {
+                    c.add("tld-typo", &[sub, dom, typo]);
+                }
+            }
+            if named("brand-tld") {
+                for (label, suffix) in brand_tld(dom, tld) {
+                    c.add("brand-tld", &[sub, &label, suffix]);
                 }
             }
         }

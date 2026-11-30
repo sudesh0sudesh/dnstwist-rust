@@ -1237,6 +1237,37 @@ Kept short and listed in the README:
       `--strict-parity` there is no retry, and a row can be lost exactly
       as upstream loses it. No SSRF effect: the guard and the banner and
       page fetches resolve their targets on their own path.
+27. **Opt-in fuzzers `tld-typo` and `brand-tld`** (Plan 4, Task A2; user
+    decision U-D6; algorithm review items 1 and 4). Two fuzzer names
+    upstream lacks, accepted by `--fuzzers` and `Fuzzer::generate`, listed
+    in `OPT_IN_FUZZERS`.
+    - **Default.** They run only when named. No `--fuzzers` (an empty
+      selection) still runs exactly upstream's fuzzers, so default output
+      is unchanged (tests/golden_optin_fuzzers.rs compares `-f list` for
+      every reference domain with upstream's recorded output). The
+      `--fuzzers` error text still lists only upstream's names, as
+      upstream prints it; `ALL_FUZZERS` keeps upstream's list.
+    - **`tld-typo`.** Edits the last suffix label with the existing edit
+      functions (omission, transposition, keyboard replacement,
+      bitsquatting, vowel swap, repetition, keyboard insertion: the set the
+      review measured) and keeps an edit only when it is an ICANN TLD of
+      the suffix list (single-label suffix) or makes an ICANN public suffix
+      (multi-label suffix: `com.au` gives `com.ai`). Membership comes from
+      the PSL's ICANN section (`SuffixList::is_icann_tld`,
+      `SuffixList::is_icann_suffix`, and `tld::is_icann_tld`/
+      `is_icann_suffix` on the embedded list); a `--psl-file` without the
+      section markers gives no rows. `.com` brands get `.bom`, `.cam`,
+      `.cm`, `.co`, `.om`; `.org` and `.report` get none.
+    - **`brand-tld`.** `label-suffix.{com,net,org}` and
+      `labelsuffix.{net,org}`, with the suffix's dots turned into `-` or
+      dropped, under the original subdomain. Kept separate from `various`
+      so upstream's `various` rows do not change.
+    - **Order.** Both run after `various`; a name another selected fuzzer
+      also makes keeps that fuzzer's label (first wins, as everywhere).
+    - **Parity.** None to keep: upstream rejects the names. With
+      `--strict-parity` they still run when named. The golden rows come
+      from `tools/reference/optin_fuzzers.py`, an oracle built on
+      upstream's own edit methods.
 
 **Plan 3 status (LSH and pHash): complete.** `--lsh` (ssdeep, TLSH),
 `--lsh-url`, `-p/--phash`, `--phash-url` and `--screenshots` work in the

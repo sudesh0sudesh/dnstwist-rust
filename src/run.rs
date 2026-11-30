@@ -10,8 +10,8 @@
 //! check, in upstream's order, with upstream's `parser.error` text.
 
 use crate::fuzzer::{
-    ALL_FUZZERS, DnsStatus, Fuzzer, InputError, Permutation, permutations, read_dictionary,
-    read_tld_dictionary, sort_permutations,
+    ALL_FUZZERS, DnsStatus, Fuzzer, InputError, OPT_IN_FUZZERS, Permutation, permutations,
+    read_dictionary, read_tld_dictionary, sort_permutations,
 };
 use crate::py::{py_lower, py_repr, read_text_file, strip as py_strip};
 use crate::scanner::geoip::GeoIp;
@@ -553,7 +553,12 @@ pub fn validate_pre_output(o: &Options) -> Result<Prepared, Error> {
                 "argument --tld cannot be used with selected fuzzing algorithms (consider enabling fuzzer: tld-swap)",
             ));
         }
-        if !fuzzers.iter().all(|f| ALL_FUZZERS.contains(&f.as_str())) {
+        // The opt-in fuzzers are accepted too; the error lists only
+        // upstream's names, as upstream prints it.
+        if !fuzzers
+            .iter()
+            .all(|f| ALL_FUZZERS.contains(&f.as_str()) || OPT_IN_FUZZERS.contains(&f.as_str()))
+        {
             return Err(Error::Usage(format!(
                 "argument --fuzzers takes a comma-separated list with at least one of the following: {}",
                 ALL_FUZZERS.join(" ")

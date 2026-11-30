@@ -16,9 +16,9 @@ pub mod url;
 
 pub use format::{CliStyle, Format};
 pub use fuzzer::{
-    ALL_FUZZERS, DEFAULT_FUZZERS, DnsStatus, Fuzzer, FuzzerError, InputError, NotUtf8, Permutation,
-    parse_dictionary, parse_tld_dictionary, permutations, read_dictionary, read_tld_dictionary,
-    sort_permutations,
+    ALL_FUZZERS, DEFAULT_FUZZERS, DnsStatus, Fuzzer, FuzzerError, InputError, NotUtf8,
+    OPT_IN_FUZZERS, Permutation, parse_dictionary, parse_tld_dictionary, permutations,
+    read_dictionary, read_tld_dictionary, sort_permutations,
 };
 pub use idna::{IdnaError, decode, encode};
 pub use run::{
@@ -32,7 +32,9 @@ pub use scanner::{
     phash_reference, phash_reference_debug, probe_browser, ssdeep_compare, ssdeep_hash, tlsh_diff,
     tlsh_hash, tlsh_score,
 };
-pub use tld::{DomainParts, SuffixList, domain_tld, domain_tld_with};
+pub use tld::{
+    DomainParts, SuffixList, domain_tld, domain_tld_with, is_icann_suffix, is_icann_tld,
+};
 pub use url::{Url, UrlError, valid_fqdn};
 
 /// Crate-internal items exposed for the integration tests. Not part of

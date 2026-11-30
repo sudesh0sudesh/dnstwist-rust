@@ -1,0 +1,198 @@
+[
+ {
+  "domain": "dforensics.org",
+  "tld-typo": [],
+  "brand-tld": [
+   "dforensics-org.com",
+   "dforensics-org.net",
+   "dforensics-org.org",
+   "dforensicsorg.net",
+   "dforensicsorg.org"
+  ]
+ },
+ {
+  "domain": "dfir.report",
+  "tld-typo": [],
+  "brand-tld": [
+   "dfir-report.com",
+   "dfir-report.net",
+   "dfir-report.org",
+   "dfirreport.net",
+   "dfirreport.org"
+  ]
+ },
+ {
+  "domain": "pentestpeople.com",
+  "tld-typo": [
+   "pentestpeople.bom",
+   "pentestpeople.cam",
+   "pentestpeople.cm",
+   "pentestpeople.co",
+   "pentestpeople.om"
+  ],
+  "brand-tld": [
+   "pentestpeople-com.com",
+   "pentestpeople-com.net",
+   "pentestpeople-com.org",
+   "pentestpeoplecom.net",
+   "pentestpeoplecom.org"
+  ]
+ },
+ {
+  "domain": "worknest.com",
+  "tld-typo": [
+   "worknest.bom",
+   "worknest.cam",
+   "worknest.cm",
+   "worknest.co",
+   "worknest.om"
+  ],
+  "brand-tld": [
+   "worknest-com.com",
+   "worknest-com.net",
+   "worknest-com.org",
+   "worknestcom.net",
+   "worknestcom.org"
+  ]
+ },
+ {
+  "domain": "github.com",
+  "tld-typo": [
+   "github.bom",
+   "github.cam",
+   "github.cm",
+   "github.co",
+   "github.om"
+  ],
+  "brand-tld": [
+   "github-com.com",
+   "github-com.net",
+   "github-com.org",
+   "githubcom.net",
+   "githubcom.org"
+  ]
+ },
+ {
+  "domain": "microsoft.com",
+  "tld-typo": [
+   "microsoft.bom",
+   "microsoft.cam",
+   "microsoft.cm",
+   "microsoft.co",
+   "microsoft.om"
+  ],
+  "brand-tld": [
+   "microsoft-com.com",
+   "microsoft-com.net",
+   "microsoft-com.org",
+   "microsoftcom.net",
+   "microsoftcom.org"
+  ]
+ },
+ {
+  "domain": "x.y.example.com",
+  "tld-typo": [
+   "x.y.example.bom",
+   "x.y.example.cam",
+   "x.y.example.cm",
+   "x.y.example.co",
+   "x.y.example.om"
+  ],
+  "brand-tld": [
+   "x.y.example-com.com",
+   "x.y.example-com.net",
+   "x.y.example-com.org",
+   "x.y.examplecom.net",
+   "x.y.examplecom.org"
+  ]
+ },
+ {
+  "domain": "xn--caf-dma.example.com",
+  "tld-typo": [
+   "xn--caf-dma.example.bom",
+   "xn--caf-dma.example.cam",
+   "xn--caf-dma.example.cm",
+   "xn--caf-dma.example.co",
+   "xn--caf-dma.example.om"
+  ],
+  "brand-tld": [
+   "xn--caf-dma.example-com.com",
+   "xn--caf-dma.example-com.net",
+   "xn--caf-dma.example-com.org",
+   "xn--caf-dma.examplecom.net",
+   "xn--caf-dma.examplecom.org"
+  ]
+ },
+ {
+  "domain": "www.a.co.uk",
+  "tld-typo": [],
+  "brand-tld": [
+   "www.a-co-uk.com",
+   "www.a-co-uk.net",
+   "www.a-co-uk.org",
+   "www.acouk.net",
+   "www.acouk.org"
+  ]
+ },
+ {
+  "domain": "shop.example.com.au",
+  "tld-typo": [
+   "shop.example.com.ai",
+   "shop.example.com.aw",
+   "shop.example.com.az",
+   "shop.example.com.cu",
+   "shop.example.com.ua"
+  ],
+  "brand-tld": [
+   "shop.example-com-au.com",
+   "shop.example-com-au.net",
+   "shop.example-com-au.org",
+   "shop.examplecomau.net",
+   "shop.examplecomau.org"
+  ]
+ },
+ {
+  "domain": "example.xn--fiqs8s",
+  "tld-typo": [],
+  "brand-tld": [
+   "example-xn--fiqs8s.com",
+   "example-xn--fiqs8s.net",
+   "example-xn--fiqs8s.org",
+   "examplexn--fiqs8s.net",
+   "examplexn--fiqs8s.org"
+  ]
+ },
+ {
+  "domain": "foo.example.ck",
+  "tld-typo": [
+   "foo.example.fk"
+  ],
+  "brand-tld": [
+   "foo-example-ck.com",
+   "foo-example-ck.net",
+   "foo-example-ck.org",
+   "fooexampleck.net",
+   "fooexampleck.org"
+  ]
+ },
+ {
+  "domain": "foo.www.ck",
+  "tld-typo": [
+   "foo.www.cc",
+   "foo.www.ci",
+   "foo.www.cl",
+   "foo.www.cm",
+   "foo.www.co",
+   "foo.www.dk",
+   "foo.www.fk",
+   "foo.www.sk"
+  ],
+  "brand-tld": [
+   "foo.www-ck.com",
+   "foo.www-ck.net",
+   "foo.www-ck.org",
+   "foo.wwwck.net",
+   "foo.wwwck.org"
+  ]
+ }
+]

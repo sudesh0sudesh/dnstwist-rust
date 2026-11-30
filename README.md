@@ -178,7 +178,9 @@ print!("{list}");
 
 `Format` also has `json()`, `csv()` and `cli(&CliStyle)`. Unknown fuzzer
 names passed to `generate` are ignored, as upstream does; validate
-user-supplied names against `ALL_FUZZERS`. The public API is what
+user-supplied names against `ALL_FUZZERS` and `OPT_IN_FUZZERS` (the
+opt-in `tld-typo` and `brand-tld`, deviation 27, which an empty list
+leaves out). The public API is what
 `dnstwist` re-exports at the crate root (the `dnstwist::cli` module backs
 the binary and is not covered by semver).
 
@@ -556,6 +558,13 @@ use the `ScanCallbacks` methods).
     fetches and Chrome still resolve through the system resolver. An IPv6
     route that drops packets is handled by the DNS health layer
     (deviation 20), which marks those resolvers down.
+27. **Opt-in fuzzers.** `--fuzzers` (and `Fuzzer::generate`) also take
+    `tld-typo` (typos of the last suffix label that are real ICANN TLDs:
+    `github.co`, `github.cm`, `github.om`, `github.cam`, `github.bom`) and
+    `brand-tld` (`github-com.{com,net,org}`, `githubcom.{net,org}`). They
+    run only when named, so default output is upstream's; the `--fuzzers`
+    error message still lists only upstream's names. `OPT_IN_FUZZERS`
+    lists them.
 
 The full text of each deviation is in the design spec
 (`docs/superpowers/specs/2026-11-29-pure-port-rebuild-design.md`).
