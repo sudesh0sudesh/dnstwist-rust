@@ -211,6 +211,7 @@ fn unguarded_config(
         pageload_timeout: options.tunables.pageload_timeout(),
         proxy_server: proxies.chrome_argument(),
         guard: None,
+        refusals: None,
     })
 }
 
@@ -447,6 +448,7 @@ fn render(
         pageload_timeout: options.tunables.pageload_timeout(),
         proxy_server: None,
         guard: None,
+        refusals: None,
     };
     let mut guard = None;
     if guarded && guard_can_chain(proxies) {
@@ -457,6 +459,7 @@ fn render(
         ) {
             Ok(g) => {
                 cfg.guard = Some(g.addr());
+                cfg.refusals = Some(g.refusals());
                 guard = Some(g);
             }
             Err(e) => {

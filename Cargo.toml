@@ -47,6 +47,10 @@ signal-hook = { version = "0.4.6", default-features = false, features = ["iterat
 unicode-normalization = "0.1.26"
 webpki-roots = { version = "1.0.12", default-features = false }
 ureq = { version = "3.5", default-features = false, features = ["rustls"] }
+# WHATWG URL and host parsing (UTS 46 IDNA), as Chrome parses them: the
+# host key the guard's refusal log and `Browser::get` compare. Already in
+# the tree through hickory-proto.
+url = { version = "2.5.9", default-features = false, features = ["std"] }
 
 [features]
 # `Permutation: serde::Serialize`, with upstream's JSON field names.

@@ -373,7 +373,8 @@ fn getaddrinfo(host: &str, port: i64) -> Result<Vec<SocketAddr>, ConnectError> {
 /// The addresses to try for `(host, port)`, and whether the guard applies
 /// to them:
 /// - a `connect_map` entry: that address, unguarded (as in Plan 2);
-/// - else, with `resolve_map` set: its addresses for `host`;
+/// - else, with `resolve_map` set: its addresses for `host`, after
+///   `resolve_delay` (cancellable; past `ceiling` it times out);
 /// - else, with any connect hook set: `EAI_NONAME`, so a test never
 ///   reaches the system resolver;
 /// - else the system resolver ([`getaddrinfo`], on a helper thread, so
@@ -392,6 +393,18 @@ fn resolve(
         return Ok((vec![*addr], false));
     }
     if let Some(map) = &hooks.resolve_map {
+        if let Some(delay) = hooks.resolve_delay {
+            let until = deadline_after(Instant::now(), delay);
+            let waited = wait_slices(until.min(ceiling), cancel, |slice| {
+                thread::sleep(slice);
+                Ok(None::<()>)
+            });
+            match waited {
+                Err(WaitError::Cancelled) => return Err(ConnectError::Cancelled),
+                Err(_) if until > ceiling => return Err(ConnectError::Timeout),
+                _ => {}
+            }
+        }
         let (Some(p), Some((_, ips))) = (hooked_port, map.iter().find(|(h, _)| h == host)) else {
             return Err(ConnectError::Gai(libc::EAI_NONAME));
         };
@@ -431,6 +444,24 @@ pub(crate) fn connect_host(
     hooks: &TestHooks,
     cancel: &CancelToken,
 ) -> Result<TcpStream, ConnectError> {
+    connect_host_cleared(host, port, guarded, timeout, ceiling, hooks, cancel, || {})
+}
+
+/// [`connect_host`], calling `cleared` once the host has resolved and
+/// the private-target guard has kept an address (or had none to check),
+/// before any connect: a failure after that is the target's own, one
+/// before it a refusal (the guard proxy's `RefusalLog`).
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn connect_host_cleared(
+    host: &str,
+    port: i64,
+    guarded: bool,
+    timeout: Duration,
+    ceiling: Instant,
+    hooks: &TestHooks,
+    cancel: &CancelToken,
+    cleared: impl FnOnce(),
+) -> Result<TcpStream, ConnectError> {
     idna_check(host).map_err(ConnectError::Idna)?;
     let (mut addrs, guard) = resolve(host, port, hooks, ceiling, cancel)?;
     if addrs.is_empty() {
@@ -442,6 +473,7 @@ pub(crate) fn connect_host(
             return Err(ConnectError::Refused);
         }
     }
+    cleared();
     let mut last = ConnectError::Timeout;
     for addr in addrs {
         let deadline = deadline_after(Instant::now(), timeout).min(ceiling);

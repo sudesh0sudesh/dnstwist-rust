@@ -275,6 +275,10 @@ pub struct TestHooks {
     /// fake and check that a guarded fetch refuses it. JSON:
     /// `[["name", ["127.0.0.1", "::1"]], ...]`.
     pub resolve_map: Option<Vec<(String, Vec<IpAddr>)>>,
+    /// With `resolve_map`: each lookup through it takes this long (a slow
+    /// resolver), cancellable and bounded by the connect's ceiling.
+    #[cfg_attr(feature = "test-hooks", serde(deserialize_with = "seconds_opt"))]
+    pub resolve_delay: Option<Duration>,
     /// Where RDAP fetches its bootstrap file (plain `http` allowed). With
     /// `connect_map` set and this `None`, RDAP is off: tests never reach
     /// IANA.

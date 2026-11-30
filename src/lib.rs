@@ -60,6 +60,7 @@ pub mod testing {
     pub use crate::scanner::options::{TestHooks, tunables_from_lookup};
     pub use crate::scanner::phash::phash_from_bits;
     pub use crate::scanner::proxy::{Proxies, SysconfSettings, parse_scutil};
+    pub use crate::scanner::refusals::{Navigation, RefusalCheck, RefusalLog};
     pub use crate::scanner::registration::{
         PyDateTime, brute_datetime, py_strptime, whois_extract, whois_refer,
     };

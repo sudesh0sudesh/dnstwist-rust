@@ -31,7 +31,10 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
-use support::fakes::{FakeHttp, HttpReply, ScriptedTcp, Stopper, http_response, read_http_request};
+use support::fakes::{
+    Endpoint, FakeEndpoint, FakeHttp, HttpReply, ScriptedTcp, Stopper, http_response,
+    read_http_request,
+};
 
 const MISSING: &str = "Chrome or Chromium not found (set ScanOptions::chrome_path or --chrome)";
 
@@ -51,6 +54,7 @@ fn config(chrome: PathBuf, useragent: Option<&str>) -> BrowserConfig {
         pageload_timeout: Duration::from_secs(12),
         proxy_server: None,
         guard: None,
+        refusals: None,
     }
 }
 
@@ -816,6 +820,7 @@ fn guarded(chrome: PathBuf, guard: &GuardProxy, pageload: Duration) -> BrowserCo
     BrowserConfig {
         pageload_timeout: pageload,
         guard: Some(guard.addr()),
+        refusals: Some(guard.refusals()),
         ..config(chrome, None)
     }
 }
@@ -1793,4 +1798,332 @@ fn navigation_against_a_scripted_chrome() {
     );
     drop(b);
     assert_eq!(registry.live(), 0);
+}
+
+// ------------------------------------------------ fix-plan Task 1 (U1)
+
+/// A port with nothing listening.
+fn closed_port() -> SocketAddr {
+    let l = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    l.local_addr().unwrap()
+}
+
+/// The screenshot's pHash, as text (`0` for a blank page).
+fn phash_text(b: &mut Browser, what: &str) -> String {
+    let png = b
+        .screenshot(&CancelToken::new())
+        .unwrap_or_else(|e| panic!("{what}: screenshot: {e}"));
+    PHash::from_png(&png)
+        .unwrap_or_else(|e| panic!("{what}: pHash: {e}"))
+        .to_string()
+}
+
+/// A guard whose `CONNECT`s and requests for `private` names resolve to
+/// `ip`; `page.test:80` goes to `web`, and `extra` adds `connect_map`
+/// entries.
+fn private_guard(
+    web: &FakeHttp,
+    ip: IpAddr,
+    extra: Vec<((String, u16), SocketAddr)>,
+    resolve_delay: Option<Duration>,
+    timeout: Duration,
+) -> GuardProxy {
+    let mut connect = vec![(("page.test".to_string(), 80), web.addr)];
+    connect.extend(extra);
+    GuardProxy::start(
+        Arc::new(Proxies::default()),
+        TestHooks {
+            connect_map: Some(connect),
+            resolve_map: Some(vec![
+                ("priv.example.org".to_string(), vec![ip]),
+                ("priv.example.org.".to_string(), vec![ip]),
+            ]),
+            resolve_delay,
+            ..TestHooks::default()
+        },
+        timeout,
+    )
+    .expect("guard starts")
+}
+
+/// Chrome 158's HTTPS upgrade of `http://upg.example.org/` fails (the
+/// guard cannot connect to `:443`, the target's own failure): Chrome
+/// commits a blank error document (`net::ERR_BLOCKED_BY_CLIENT`) and
+/// never fetches the `http` fallback. chromedriver renders it, and so
+/// does `get`: pHash 0, as upstream scores it.
+#[test]
+fn blocked_by_client_renders_blank() {
+    let Some(chrome) = chrome() else { return };
+    let web = page_server();
+    let g = guard_with(
+        Proxies::default(),
+        TestHooks {
+            connect_map: Some(vec![
+                (("upg.example.org".to_string(), 80), web.addr),
+                (("upg.example.org".to_string(), 443), closed_port()),
+            ]),
+            ..TestHooks::default()
+        },
+    );
+    let registry = BrowserRegistry::default();
+    for cfg in [
+        guarded(chrome.clone(), &g, Duration::from_secs(12)),
+        // Without the guard (the reference browser): Chrome connects
+        // itself, through a proxy that answers every `CONNECT` 502.
+        BrowserConfig {
+            proxy_server: Some(format!("--proxy-server=http://{}", refusing_proxy().addr)),
+            ..config(chrome.clone(), None)
+        },
+    ] {
+        let mut b = launch(&cfg, &registry);
+        let url = "http://upg.example.org/";
+        get(&mut b, url).unwrap_or_else(|e| panic!("{url}: {e}"));
+        let state = page_state(&mut b);
+        println!("{url}: page {state}");
+        assert_eq!(state["text"], "", "{state}");
+        assert_eq!(phash_text(&mut b, url), "0");
+    }
+    assert!(web.requests().is_empty(), "the http fallback was fetched");
+}
+
+/// A proxy that answers every request 502 and closes.
+fn refusing_proxy() -> ScriptedTcp {
+    ScriptedTcp::start(|mut conn: TcpStream, s: &Stopper| {
+        if read_http_request(&mut conn, s).is_some() {
+            use std::io::Write;
+            let _ = conn.write_all(
+                b"HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+            );
+        }
+    })
+}
+
+/// A private name refused by the guard on Chrome's HTTPS upgrade reaches
+/// Chrome as `net::ERR_BLOCKED_BY_CLIENT` too; the refusal log keeps it
+/// failing (deviation 21: no pHash). The `http` fallback (`:80`, mapped
+/// to a listener) is never connected to.
+#[test]
+fn upgrade_refusal_never_renders() {
+    let Some(chrome) = chrome() else { return };
+    let web = page_server();
+    let registry = BrowserRegistry::default();
+    for ip in [
+        IpAddr::V4(Ipv4Addr::LOCALHOST),
+        IpAddr::V4(Ipv4Addr::new(10, 0, 0, 1)),
+    ] {
+        let fallback = Untouched::bind();
+        let fallback_addr = fallback.0.local_addr().unwrap();
+        let g = private_guard(
+            &web,
+            ip,
+            vec![(("priv.example.org".to_string(), 80), fallback_addr)],
+            None,
+            Duration::from_secs(5),
+        );
+        let mut b = launch(
+            &guarded(chrome.clone(), &g, Duration::from_secs(12)),
+            &registry,
+        );
+        let url = "http://priv.example.org/";
+        let started = Instant::now();
+        let err = get(&mut b, url).unwrap_err();
+        println!("{url} -> {ip}: {err} after {:?}", started.elapsed());
+        assert_eq!(err, "net::ERR_BLOCKED_BY_CLIENT", "{ip}");
+        fallback.assert_untouched();
+    }
+}
+
+/// The in-flight rule: the guard's resolution of a private name outlasts
+/// Chrome's upgrade timer (about 5 s), so Chrome reports
+/// `net::ERR_BLOCKED_BY_CLIENT` while the guard has not decided yet. `get`
+/// waits for the decision, which is a refusal.
+#[test]
+fn slow_private_resolution_never_renders() {
+    let Some(chrome) = chrome() else { return };
+    let web = page_server();
+    let g = private_guard(
+        &web,
+        IpAddr::V4(Ipv4Addr::new(10, 0, 0, 1)),
+        Vec::new(),
+        Some(Duration::from_millis(6500)),
+        Duration::from_secs(12),
+    );
+    let registry = BrowserRegistry::default();
+    let mut b = launch(&guarded(chrome, &g, Duration::from_secs(12)), &registry);
+    let url = "http://priv.example.org/";
+    let started = Instant::now();
+    let err = get(&mut b, url).unwrap_err();
+    let elapsed = started.elapsed();
+    println!("{url}: {err} after {elapsed:?}");
+    assert_eq!(err, "net::ERR_BLOCKED_BY_CLIENT");
+    assert!(elapsed >= Duration::from_millis(6000), "{elapsed:?}");
+}
+
+/// A page the guard lets through that redirects to a private name: the
+/// redirect's upgrade is refused, and the error document shows that
+/// host, not the row's. Over `http` and over `https`.
+#[test]
+fn redirect_to_private_name_never_renders() {
+    let Some(chrome) = chrome() else { return };
+    let web = FakeHttp::start(|_| {
+        HttpReply::Bytes(
+            b"HTTP/1.1 302 Found\r\nLocation: http://priv.example.org/\r\n\
+              Content-Length: 0\r\nConnection: close\r\n\r\n"
+                .to_vec(),
+        )
+    });
+    let tls = FakeEndpoint::start(Endpoint::Http {
+        response: b"HTTP/1.1 302 Found\r\nLocation: http://priv.example.org/\r\n\
+                    Content-Length: 0\r\nConnection: close\r\n\r\n"
+            .to_vec(),
+        routes: Default::default(),
+        tls: true,
+    });
+    let g = private_guard(
+        &web,
+        IpAddr::V4(Ipv4Addr::LOCALHOST),
+        vec![(("tls.example.org".to_string(), 443), tls.addr)],
+        None,
+        Duration::from_secs(5),
+    );
+    let registry = BrowserRegistry::default();
+    let mut b = launch(&guarded(chrome, &g, Duration::from_secs(12)), &registry);
+    for url in ["http://page.test/", "https://tls.example.org/"] {
+        let err = get(&mut b, url).unwrap_err();
+        println!("{url}: {err}");
+        assert_eq!(err, "net::ERR_BLOCKED_BY_CLIENT", "{url}");
+    }
+}
+
+/// The URL's host in another case, with a trailing dot: the same key as
+/// the guard's, so still refused.
+#[test]
+fn error_document_host_case_and_dot_never_render() {
+    let Some(chrome) = chrome() else { return };
+    let web = page_server();
+    let g = private_guard(
+        &web,
+        IpAddr::V4(Ipv4Addr::new(10, 0, 0, 1)),
+        Vec::new(),
+        None,
+        Duration::from_secs(5),
+    );
+    let registry = BrowserRegistry::default();
+    let mut b = launch(&guarded(chrome, &g, Duration::from_secs(12)), &registry);
+    for url in ["http://PRIV.example.org./", "http://Priv.Example.Org/"] {
+        let err = get(&mut b, url).unwrap_err();
+        println!("{url}: {err}");
+        assert_eq!(err, "net::ERR_BLOCKED_BY_CLIENT", "{url}");
+    }
+}
+
+/// A guard that cannot chain the user's `https` proxy refuses every
+/// `CONNECT`, for every host: Chrome's failed upgrade still fails.
+#[test]
+fn unchainable_proxy_still_fails_closed() {
+    let Some(chrome) = chrome() else { return };
+    let web = page_server();
+    let hooks = TestHooks {
+        proxies: Some(vec![(
+            "https".to_string(),
+            "socks5://proxy.test:1080".to_string(),
+        )]),
+        connect_map: Some(vec![(("upg.example.org".to_string(), 80), web.addr)]),
+        ..TestHooks::default()
+    };
+    let g = guard_with(Proxies::system(&hooks), hooks);
+    let registry = BrowserRegistry::default();
+    let mut b = launch(&guarded(chrome, &g, Duration::from_secs(12)), &registry);
+    let err = get(&mut b, "http://upg.example.org/").unwrap_err();
+    assert_eq!(err, "net::ERR_BLOCKED_BY_CLIENT");
+    assert!(web.requests().is_empty());
+}
+
+/// A guarded browser whose configuration has no refusal log never renders
+/// `net::ERR_BLOCKED_BY_CLIENT` (fails closed).
+#[test]
+fn blocked_by_client_without_log_fails() {
+    let Some(chrome) = chrome() else { return };
+    let web = page_server();
+    let g = guard_with(
+        Proxies::default(),
+        TestHooks {
+            connect_map: Some(vec![
+                (("upg.example.org".to_string(), 80), web.addr),
+                (("upg.example.org".to_string(), 443), closed_port()),
+            ]),
+            ..TestHooks::default()
+        },
+    );
+    let registry = BrowserRegistry::default();
+    let cfg = BrowserConfig {
+        refusals: None,
+        ..guarded(chrome, &g, Duration::from_secs(12))
+    };
+    let mut b = launch(&cfg, &registry);
+    let err = get(&mut b, "http://upg.example.org/").unwrap_err();
+    assert_eq!(err, "net::ERR_BLOCKED_BY_CLIENT");
+}
+
+/// The HTTP-class errors chromedriver 158 renders (deviation 23): a
+/// redirect loop, a redirect to `chrome://`, an invalid `Location`, two
+/// `Location`s and two different `Content-Length`s. Each is Chrome's error
+/// document, through the guard and directly.
+#[test]
+fn http_class_errors_render() {
+    let Some(chrome) = chrome() else { return };
+    let web = FakeHttp::start(|r| {
+        let reply: &[u8] = match r.target.as_str() {
+            "/loop" => b"HTTP/1.1 302 Found\r\nLocation: /loop\r\nContent-Length: 0\r\n\r\n",
+            "/unsafe-redirect" => {
+                b"HTTP/1.1 302 Found\r\nLocation: chrome://settings/\r\nContent-Length: 0\r\n\r\n"
+            }
+            "/bad-redirect" => {
+                b"HTTP/1.1 302 Found\r\nLocation: http://[bad\r\nContent-Length: 0\r\n\r\n"
+            }
+            "/multi-location" => {
+                b"HTTP/1.1 302 Found\r\nLocation: /a\r\nLocation: /b\r\nContent-Length: 0\r\n\r\n"
+            }
+            "/multi-cl" => {
+                b"HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: 5\r\n\
+                  Content-Length: 6\r\n\r\nhello!"
+            }
+            _ => b"HTTP/1.1 404 Not Found\r\nContent-Length: 2\r\n\r\nno",
+        };
+        HttpReply::Bytes(reply.to_vec())
+    });
+    let g = page_guard(&web);
+    let registry = BrowserRegistry::default();
+    let mut guarded_b = launch(
+        &guarded(chrome.clone(), &g, Duration::from_secs(12)),
+        &registry,
+    );
+    let mut direct = launch(&config(chrome, None), &registry);
+    for (path, text) in [
+        ("/loop", "ERR_TOO_MANY_REDIRECTS"),
+        ("/unsafe-redirect", "ERR_UNSAFE_REDIRECT"),
+        ("/bad-redirect", "ERR_INVALID_REDIRECT"),
+        ("/multi-location", "ERR_RESPONSE_HEADERS_MULTIPLE_LOCATION"),
+        ("/multi-cl", "ERR_RESPONSE_HEADERS_MULTIPLE_CONTENT_LENGTH"),
+    ] {
+        for (b, url) in [
+            (&mut guarded_b, format!("http://page.test{path}")),
+            (&mut direct, format!("http://{}{path}", web.addr)),
+        ] {
+            let started = Instant::now();
+            get(b, &url).unwrap_or_else(|e| panic!("{url}: {e}"));
+            let state = page_state(b);
+            println!("{url}: Ok after {:?}; page {state}", started.elapsed());
+            assert_eq!(
+                state["href"], "chrome-error://chromewebdata/",
+                "{url}: {state}"
+            );
+            assert!(
+                state["text"].as_str().unwrap().contains(text),
+                "{url}: {state}"
+            );
+            let hash = phash_text(b, &url);
+            println!("{url}: pHash {hash}");
+        }
+    }
 }

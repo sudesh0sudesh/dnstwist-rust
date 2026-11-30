@@ -68,6 +68,7 @@
 
 use super::CancelToken;
 use super::net::{self, SLICE};
+use super::refusals::{Navigation, RefusalCheck, RefusalLog, url_host_key};
 use command_fds::{CommandFdExt, FdMapping};
 use nix::fcntl::{FcntlArg, OFlag, fcntl};
 use nix::sys::signal::{Signal, killpg};
@@ -218,16 +219,37 @@ const SCREENSHOT_RETRY: Duration = Duration::from_millis(50);
 const NOT_ATTACHED: &str = "Not attached to an active page";
 /// How long `Page.stopLoading` may take after a page-load timeout.
 const STOP_TIMEOUT: Duration = Duration::from_secs(1);
-/// The `Page.navigate` error for an error status with an empty body, which
-/// chromedriver renders (Chrome commits its error document).
-const HTTP_RESPONSE_CODE_FAILURE: &str = "net::ERR_HTTP_RESPONSE_CODE_FAILURE";
-/// The `Page.navigate` error for a reply that is not HTTP (on a port other
-/// than the scheme's default), which chromedriver renders (Chrome commits
-/// its error document).
-const INVALID_HTTP_RESPONSE: &str = "net::ERR_INVALID_HTTP_RESPONSE";
+/// The `Page.navigate` errors chromedriver 158 renders (it raises exactly
+/// for net's connection and SSL codes, -100 to -199) that no refusal of
+/// the guard can cause: each needs response bytes from a target the guard
+/// let through, or comes from inside Chrome. Chrome commits its error
+/// document, whose load [`Browser::get`] waits for. Measured (fix-plan
+/// Task 1): an error status with an empty body, a reply that is not HTTP
+/// (on a port other than the scheme's default), a redirect loop, a
+/// redirect to `chrome://`, an invalid or doubled `Location`, two
+/// different `Content-Length`s, and a port Chrome blocks.
+const RENDERED_ERRORS: &[&str] = &[
+    "net::ERR_HTTP_RESPONSE_CODE_FAILURE",
+    "net::ERR_INVALID_HTTP_RESPONSE",
+    "net::ERR_TOO_MANY_REDIRECTS",
+    "net::ERR_UNSAFE_REDIRECT",
+    "net::ERR_INVALID_REDIRECT",
+    "net::ERR_RESPONSE_HEADERS_MULTIPLE_LOCATION",
+    "net::ERR_RESPONSE_HEADERS_MULTIPLE_CONTENT_LENGTH",
+    "net::ERR_UNSAFE_PORT",
+];
+/// The `Page.navigate` error when Chrome's HTTPS upgrade of an `http` URL
+/// fails: Chrome commits a blank error document and never fetches the
+/// `http` fallback; chromedriver renders it. A guard refusal of the
+/// upgrade's `CONNECT` ends the same way, so through the guard it renders
+/// only when the guard's refusal log clears it (`refusals`).
+const BLOCKED_BY_CLIENT: &str = "net::ERR_BLOCKED_BY_CLIENT";
 /// The `Page.navigate` error for a 204 or a download, which chromedriver
 /// renders (no document is committed; the page shown stays).
 const ABORTED: &str = "net::ERR_ABORTED";
+/// How often `get` looks at the refusal log again while a request it
+/// concerns is still undecided.
+const REFUSAL_POLL: Duration = Duration::from_millis(20);
 /// Browser-level target events kept when they name our target or session.
 const TARGET_EVENTS: &[&str] = &[
     "Target.detachedFromTarget",
@@ -288,6 +310,12 @@ pub struct BrowserConfig {
     /// `--force-webrtc-ip-handling-policy=disable_non_proxied_udp`; the
     /// guard chains to the user's proxies itself.
     pub guard: Option<SocketAddr>,
+    /// That guard's refusal log ([`GuardProxy::refusals`]), which decides
+    /// whether `net::ERR_BLOCKED_BY_CLIENT` renders. With `guard` set and
+    /// no log, it never does (fails closed).
+    ///
+    /// [`GuardProxy::refusals`]: super::guard_proxy::GuardProxy::refusals
+    pub refusals: Option<Arc<RefusalLog>>,
 }
 
 /// Chrome's arguments (after the program) for `cfg` with the profile
@@ -766,6 +794,10 @@ pub struct Browser {
     /// The page's main frame, from the last `Page.navigate` reply (in
     /// Chrome it is the target id, the default).
     main_frame: Option<String>,
+    /// Whether Chrome renders through the guard proxy.
+    guarded: bool,
+    /// The guard's refusal log (`BrowserConfig::refusals`).
+    refusals: Option<Arc<RefusalLog>>,
 }
 
 const _: () = {
@@ -878,6 +910,8 @@ impl Browser {
             pageload_timeout: cfg.pageload_timeout,
             page_events: false,
             main_frame: None,
+            guarded: cfg.guard.is_some(),
+            refusals: cfg.refusals.clone(),
         };
         thread::Builder::new()
             .name("dnstwist-chrome".into())
@@ -1038,16 +1072,31 @@ impl Browser {
     ///
     /// - `Page.navigate` failing (`errorText`, such as
     ///   `net::ERR_CONNECTION_REFUSED`) fails with that text, except for
-    ///   the errors chromedriver 158 still renders that the guard's
-    ///   refusals never cause (deviation 23):
-    ///   `net::ERR_HTTP_RESPONSE_CODE_FAILURE` (an error status with an
-    ///   empty body) and `net::ERR_INVALID_HTTP_RESPONSE` (a reply that is
-    ///   not HTTP), whose error document is waited for like any page, and
-    ///   `net::ERR_ABORTED` (a 204 or a download; it returns at once, and
-    ///   the page shown stays).
-    ///   `net::ERR_EMPTY_RESPONSE` and `net::ERR_TUNNEL_CONNECTION_FAILED`,
-    ///   which chromedriver renders too, still fail: they are how the
-    ///   guard's refusals reach Chrome (deviation 21).
+    ///   errors chromedriver 158 renders (it raises exactly for net's
+    ///   connection and SSL codes, -100 to -199; deviation 23). Three
+    ///   lists, by name; any other text fails (closed):
+    ///   - `RENDERED_ERRORS`, which no guard refusal can cause (an error
+    ///     status with an empty body, a reply that is not HTTP, a
+    ///     redirect loop, an unsafe or invalid redirect, a doubled
+    ///     `Location` or `Content-Length`, an unsafe port): Chrome's
+    ///     error document is waited for like any page;
+    ///   - `net::ERR_BLOCKED_BY_CLIENT` (Chrome's HTTPS upgrade of an
+    ///     `http` URL failed; Chrome commits a blank error document): the
+    ///     same, except through the guard, where a refused upgrade ends
+    ///     so too (deviation 21). There it renders only while the guard's
+    ///     refusal log shows no refusal, since this navigation started,
+    ///     of the URL's host, nor, once the error document has loaded, of
+    ///     the host of the URL it shows (the last hop of a redirect
+    ///     chain); a request for them still undecided is waited for up to
+    ///     the page-load deadline, and a full log, an unparsable host or
+    ///     a missing log fail it;
+    ///   - `net::ERR_ABORTED` (a 204 or a download): it returns at once,
+    ///     and the page shown stays.
+    ///
+    ///   `net::ERR_EMPTY_RESPONSE` (rendered by chromedriver) still fails:
+    ///   it is how the guard's refusals of plain `http` reach Chrome.
+    ///   `net::ERR_TUNNEL_CONNECTION_FAILED` fails, as chromedriver
+    ///   raises it.
     /// - A reply without a `loaderId` (a same-document navigation, such as
     ///   a `#fragment`) returns at once.
     /// - Otherwise it waits for the `Page.lifecycleEvent` named `load` of
@@ -1098,18 +1147,96 @@ impl Browser {
         self.inbox
             .lock()
             .drop_events(|e| is_navigation_event(e) || is_crash_event(e));
+        // Taken before the navigation is sent: the guard logs its requests
+        // from their arrival.
+        let log = self.refusals.clone();
+        let nav = log.as_deref().map(RefusalLog::navigation);
         let reply = self.page_request("Page.navigate", json!({ "url": url }), deadline, cancel)?;
+        let mut blocked = false;
         match reply["errorText"].as_str().filter(|t| !t.is_empty()) {
             None => {}
-            // An error status with an empty body, or a reply that is not
-            // HTTP: Chrome commits its error document, whose load is
-            // awaited as any page's.
-            Some(HTTP_RESPONSE_CODE_FAILURE | INVALID_HTTP_RESPONSE) => {}
+            // Chrome commits its error document, whose load is awaited as
+            // any page's.
+            Some(text) if RENDERED_ERRORS.contains(&text) => {}
+            Some(BLOCKED_BY_CLIENT) => {
+                self.refusal_check(nav.as_ref(), &[url], BLOCKED_BY_CLIENT, deadline, cancel)?;
+                blocked = true;
+            }
             // A 204 or a download: no new document is committed, so there
             // is no load to wait for; what is shown stays.
             Some(ABORTED) => return Ok(()),
             Some(text) => return Err(error(text)),
         }
+        self.await_load(&reply, deadline, cancel)?;
+        if blocked && self.guarded {
+            // The error document's URL: the last hop of a redirect chain,
+            // which may name another host than `url`.
+            let history =
+                self.page_request("Page.getNavigationHistory", json!({}), deadline, cancel)?;
+            let shown = usize::try_from(history["currentIndex"].as_u64().unwrap_or(u64::MAX))
+                .ok()
+                .and_then(|i| history["entries"].get(i))
+                .and_then(|e| e["url"].as_str())
+                .unwrap_or("")
+                .to_string();
+            self.refusal_check(
+                nav.as_ref(),
+                &[url, &shown],
+                BLOCKED_BY_CLIENT,
+                deadline,
+                cancel,
+            )?;
+        }
+        Ok(())
+    }
+
+    /// Through the guard: fails with `text` unless the refusal log clears
+    /// the hosts of `urls` for `nav`, waiting (up to `deadline`) for the
+    /// requests still undecided. Without the guard it passes.
+    fn refusal_check(
+        &self,
+        nav: Option<&Navigation<'_>>,
+        urls: &[&str],
+        text: &str,
+        deadline: Instant,
+        cancel: &CancelToken,
+    ) -> Result<(), BrowserError> {
+        if !self.guarded {
+            return Ok(());
+        }
+        let Some(nav) = nav else {
+            return Err(error(text));
+        };
+        let hosts: Vec<Option<String>> = urls.iter().map(|u| url_host_key(u)).collect();
+        loop {
+            let mut pending = false;
+            for host in &hosts {
+                match nav.check(host.as_deref()) {
+                    RefusalCheck::Blocked => return Err(error(text)),
+                    RefusalCheck::Pending => pending = true,
+                    RefusalCheck::Clear => {}
+                }
+            }
+            if !pending {
+                return Ok(());
+            }
+            match self.check(deadline, cancel) {
+                Ok(()) => {}
+                Err(Wait::Timeout) => return Err(error(text)),
+                Err(Wait::Failed(e)) => return Err(e),
+            }
+            thread::sleep(REFUSAL_POLL.min(deadline.saturating_duration_since(Instant::now())));
+        }
+    }
+
+    /// The load wait of [`get`](Self::get) after a `Page.navigate` reply
+    /// that did not fail.
+    fn await_load(
+        &mut self,
+        reply: &Value,
+        deadline: Instant,
+        cancel: &CancelToken,
+    ) -> Result<(), BrowserError> {
         let Some(loader) = reply["loaderId"].as_str() else {
             return Ok(());
         };

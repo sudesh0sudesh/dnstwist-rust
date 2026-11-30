@@ -11,16 +11,22 @@ Selenium Manager may download chromedriver from Google's Chrome for Testing
 site the first time upstream's side runs. This tool is never run by
 `cargo test` or CI.
 
---pages DIR serves every file in DIR instead of the 14 built-in pages.
+--pages DIR serves every file in DIR instead of the 19 built-in pages.
 
-The built-in pages include six that are navigation errors in Chrome:
+The built-in pages include eleven that are navigation errors in Chrome:
 /e404-empty and /e500-empty (an error status with an empty body,
 net::ERR_HTTP_RESPONSE_CODE_FAILURE), /e204 and /dl (a 204 and an
 attachment, net::ERR_ABORTED), /nonhttp (a reply that is not HTTP,
 net::ERR_INVALID_HTTP_RESPONSE on this non-default port) and /empty (the
-connection closed without a response, net::ERR_EMPTY_RESPONSE). Upstream
-renders all six; the port renders the first five and fails /empty
-(deviation 23).
+connection closed without a response, net::ERR_EMPTY_RESPONSE), and five
+HTTP-class errors: /loop (net::ERR_TOO_MANY_REDIRECTS), /unsafe-redirect
+(a chrome:// Location, net::ERR_UNSAFE_REDIRECT), /bad-redirect
+(net::ERR_INVALID_REDIRECT), /multi-location
+(net::ERR_RESPONSE_HEADERS_MULTIPLE_LOCATION) and /multi-cl
+(net::ERR_RESPONSE_HEADERS_MULTIPLE_CONTENT_LENGTH). Upstream renders all
+eleven; the port renders all but /empty (deviation 23). /loop's error page
+names the host, so it matches only when both sides load the same URL, as
+here.
 """
 
 import argparse
@@ -48,6 +54,17 @@ BUILTIN = {
     "/notfound": ("404 text/html", "<html><body><h1>Not here</h1></body></html>"),
 }
 
+# Replies Chrome turns into its own error page (status, headers, body).
+HTTP_CLASS = {
+    "/loop": (302, [("Location", "/loop"), ("Content-Length", "0")], b""),
+    "/unsafe-redirect": (302, [("Location", "chrome://settings/"), ("Content-Length", "0")], b""),
+    "/bad-redirect": (302, [("Location", "http://[bad"), ("Content-Length", "0")], b""),
+    "/multi-location": (302, [("Location", "/a"), ("Location", "/b"),
+                              ("Content-Length", "0")], b""),
+    "/multi-cl": (200, [("Content-Type", "text/html"), ("Content-Length", "5"),
+                        ("Content-Length", "6")], b"hello!"),
+}
+
 
 def handler_for(pages, dirmode):
     class H(BaseHTTPRequestHandler):
@@ -56,6 +73,13 @@ def handler_for(pages, dirmode):
 
         def do_GET(self):
             path = self.path
+            if path in HTTP_CLASS:
+                self.send_response(HTTP_CLASS[path][0])
+                for k, v in HTTP_CLASS[path][1]:
+                    self.send_header(k, v)
+                self.end_headers()
+                self.wfile.write(HTTP_CLASS[path][2])
+                return
             if path == "/redirect":
                 self.send_response(302)
                 self.send_header("Location", "/images")
@@ -119,7 +143,8 @@ def main():
     else:
         pages = dict(BUILTIN)
         paths = ["/text", "/images", "/css", "/redirect", "/js", "/meta", "/slow", "/notfound",
-                 "/e404-empty", "/e500-empty", "/e204", "/dl", "/nonhttp", "/empty"]
+                 "/e404-empty", "/e500-empty", "/e204", "/dl", "/nonhttp", "/empty",
+                 "/loop", "/unsafe-redirect", "/bad-redirect", "/multi-location", "/multi-cl"]
 
     srv = ThreadingHTTPServer(("127.0.0.1", 0), handler_for(pages, bool(args.pages)))
     port = srv.server_address[1]

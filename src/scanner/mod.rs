@@ -76,6 +76,7 @@ pub(crate) mod page;
 pub(crate) mod phash;
 pub(crate) mod proxy;
 pub(crate) mod py_word;
+pub(crate) mod refusals;
 pub(crate) mod registration;
 
 pub use browser::{BrowserError, BrowserRegistry};

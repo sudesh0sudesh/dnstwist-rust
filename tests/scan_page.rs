@@ -666,6 +666,7 @@ fn screenshot_after_a_navigation_error() {
             pageload_timeout: Duration::from_secs(10),
             proxy_server: None,
             guard: Some(guard.addr()),
+            refusals: Some(guard.refusals()),
         };
         let registry = BrowserRegistry::default();
         let mut b = Browser::launch(&cfg, &registry, &CancelToken::new()).unwrap();

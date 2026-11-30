@@ -45,7 +45,13 @@
 //! error such as `net::ERR_EMPTY_RESPONSE`). A connect failure is refused
 //! the same way. A refusal thus never sends a byte that is not a
 //! well-formed response, so it never reaches Chrome as
-//! `net::ERR_INVALID_HTTP_RESPONSE`, which `Browser::get` renders.
+//! `net::ERR_INVALID_HTTP_RESPONSE`, which `Browser::get` renders. A
+//! refused `CONNECT` of Chrome's HTTPS upgrade (`http://name/` on port
+//! 80) ends the navigation as `net::ERR_BLOCKED_BY_CLIENT`, which
+//! `Browser::get` renders for a target's own failure; so every request is
+//! recorded in the guard's [`RefusalLog`] (in flight on arrival, then
+//! cleared or refused, before the client is answered), and `get` renders
+//! that error only when the log shows no refusal for the hosts concerned.
 //!
 //! **Bounds.** At most `min(256, max(16, soft RLIMIT_NOFILE / 8))` client
 //! connections are served at once (more wait in the listen backlog); each
@@ -76,9 +82,10 @@
 
 use super::CancelToken;
 use super::http::{ProxyEndpoint, get_hostport, proxy_endpoint};
-use super::net::{SLICE, connect_host, deadline_after};
+use super::net::{SLICE, connect_host_cleared, deadline_after};
 use super::options::TestHooks;
 use super::proxy::Proxies;
+use super::refusals::{ANY_HOST, RefusalLog, Ticket};
 use std::collections::HashMap;
 use std::io::{self, Read, Write};
 use std::net::{Ipv4Addr, Ipv6Addr, Shutdown, SocketAddr, TcpListener, TcpStream};
@@ -177,6 +184,8 @@ struct Shared {
     /// Every open socket (shared, not duplicated), shut down on drop.
     sockets: Mutex<HashMap<u64, Arc<TcpStream>>>,
     next_socket: AtomicU64,
+    /// Why each request was answered as it was (`Browser::get`).
+    refusals: Arc<RefusalLog>,
 }
 
 impl GuardProxy {
@@ -213,6 +222,7 @@ impl GuardProxy {
             full: AtomicBool::new(false),
             sockets: Mutex::new(HashMap::new()),
             next_socket: AtomicU64::new(0),
+            refusals: Arc::new(RefusalLog::new(timeout)),
         });
         let s = shared.clone();
         let accept = thread::Builder::new()
@@ -228,6 +238,12 @@ impl GuardProxy {
     /// The address Chrome's `--proxy-server` points at.
     pub fn addr(&self) -> SocketAddr {
         self.addr
+    }
+
+    /// The guard's refusal log, for the browsers rendering through it
+    /// (`BrowserConfig::refusals`).
+    pub fn refusals(&self) -> Arc<RefusalLog> {
+        self.shared.refusals.clone()
     }
 }
 
@@ -378,11 +394,19 @@ impl Ctx<'_> {
         Ok(())
     }
 
-    /// `net::connect_host` with the guard's timeout and stop token.
-    fn connect(&self, host: &str, port: i64, guarded: bool) -> Result<Arc<TcpStream>, Closed> {
+    /// `net::connect_host` with the guard's timeout and stop token;
+    /// `ticket` is cleared once the guard's policy let the host through
+    /// (before the connect itself).
+    fn connect(
+        &self,
+        host: &str,
+        port: i64,
+        guarded: bool,
+        ticket: &mut Ticket<'_>,
+    ) -> Result<Arc<TcpStream>, Closed> {
         let timeout = self.shared.timeout;
         let ceiling = deadline_after(Instant::now(), timeout);
-        let stream = connect_host(
+        let stream = connect_host_cleared(
             host,
             port,
             guarded,
@@ -390,6 +414,7 @@ impl Ctx<'_> {
             ceiling,
             &self.shared.hooks,
             &self.shared.stop,
+            || ticket.clear(),
         )
         .map_err(|_| Closed)?;
         prepare(&stream)?;
@@ -962,15 +987,29 @@ fn serve(shared: &Shared, stream: TcpStream) {
     }
 }
 
-/// `CONNECT target`: `200` and a tunnel, or `502`.
+/// `CONNECT target`: `200` and a tunnel, or `502`. The request is in the
+/// refusal log until it is answered: cleared once the guard's policy let
+/// it through, else refused (an authority that does not parse, or a route
+/// the guard cannot chain, for every host).
 fn tunnel_request(cx: &Ctx<'_>, client: Peer, target: &str) {
     let shared = cx.shared;
+    let Some((host, port)) = authority(target, None) else {
+        shared.refusals.refuse(ANY_HOST);
+        let _ = cx.write(&client.stream, BAD_GATEWAY);
+        return;
+    };
+    let mut ticket = shared.refusals.begin(&host);
     let opened = (|| {
-        let (host, port) = authority(target, None).ok_or(Closed)?;
-        let route = route(&shared.proxies, "https").ok_or(Closed)?;
+        let Some(route) = route(&shared.proxies, "https") else {
+            shared.refusals.refuse(ANY_HOST);
+            return Err(Closed);
+        };
         let (stream, chained) = match route {
-            Route::Direct => (cx.connect(&host, i64::from(port), true)?, false),
-            Route::Upstream { host, port } => (cx.connect(&host, port, false)?, true),
+            Route::Direct => (
+                cx.connect(&host, i64::from(port), true, &mut ticket)?,
+                false,
+            ),
+            Route::Upstream { host, port } => (cx.connect(&host, port, false, &mut ticket)?, true),
         };
         let registered = shared.register(&stream);
         let mut server = Peer::new(stream);
@@ -987,8 +1026,13 @@ fn tunnel_request(cx: &Ctx<'_>, client: Peer, target: &str) {
         Ok((server, registered))
     })();
     match opened {
-        Ok((server, _registered)) => tunnel(cx, client, server),
+        Ok((server, _registered)) => {
+            drop(ticket);
+            tunnel(cx, client, server);
+        }
         Err(Closed) => {
+            // Ended (refused unless cleared) before Chrome hears of it.
+            drop(ticket);
             let _ = cx.write(&client.stream, BAD_GATEWAY);
         }
     }
@@ -1055,18 +1099,29 @@ fn forward(
     target: &str,
     old: bool,
 ) -> Result<bool, Closed> {
-    let url = http_url(target).ok_or(Closed)?;
+    let refusals = &cx.shared.refusals;
+    let Some(url) = http_url(target) else {
+        refusals.refuse(ANY_HOST);
+        return Err(Closed);
+    };
+    // In the refusal log until connected (see `tunnel_request`); the
+    // ticket ends, refused unless cleared, before the client is closed.
+    let mut ticket = refusals.begin(&url.host);
     let body = request_body(head).ok_or(Closed)?;
-    let route = route(&cx.shared.proxies, "http").ok_or(Closed)?;
+    let Some(route) = route(&cx.shared.proxies, "http") else {
+        refusals.refuse(ANY_HOST);
+        return Err(Closed);
+    };
     // Chained: absolute form, without `Proxy-Authorization` (Plan 3 ruling R11);
     // the upstream's 407, if any, is relayed like any response.
     let (stream, request_target) = match route {
         Route::Direct => (
-            cx.connect(&url.host, i64::from(url.port), true)?,
+            cx.connect(&url.host, i64::from(url.port), true, &mut ticket)?,
             url.path.as_str(),
         ),
-        Route::Upstream { host, port } => (cx.connect(&host, port, false)?, target),
+        Route::Upstream { host, port } => (cx.connect(&host, port, false, &mut ticket)?, target),
     };
+    drop(ticket);
     let _registered = cx.shared.register(&stream);
     let mut server = Peer::new(stream);
 

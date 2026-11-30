@@ -5,7 +5,7 @@
 
 mod support;
 
-use dnstwist::testing::{GuardProxy, Proxies, TestHooks};
+use dnstwist::testing::{GuardProxy, Proxies, RefusalCheck, TestHooks};
 use std::io::{ErrorKind, Read, Write};
 use std::net::{IpAddr, Ipv4Addr, Shutdown, SocketAddr, TcpListener, TcpStream};
 use std::sync::{Arc, Mutex};
@@ -962,4 +962,114 @@ fn non_http_reply_is_relayed_verbatim() {
     });
     assert_get_closed(&g, &format!("http://private.test:{}/", private.port()));
     private.assert_untouched();
+}
+
+/// fix-plan Task 1: the guard logs why it answered each request, and the
+/// log says so by the time the client has the answer (a refused HTTPS
+/// upgrade reaches Chrome as `net::ERR_BLOCKED_BY_CLIENT`, which
+/// `Browser::get` renders only when the log clears it). A policy refusal
+/// (private addresses only, a name that does not resolve, an authority
+/// that does not parse) blocks; a failure of a target the policy let
+/// through (a closed port) does not.
+#[test]
+fn refusal_log_records_before_the_answer() {
+    let closed = {
+        let l = TcpListener::bind((LOOPBACK, 0)).unwrap();
+        l.local_addr().unwrap()
+    };
+    let web = hello_server();
+    let g = guard(TestHooks {
+        connect_map: mapped(&[("pub.test", 443, closed), ("web.test", 80, web.addr)]),
+        resolve_map: resolved(&[
+            ("priv.example.org", &[LOOPBACK]),
+            ("ten.example.org", &[IpAddr::V4(Ipv4Addr::new(10, 0, 0, 1))]),
+        ]),
+        ..TestHooks::default()
+    });
+    let log = g.refusals();
+    let nav = log.navigation();
+    let check = |host: &str| nav.check(Some(host));
+
+    assert!(connect_status(&g, "priv.example.org:443").starts_with("HTTP/1.1 502"));
+    assert_eq!(check("priv.example.org"), RefusalCheck::Blocked);
+    assert!(connect_status(&g, "TEN.example.org.:443").starts_with("HTTP/1.1 502"));
+    assert_eq!(check("ten.example.org"), RefusalCheck::Blocked);
+    assert!(connect_status(&g, "nx.example.org:443").starts_with("HTTP/1.1 502"));
+    assert_eq!(check("nx.example.org"), RefusalCheck::Blocked);
+    // The target's own failure: cleared, so it renders as under upstream.
+    assert!(connect_status(&g, "pub.test:443").starts_with("HTTP/1.1 502"));
+    assert_eq!(check("pub.test"), RefusalCheck::Clear);
+    assert_eq!(check("other.example.org"), RefusalCheck::Clear);
+
+    // Absolute form: refused before the client connection is closed.
+    let nav2 = log.navigation();
+    assert_get_closed(&g, "http://priv.example.org/");
+    assert_eq!(nav2.check(Some("priv.example.org")), RefusalCheck::Blocked);
+    let mut s = client(&g);
+    write!(s, "GET http://web.test/ HTTP/1.1\r\nHost: web.test\r\n\r\n").unwrap();
+    let (head, _) = read_response(&mut s);
+    assert!(head.starts_with("HTTP/1.1 200"), "{head}");
+    assert_eq!(nav2.check(Some("web.test")), RefusalCheck::Clear);
+
+    // An authority that does not parse blocks every host.
+    let nav3 = log.navigation();
+    assert!(connect_status(&g, "a@b.example.org:443").starts_with("HTTP/1.1 502"));
+    assert_eq!(nav3.check(Some("web.test")), RefusalCheck::Blocked);
+}
+
+/// fix-plan Task 1: a `CONNECT` the guard cannot route (an upstream proxy
+/// it cannot chain) blocks every host, so nothing it refused renders.
+#[test]
+fn refusal_log_unchainable_proxy_blocks_every_host() {
+    let hooks = TestHooks {
+        proxies: Some(vec![(
+            "https".to_string(),
+            "socks5://proxy.test:1080".to_string(),
+        )]),
+        connect_map: mapped(&[]),
+        ..TestHooks::default()
+    };
+    let g = guard_with(Proxies::system(&hooks), hooks);
+    let log = g.refusals();
+    let nav = log.navigation();
+    assert!(connect_status(&g, "pub.example.org:443").starts_with("HTTP/1.1 502"));
+    assert_eq!(nav.check(Some("pub.example.org")), RefusalCheck::Blocked);
+    assert_eq!(nav.check(Some("any.example.org")), RefusalCheck::Blocked);
+}
+
+/// fix-plan Task 1: a request whose resolution is slow stays in flight
+/// (pending) until the guard decides, then is refused for a private
+/// address.
+#[test]
+fn refusal_log_slow_resolution_is_pending() {
+    let g = GuardProxy::start(
+        Arc::new(Proxies::default()),
+        TestHooks {
+            resolve_map: resolved(&[(
+                "slow.example.org",
+                &[IpAddr::V4(Ipv4Addr::new(10, 0, 0, 1))],
+            )]),
+            resolve_delay: Some(Duration::from_millis(600)),
+            ..TestHooks::default()
+        },
+        Duration::from_secs(5),
+    )
+    .expect("guard starts");
+    let log = g.refusals();
+    let nav = log.navigation();
+    let mut s = client(&g);
+    write!(
+        s,
+        "CONNECT slow.example.org:443 HTTP/1.1\r\nHost: slow.example.org:443\r\n\r\n"
+    )
+    .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while nav.check(Some("slow.example.org")) == RefusalCheck::Clear {
+        assert!(Instant::now() < deadline, "the request was never logged");
+        thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(nav.check(Some("slow.example.org")), RefusalCheck::Pending);
+    let (head, _) = read_head(&mut s);
+    assert!(head.starts_with("HTTP/1.1 502"), "{head}");
+    assert_eq!(nav.check(Some("slow.example.org")), RefusalCheck::Blocked);
 }
