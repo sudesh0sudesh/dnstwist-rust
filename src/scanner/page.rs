@@ -44,7 +44,7 @@ use super::guard_proxy::GuardProxy;
 use super::http::{FetchError, FetchOptions, fetch_options, fetch_page, proxy_endpoint};
 use super::lsh::{lsh_disabled, ssdeep_compare, ssdeep_hash, tlsh_diff, tlsh_hash, tlsh_score};
 use super::options::ScanOptions;
-use super::phash::{PHash, PhashAlgorithm};
+use super::phash::PHash;
 use super::proxy::Proxies;
 use super::{CancelToken, Cancelled, Debug, debug};
 use crate::fuzzer::Permutation;
@@ -164,10 +164,12 @@ pub struct PhashReference {
     pub hash: PHash,
     /// With [`ScanOptions::phash_reference_self_score`]: the score of a
     /// second render of the reference against the first (100: the same
-    /// hash). `None` without the option, when the second render failed,
-    /// or with the DCT hash when either capture is blank. The Plan 4 S1
-    /// corpus suggests distrusting the row scores when it is below 80 or
-    /// the reference is blank ([`PHash::is_blank`]).
+    /// hash). The second render is a warm reload in the same browser
+    /// (cache and cookies kept), so it can miss what only a cold load
+    /// changes. `None` without the option, when the second render
+    /// failed, or with the DCT hash when either capture is blank. The
+    /// Plan 4 S1 corpus suggests distrusting the row scores when it is
+    /// below 80 or the reference is blank ([`PHash::is_blank`]).
     pub self_score: Option<u8>,
 }
 
@@ -240,14 +242,15 @@ pub(crate) fn phash_reference_with(
         });
     }
     let hash = PHash::from_png_with(&png, algorithm).map_err(|e| browser::error(e.to_string()))?;
-    if algorithm == PhashAlgorithm::Dct && hash.is_blank() {
+    if hash.is_blank() == Some(true) {
         debug(on_debug, || {
             "reference is blank; DCT scores are off".to_string()
         });
     }
     let mut self_score = None;
     if options.phash_reference_self_score {
-        // A second, independent load in the same browser.
+        // A warm reload in the same browser (its cache and cookies kept),
+        // not an independent cold load.
         let again = capture(&mut b, url, settle, cancel).and_then(|png| {
             PHash::from_png_with(&png, algorithm).map_err(|e| browser::error(e.to_string()))
         });
@@ -510,7 +513,7 @@ impl PageRun {
                 Ok(hash) => match reference.score_checked(&hash) {
                     Some(score) => row.phash = Some(i64::from(score)),
                     // A blank reference is reported once, before the scan.
-                    None if hash.is_blank() => {
+                    None if hash.is_blank() == Some(true) => {
                         debug(on_debug, || {
                             format!("{domain} pHash: blank page, no DCT score")
                         });

@@ -236,7 +236,8 @@ pub struct ScanOptions {
     /// hashed with it, and each row with the reference's algorithm.
     pub phash_algorithm: PhashAlgorithm,
     /// The reference self-score (deviation 31; library only): the pHash
-    /// reference page is rendered a second time in the same browser and
+    /// reference page is loaded again in the same browser, a warm reload
+    /// (its cache and cookies kept, not an independent cold load), and
     /// the two captures scored against each other
     /// ([`PhashReference::self_score`](crate::PhashReference::self_score),
     /// [`RunOutput::reference_self_score`](crate::RunOutput::reference_self_score)).

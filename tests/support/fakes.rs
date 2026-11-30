@@ -672,6 +672,10 @@ pub struct DnsControls {
     /// no reply until it has finished, and the table's reply afterwards
     /// (the answer is then cached).
     pub slow_recursion: Option<(Duration, Vec<String>)>,
+    /// Only these keys (`"<name> <TYPE>"`) get a reply; every other query,
+    /// health probes included, gets none. A server that is down for all
+    /// but a fixed set of questions, whatever order they arrive in.
+    pub answer_only: Option<Vec<String>>,
 }
 
 #[derive(Default)]
@@ -694,6 +698,11 @@ impl Control {
         let Some(key) = key else {
             return false;
         };
+        if let Some(keys) = &self.controls.answer_only
+            && !keys.iter().any(|k| k == key)
+        {
+            return true;
+        }
         if self.controls.drop_first_probe
             && is_probe_key(key)
             && !self.probe_dropped.swap(true, Ordering::SeqCst)

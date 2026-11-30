@@ -110,8 +110,9 @@ impl std::str::FromStr for PhashAlgorithm {
 pub struct PHash {
     bits: u64,
     algorithm: PhashAlgorithm,
-    /// The image's 32x32 greyscale standard deviation is below 3.
-    blank: bool,
+    /// The image's 32x32 greyscale standard deviation is below 3 (DCT
+    /// hashes only; `None` for upstream's hash).
+    blank: Option<bool>,
 }
 
 impl PartialEq for PHash {
@@ -154,19 +155,25 @@ impl PHash {
 
     /// The `algorithm` hash of a PNG.
     pub fn from_png_with(png: &[u8], algorithm: PhashAlgorithm) -> Result<PHash, PhashError> {
-        let grids = grey_grids(png, algorithm == PhashAlgorithm::Ahash)?;
-        let blank = is_blank(&grids.dct);
-        let bits = match algorithm {
+        // One resize: 8x8 for upstream's hash, 32x32 for the DCT hash and
+        // its blank check (upstream's hash does not use blankness, so it
+        // does not pay for the larger resize).
+        let side = match algorithm {
+            PhashAlgorithm::Ahash => SIDE,
+            PhashAlgorithm::Dct => DCT_SIDE,
+        };
+        let pixels = grey_grid(png, side)?;
+        let (bits, blank) = match algorithm {
             PhashAlgorithm::Ahash => {
-                let pixels = &grids.small;
                 debug_assert_eq!(pixels.len(), SIDE * SIDE);
                 // `p > sum / 64` with Python's true division is `p * 64 > sum`
                 let sum: u32 = pixels.iter().map(|&p| u32::from(p)).sum();
-                pixels.iter().fold(0, |hash, &p| {
+                let bits = pixels.iter().fold(0, |hash, &p| {
                     (hash << 1) | u64::from(u32::from(p) * 64 > sum)
-                })
+                });
+                (bits, None)
             }
-            PhashAlgorithm::Dct => dct_bits(&grids.dct),
+            PhashAlgorithm::Dct => (dct_bits(&pixels), Some(is_blank(&pixels))),
         };
         Ok(PHash {
             bits,
@@ -182,9 +189,11 @@ impl PHash {
 
     /// Whether the image was blank: its 32x32 LANCZOS greyscale version
     /// has a population standard deviation below 3 (a blank or
-    /// near-blank page, such as a white page or one still loading). A
-    /// blank reference matches every blank candidate.
-    pub fn is_blank(&self) -> bool {
+    /// near-blank page, such as a white page or one still loading).
+    /// Measured for a DCT hash only (its bits are noise for a blank
+    /// image); `None` for upstream's hash, whose score does not depend on
+    /// it, and where a blank reference matches every blank candidate.
+    pub fn is_blank(&self) -> Option<bool> {
         self.blank
     }
 
@@ -207,7 +216,8 @@ impl PHash {
     /// hash always scores.
     pub fn score_checked(&self, candidate: &PHash) -> Option<u8> {
         if self.algorithm != candidate.algorithm
-            || (self.algorithm == PhashAlgorithm::Dct && (self.blank || candidate.blank))
+            || (self.algorithm == PhashAlgorithm::Dct
+                && (self.blank == Some(true) || candidate.blank == Some(true)))
         {
             return None;
         }
@@ -233,21 +243,13 @@ pub fn phash_from_bits(bits: u64) -> PHash {
     PHash {
         bits,
         algorithm: PhashAlgorithm::Ahash,
-        blank: false,
+        blank: None,
     }
 }
 
-/// The greyscale images a hash is computed from.
-struct Grids {
-    /// 8x8 (upstream's aHash), when asked for; else empty.
-    small: Vec<u8>,
-    /// 32x32 (the DCT hash and the blank check).
-    dct: Vec<u8>,
-}
-
-/// The PNG decoded, converted to `L` and resized with LANCZOS to 32x32
-/// and (with `small`) to 8x8, each from the full image as Pillow would.
-fn grey_grids(png: &[u8], small: bool) -> Result<Grids, PhashError> {
+/// The PNG decoded, converted to `L` and resized with LANCZOS to
+/// `side`x`side` from the full image, as Pillow would.
+fn grey_grid(png: &[u8], side: usize) -> Result<Vec<u8>, PhashError> {
     let mut reader = ImageReader::with_format(Cursor::new(png), ImageFormat::Png);
     let mut limits = Limits::default();
     limits.max_image_width = Some(MAX_SIDE);
@@ -264,28 +266,16 @@ fn grey_grids(png: &[u8], small: bool) -> Result<Grids, PhashError> {
     let gray16 = png.get(24..26) == Some(&[16, 0]);
     let width = image.width() as usize;
     let height = image.height() as usize;
-    // 8x8 first (when asked for), then 32x32
-    let mut passes: Vec<Resize> = small
-        .then_some(SIDE)
-        .into_iter()
-        .chain([DCT_SIDE])
-        .map(|side| Resize::new(width, height, side))
-        .collect();
+    let mut pass = Resize::new(width, height, side);
 
-    // horizontal passes, one source row at a time
+    // the horizontal pass, one source row at a time
     let mut line = vec![0u8; width];
     for y in 0..height {
         gray_row(&image, gray16, y, &mut line)?;
-        for pass in &mut passes {
-            pass.push_row(&line);
-        }
+        pass.push_row(&line);
     }
     drop(image);
-
-    let mut grids: Vec<Vec<u8>> = passes.into_iter().map(Resize::finish).collect();
-    let dct = grids.pop().unwrap_or_default();
-    let small = grids.pop().unwrap_or_default();
-    Ok(Grids { small, dct })
+    Ok(pass.finish())
 }
 
 /// One LANCZOS resize of a `width`x`height` image to `side`x`side`.

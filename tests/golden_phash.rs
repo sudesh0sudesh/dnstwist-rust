@@ -113,9 +113,9 @@ fn dct_matches_imagehash() {
             }
         };
         assert_eq!(hash.algorithm(), PhashAlgorithm::Dct);
-        if hash.is_blank() != blank {
+        if hash.is_blank() != Some(blank) {
             failures.push(format!(
-                "{file}: blank {}, want {blank} (std {})",
+                "{file}: blank {:?}, want {blank} (std {})",
                 hash.is_blank(),
                 row["std"]
             ));
@@ -129,8 +129,8 @@ fn dct_matches_imagehash() {
                 failures.push(format!("{file}: got {hash:016x}, want {hex}"));
             }
         }
-        // Upstream's hash of the same image notes the same blankness.
-        assert_eq!(PHash::from_png(&png).unwrap().is_blank(), blank, "{file}");
+        // Upstream's hash does not measure blankness.
+        assert_eq!(PHash::from_png(&png).unwrap().is_blank(), None, "{file}");
     }
     report("dct", rows.len(), failures);
 }
@@ -183,7 +183,10 @@ fn score_checked_guards_blank_dct_images() {
     let ahash = |png: &[u8]| PHash::from_png(png).unwrap();
 
     let (p, o, b) = (dct(&page), dct(&other), dct(&blank));
-    assert!(!p.is_blank() && !o.is_blank() && b.is_blank());
+    assert_eq!(
+        [p.is_blank(), o.is_blank(), b.is_blank()],
+        [Some(false), Some(false), Some(true)]
+    );
     assert_eq!(p.score_checked(&p), Some(100));
     assert_eq!(p.score_checked(&o), Some(p.score(&o)));
     assert!(p.score(&o) < 100);
@@ -192,7 +195,7 @@ fn score_checked_guards_blank_dct_images() {
     assert_eq!(b.score_checked(&b), None, "both blank");
 
     let (pa, ba) = (ahash(&page), ahash(&blank));
-    assert!(ba.is_blank());
+    assert_eq!(ba.is_blank(), None, "not measured for upstream's hash");
     assert_eq!(pa.score_checked(&ba), Some(pa.score(&ba)));
     assert_eq!(ba.score_checked(&ba), Some(100));
     assert_eq!(pa.score_checked(&p), None, "different algorithms");

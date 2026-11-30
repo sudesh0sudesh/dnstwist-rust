@@ -10,7 +10,7 @@ The labelled index is `s1-corpus-index.csv` (ref, kind, page, label, reason). Th
 - Every HTTP and Chrome request went through a local allowlisting proxy (`s1/guard_proxy.py`). It contacts only hosts that are a reference domain, a lookalike listed in `parity/live/*/{rs,up}.json`, or a subdomain of one; everything else gets 403 without being resolved.
 - The proxy allows GET and CONNECT only. Inside Chrome, a CDP `Fetch` interceptor fails every non-GET request: 386 OPTIONS and 69 POST were blocked.
 - Chrome's own resolver maps every name to NOTFOUND, so nothing can bypass the proxy.
-- At most 4 fetches or renders ran at once, each render in a fresh Chrome profile. No Chrome processes or profile directories were left behind.
+- At most 4 fetches or renders (pages) ran at once, each render in a fresh Chrome profile. That bounds pages, not requests: each Chrome render fetched its subresources in parallel, so more than 4 requests were in flight through the proxy at times. No Chrome processes or profile directories were left behind.
 - Names resolve through 1.1.1.1. The system resolver is the filtering ISP resolver: on a first direct pass, 80 lookalikes resolved to its block page, which redirects to the off-list `websafe.virginmedia.com`.
 - Consequence: third-party subresources are refused. The proxy log shows 9,036 refused CONNECTs, for example `github.githubassets.com` and `c.s-microsoft.com`. Fresh GitHub renders are therefore unstyled; microsoft.com and worknest.com render almost completely. The visual set B below, made of scanner captures from the earlier parity runs with full rendering, covers the styled case.
 
@@ -71,7 +71,7 @@ Metrics: AUC with a 95 % bootstrap CI; the lowest integer threshold `t` with FPR
 - dHash has a long negative tail. Its FPR-0 threshold is 96-101, because a blank or near-blank reference matches every blank page. The dforensics.org reference is an expired Squarespace page that renders blank, with grey std 0.0. Its 95 against the blank dcforensics.org is the top dHash negative.
 - pHash's negatives top out at 27, so `t@0%` equals `t@1%` or is close to it in every set. **Its calibrated threshold is stable across sets (21-28).** The other two move: dHash 47-72, aHash 37-58.
 
-**Reference self-scores** (three independent renders, plus a capture 2.5 s after load):
+**Reference self-scores** (three independent renders, each in a fresh profile, plus a capture 2.5 s after load; the shipped `phash_reference_self_score` is instead a warm reload in the same browser):
 - 100 under every hash for five references.
 - microsoft.com gave aHash 95, dHash 95, pHash 75, because a Black Friday countdown banner changes between captures.
 - The algo review's scanner runs saw 14 and 0, from mid-fade and blank references.
@@ -105,7 +105,7 @@ The 2 redirect positives in this set are gkthub.com and microsovt.com. Both are 
    - Add a **blank guard**: grey std < 3 on either image means no score, or a flag, because the bits are noise.
    - Pin a golden test against imagehash on non-blank images only.
    - dHash is the runner-up (pooled 0.950, VB 0.996). Do not ship it without a blank guard: without one, its FPR-0 threshold is 96 or higher.
-2. **`reference_self_score`: ship it.** It is free and catches blank references (dforensics.org) and animated ones (microsoft.com, pHash 75). Suggested warning when the self-score is below 80, or the reference's grey std is below 3.
+2. **`reference_self_score`: ship it, with a grey-std check beside it.** It costs one more load of the reference and catches animated references (microsoft.com, pHash 75). It does not catch a blank reference: dforensics.org renders blank every time, so its captures match and it is among the five that self-scored 100. The grey-std check (std below 3) is what flags it. Suggested warning when the self-score is below 80, or the reference's grey std is below 3.
 3. **LSH: keep the upstream normaliser and recommend TLSH.** TLSH has the higher AUC in every normaliser (0.974 against 0.949 on the upstream normaliser). Calibrated thresholds on upstream's scale:
    - TLSH 40 (FPR 0.8 %, TPR 0.88), or 82 for FPR 0 (TPR 0.60);
    - ssdeep 56 (FPR 0.8 %, TPR 0.86), or 63 for FPR 0 (TPR 0.86).

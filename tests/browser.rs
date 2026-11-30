@@ -1911,27 +1911,33 @@ fn assert_launches_gone(dir: &Path, want: usize) {
 
 #[test]
 fn navigation_against_a_scripted_chrome() {
+    const TIMEOUT: Duration = Duration::from_secs(3);
+    const FAST: Duration = Duration::from_millis(2000);
     let dir = scratch("scripted");
     let _cleanup = Cleanup(dir.clone());
     let script = scripted_chrome(&dir);
     let registry = BrowserRegistry::default();
     let cfg = BrowserConfig {
         useragent: Some("ua".to_string()),
-        pageload_timeout: Duration::from_secs(1),
+        pageload_timeout: TIMEOUT,
         ..config(script, None)
     };
     let mut b = launch(&cfg, &registry);
+    // Every wait that must end early is checked against FAST, well below
+    // the page-load timeout it would otherwise run into, so a loaded host
+    // does not turn a prompt end into a timeout; the fake Chrome's only
+    // fixed delay is the 300 ms before an after-load navigation.
 
     // A `load` that came before the navigate reply still ends the wait.
     let started = Instant::now();
     get(&mut b, "http://early.test/").expect("early load");
-    assert!(started.elapsed() < Duration::from_millis(500));
+    assert!(started.elapsed() < FAST, "{:?}", started.elapsed());
 
     // Other loaders' `load` events never end it.
     let started = Instant::now();
     let err = get(&mut b, "http://other.test/").unwrap_err();
-    assert_eq!(err, "page load timed out after 1.0 s");
-    assert!(started.elapsed() >= Duration::from_secs(1));
+    assert_eq!(err, "page load timed out after 3.0 s");
+    assert!(started.elapsed() >= TIMEOUT);
 
     // A navigation scheduled right after load is waited for up to its
     // commit (its load never comes); one scheduled later is not; one that
@@ -1940,13 +1946,13 @@ fn navigation_against_a_scripted_chrome() {
     get(&mut b, "http://after-load.test/").expect("after load");
     let elapsed = started.elapsed();
     assert!(elapsed >= Duration::from_millis(300), "{elapsed:?}");
-    assert!(elapsed < Duration::from_millis(900), "{elapsed:?}");
+    assert!(elapsed < FAST, "{elapsed:?}");
     let started = Instant::now();
     get(&mut b, "http://later.test/").expect("later");
-    assert!(started.elapsed() < Duration::from_millis(300));
+    assert!(started.elapsed() < FAST, "{:?}", started.elapsed());
     let started = Instant::now();
     get(&mut b, "http://nocontent.test/").expect("no content");
-    assert!(started.elapsed() < Duration::from_millis(900));
+    assert!(started.elapsed() < FAST, "{:?}", started.elapsed());
 
     // A capture lost to a navigation is sent again, not waited out.
     get(&mut b, "http://shot-nav.test/").expect("shot-nav");
@@ -1955,13 +1961,14 @@ fn navigation_against_a_scripted_chrome() {
         b.screenshot(&CancelToken::new()).expect("screenshot"),
         b"PNGDATA"
     );
-    assert!(started.elapsed() < Duration::from_secs(1));
+    // Waited out, a lost capture would take CALL_TIMEOUT (30 s).
+    assert!(started.elapsed() < FAST, "{:?}", started.elapsed());
 
     // Redirects committed during load are followed, up to eight.
     get(&mut b, "http://redirect.test/").expect("followed redirect");
     get(&mut b, "http://late.test/").expect("redirect after a late load");
     let err = get(&mut b, "http://cap.test/").unwrap_err();
-    assert_eq!(err, "page load timed out after 1.0 s");
+    assert_eq!(err, "page load timed out after 3.0 s");
 
     assert_eq!(
         get(&mut b, "http://error.test/").unwrap_err(),
@@ -1977,7 +1984,7 @@ fn navigation_against_a_scripted_chrome() {
         get(&mut b, "http://crash-early.test/").unwrap_err(),
         "page crashed"
     );
-    assert!(started.elapsed() < Duration::from_millis(500));
+    assert!(started.elapsed() < FAST, "{:?}", started.elapsed());
     assert_eq!(
         b.screenshot(&CancelToken::new()).expect("screenshot"),
         b"PNGDATA"

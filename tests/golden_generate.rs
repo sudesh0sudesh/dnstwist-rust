@@ -212,14 +212,23 @@ fn generation_speed_target() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let english = read_dictionary(&root.join("dictionaries/english.dict")).unwrap();
     let common_tlds = read_tld_dictionary(&root.join("dictionaries/common_tlds.dict")).unwrap();
-    let mut f = Fuzzer::new("internationalbusinessmachines.com", &english, &common_tlds).unwrap();
-    let start = Instant::now();
-    f.generate(&[]);
-    let elapsed = start.elapsed();
-    let count = f.domains().len();
-    eprintln!("generate: {count} candidates in {elapsed:?}");
-    assert_eq!(count, 65_779);
-    assert!(elapsed.as_millis() < 100, "took {elapsed:?}");
+    // A benchmark: the median of RUNS generations, each on a fresh
+    // Fuzzer, so one run slowed by other load on the host does not fail
+    // it; a real regression slows every run.
+    const RUNS: usize = 7;
+    let mut times = Vec::with_capacity(RUNS);
+    for _ in 0..RUNS {
+        let mut f =
+            Fuzzer::new("internationalbusinessmachines.com", &english, &common_tlds).unwrap();
+        let start = Instant::now();
+        f.generate(&[]);
+        times.push(start.elapsed());
+        assert_eq!(f.domains().len(), 65_779);
+    }
+    times.sort();
+    let median = times[RUNS / 2];
+    eprintln!("generate: 65779 candidates, median {median:?} of {times:?}");
+    assert!(median.as_millis() < 100, "median {median:?} of {times:?}");
 
     let mut plain = Fuzzer::new("internationalbusinessmachines.com", &[], &[]).unwrap();
     plain.generate(&[]);

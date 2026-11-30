@@ -181,9 +181,7 @@ pub enum ScanError {
 impl std::fmt::Display for ScanError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            ScanError::NoResolvers => {
-                f.write_str("no DNS resolvers: none given and none usable in /etc/resolv.conf")
-            }
+            ScanError::NoResolvers => f.write_str("no DNS resolvers configured"),
             ScanError::InvalidNameserver(ns) => write!(f, "invalid nameserver: {ns}"),
             ScanError::GeoipDatabase(why) => write!(f, "unable to open the GeoIP database: {why}"),
         }

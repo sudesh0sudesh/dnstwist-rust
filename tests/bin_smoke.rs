@@ -508,14 +508,16 @@ mod signals {
     // is no valid domain for upstream's UrlParser).
 
     fn assert_interrupted(got: &Interrupted, stderr: &str, what: &str) {
+        assert_interrupted_within(got, stderr, what, Duration::from_secs(1));
+    }
+
+    /// [`assert_interrupted`], the process having died within `limit` of
+    /// the signal.
+    fn assert_interrupted_within(got: &Interrupted, stderr: &str, what: &str, limit: Duration) {
         assert_eq!(got.stdout, "", "{what}");
         assert_eq!(got.stderr, stderr, "{what}");
         assert_eq!(got.signal, Some(libc::SIGINT), "{what}");
-        assert!(
-            got.died_in < Duration::from_secs(1),
-            "{what}: {:?}",
-            got.died_in
-        );
+        assert!(got.died_in < limit, "{what}: {:?}", got.died_in);
     }
 
     #[test]
@@ -614,7 +616,16 @@ mod signals {
             SETTLE,
         );
         assert!(reference.connections() > 0, "reference rendered");
-        assert_interrupted(&got, case["stderr"].as_str().unwrap(), "mid-scan");
+        // Three Chromes are killed and their profiles removed before the
+        // process dies; on a loaded host that took 1.15 s. 3 s still
+        // fails if the handler waited out a page load (the candidates'
+        // pages never load) or the 30 s DNS timeout.
+        assert_interrupted_within(
+            &got,
+            case["stderr"].as_str().unwrap(),
+            "mid-scan",
+            Duration::from_secs(3),
+        );
         tmp.assert_clean();
     }
 }

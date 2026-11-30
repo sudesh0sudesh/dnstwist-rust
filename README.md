@@ -135,7 +135,8 @@ target/release/dnstwist-rust -p --screenshots /tmp/shots -r -f json example.com
   with an empty body, a failed HTTPS upgrade: the errors chromedriver
   renders) does not end the run: as upstream, the blank or error page is
   the reference, so every `phash` score is a comparison against it.
-  `--debug` prints `reference rendered Chrome's error page: <error>;
+  With the `DEBUG` environment variable set, the CLI prints
+  `reference rendered Chrome's error page: <error>;
   scores compare against it` (library: `phash_reference_debug`, or
   `run`'s `on_debug`).
 - **Chrome error pages.** chromedriver renders (and upstream scores) every
@@ -177,7 +178,8 @@ target/release/dnstwist-rust -p --screenshots /tmp/shots -r -f json example.com
   scale. A blank page (its 32x32 greyscale image has a standard
   deviation below 3) has no meaningful DCT hash, so with `dct` a blank
   candidate gets no `phash`, and a blank reference turns the scores off
-  (`--debug` says `reference is blank; DCT scores are off`). Neither hash
+  (with `DEBUG` set, the CLI prints `reference is blank; DCT scores are
+  off`). Neither hash
   recognises "another page of the same site" (AUC 0.74-0.82): that is
   LSH's job.
 - **LSH: prefer `--lsh tlsh`.** On the same corpus TLSH over upstream's
@@ -323,17 +325,19 @@ has the sorted `rows` and a `report` (`ScanReport`: `timeouts`,
   and `probe_browser` checks Chrome. `Error::Unsupported` is no longer
   returned. `ScanOptions::phash_algorithm` (`PhashAlgorithm::Ahash`, the
   default, or `Dct`) picks the pHash; `PHash::from_png_with`,
-  `PHash::is_blank` and `PHash::score_checked` (no score for a blank DCT
-  image) are the hash itself.
+  `PHash::is_blank` (`None` for upstream's hash, which does not measure
+  blankness) and `PHash::score_checked` (no score for a blank DCT image)
+  are the hash itself.
 - **Reference self-score** (library only, deviation 31). With
   `ScanOptions::phash_reference_self_score`, the pHash reference page is
-  loaded twice in its browser and the two captures are scored against
+  loaded twice in its browser (the second load a warm reload, with the
+  first one's cache and cookies) and the two captures are scored against
   each other: `RunOutput::reference_self_score`, or
   `phash_reference_checked(...)` → `PhashReference { hash, self_score }`
   for your own scans. Below 80, or with a blank reference
-  (`hash.is_blank()`), the row scores are unreliable: the reference
-  changes between renders (an animation, a rotating banner, a slow load)
-  or shows nothing. Off by default: it costs a second load of the
+  (`hash.is_blank() == Some(true)`, measured for DCT hashes only), the
+  row scores are unreliable: the reference changes between renders (an
+  animation, a rotating banner, a slow load) or shows nothing. Off by default: it costs a second load of the
   reference page.
 - `Registration::new(&Tunables, &SuffixList)` (or `new_shared` with an
   `Arc<SuffixList>`) and `fill_registration` add RDAP/WHOIS data to rows

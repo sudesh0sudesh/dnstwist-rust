@@ -441,7 +441,8 @@ pub(crate) enum RefStep<'a> {
     Fetched(&'a ReferencePage),
     /// The pHash reference is being rendered from this URL.
     Rendering(&'a str),
-    /// A debug line (for `on_debug`, or the CLI's `--debug`).
+    /// A debug line (for `on_debug`; the CLI prints it when the `DEBUG`
+    /// environment variable is set, deviation 19).
     Debug(&'a str),
 }
 
