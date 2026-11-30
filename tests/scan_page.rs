@@ -13,7 +13,8 @@ mod support;
 use dnstwist::testing::{BrowserRegistry, TestHooks, phash_from_bits};
 use dnstwist::{
     CancelToken, DnsStatus, LshAlgorithm, PHash, PageReferences, Permutation, ScanCallbacks,
-    ScanOptions, Scanner, Url, lsh_reference, phash_reference, probe_browser,
+    ScanOptions, Scanner, Url, lsh_reference, phash_reference, phash_reference_debug,
+    probe_browser,
 };
 use std::collections::BTreeSet;
 use std::fs;
@@ -290,6 +291,66 @@ fn reference_of_an_empty_error_page_renders() {
     )
     .expect("the reference renders");
     println!("reference of an empty 404: {hash}");
+    assert_eq!(registry.live(), 0);
+}
+
+/// fix-plan Task 2: a reference that ends on Chrome's error document (here
+/// a redirect loop) renders, as under chromedriver (L1516-1530 raise only
+/// when `get()` or `screenshot()` do), and the run continues; the debug
+/// callback names the error.
+#[test]
+fn reference_on_a_rendered_error_page_continues() {
+    let Some(_lock) = chrome() else { return };
+    let before = profiles();
+    let web = FakeHttp::start(|_| {
+        HttpReply::Bytes(
+            b"HTTP/1.1 302 Found\r\nLocation: /loop\r\nContent-Length: 0\r\n\r\n".to_vec(),
+        )
+    });
+    let registry = BrowserRegistry::default();
+    let lines = Mutex::new(Vec::<String>::new());
+    let on_debug = |m: &str| lines.lock().unwrap().push(m.to_string());
+    let hash = phash_reference_debug(
+        &format!("http://{}/loop", web.addr),
+        &reference_options(),
+        &registry,
+        &CancelToken::new(),
+        &on_debug,
+    )
+    .expect("the reference renders");
+    println!("reference of a redirect loop: {hash}");
+    assert_eq!(
+        *lines.lock().unwrap(),
+        [
+            "reference rendered Chrome's error page: net::ERR_TOO_MANY_REDIRECTS; \
+          scores compare against it"
+        ]
+    );
+    assert_eq!(registry.live(), 0);
+    assert_eq!(profiles(), before);
+}
+
+/// A reference that renders its own page gives no such line.
+#[test]
+fn reference_of_a_page_has_no_error_line() {
+    let Some(_lock) = chrome() else { return };
+    let web = web();
+    let registry = BrowserRegistry::default();
+    let lines = Mutex::new(Vec::<String>::new());
+    let on_debug = |m: &str| lines.lock().unwrap().push(m.to_string());
+    phash_reference_debug(
+        &format!("http://{}/", web.addr),
+        &reference_options(),
+        &registry,
+        &CancelToken::new(),
+        &on_debug,
+    )
+    .expect("the reference renders");
+    assert!(
+        lines.lock().unwrap().is_empty(),
+        "{:?}",
+        lines.lock().unwrap()
+    );
     assert_eq!(registry.live(), 0);
 }
 

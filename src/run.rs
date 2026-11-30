@@ -26,7 +26,7 @@ use crate::tld::SuffixList;
 use crate::url::Url;
 use std::fmt;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 
 const LSH_CHOICES: [&str; 2] = ["ssdeep", "tlsh"];
 
@@ -294,7 +294,8 @@ impl Validated {
     /// 1. with `lsh` or `phash`, the proxies in use (when there are any);
     /// 2. with `lsh`: the reference fetch (`lsh_url`, else `domain`) and,
     ///    once fetched, the page; a blank digest leaves LSH off;
-    /// 3. with `phash`: the reference render (`phash_url`, else `domain`).
+    /// 3. with `phash`: the reference render (`phash_url`, else `domain`),
+    ///    then [`RefStep::Debug`] when it rendered Chrome's error page.
     ///
     /// A failed fetch is [`Error::Fetch`], a failed render
     /// [`Error::Browser`]; either one cut short by `cancel` is
@@ -335,14 +336,31 @@ impl Validated {
         if o.phash {
             let url = self.phash_url.as_ref().unwrap_or(&self.url).full_uri(None);
             step(RefStep::Rendering(&url))?;
-            let phash = phash_reference_with(&url, &o.scan, &proxies, &self.registry, cancel)
-                .map_err(|e| {
-                    if cancel.is_cancelled() {
-                        Error::Cancelled
-                    } else {
-                        Error::Browser(e)
-                    }
-                })?;
+            let lines = Mutex::new(Vec::new());
+            let on_debug = |m: &str| {
+                lines
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .push(m.to_string())
+            };
+            let phash = phash_reference_with(
+                &url,
+                &o.scan,
+                &proxies,
+                &self.registry,
+                cancel,
+                Some(&on_debug),
+            )
+            .map_err(|e| {
+                if cancel.is_cancelled() {
+                    Error::Cancelled
+                } else {
+                    Error::Browser(e)
+                }
+            })?;
+            for line in lines.into_inner().unwrap_or_else(|e| e.into_inner()) {
+                step(RefStep::Debug(&line))?;
+            }
             refs.phash = Some(phash);
             // Upstream sets the screenshot directory only with --phash.
             refs.screenshot_dir = given_path(&o.screenshots).map(Path::to_path_buf);
@@ -409,6 +427,8 @@ pub(crate) enum RefStep<'a> {
     Fetched(&'a ReferencePage),
     /// The pHash reference is being rendered from this URL.
     Rendering(&'a str),
+    /// A debug line (for `on_debug`, or the CLI's `--debug`).
+    Debug(&'a str),
 }
 
 fn usage(msg: &str) -> Error {
@@ -690,7 +710,12 @@ pub fn run(o: &Options, cancel: &CancelToken, cb: ScanCallbacks<'_>) -> Result<R
             report: ScanReport::default(),
         });
     }
-    let refs = validated.page_references(o, cancel, &mut |_| Ok::<(), Error>(()))?;
+    let refs = validated.page_references(o, cancel, &mut |step| {
+        if let (RefStep::Debug(m), Some(f)) = (step, cb.on_debug) {
+            f(m);
+        }
+        Ok::<(), Error>(())
+    })?;
     let scanner = validated.run_scanner(o.scan.clone(), refs)?;
     let on_debug = cb.on_debug;
     let report = scanner.scan(&mut rows, cancel, cb);

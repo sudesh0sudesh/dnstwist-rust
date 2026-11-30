@@ -85,7 +85,8 @@ pub use http::{FetchError, FetchErrorKind, FetchOptions, Page, fetch_page};
 pub use lsh::{ssdeep_compare, ssdeep_hash, tlsh_diff, tlsh_hash, tlsh_score};
 pub use options::{ScanOptions, Tunables};
 pub use page::{
-    LshAlgorithm, PageReferences, ReferencePage, lsh_reference, phash_reference, probe_browser,
+    LshAlgorithm, PageReferences, ReferencePage, lsh_reference, phash_reference,
+    phash_reference_debug, probe_browser,
 };
 pub use phash::{PHash, PhashError};
 pub(crate) use registration::fill_registration_debug;

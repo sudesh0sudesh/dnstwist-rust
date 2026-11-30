@@ -234,6 +234,12 @@ impl ScanRun<'_> {
 
         // The pHash and LSH references (L1484-1530), with upstream's lines.
         let refs = validated.page_references(o, cancel, &mut |step| {
+            if let RefStep::Debug(m) = step {
+                if self.debug {
+                    self.debug_line(stderr, m);
+                }
+                return Ok(());
+            }
             if !tty {
                 return Ok(());
             }
@@ -244,6 +250,7 @@ impl ScanRun<'_> {
                     format!("> {} [{}]\n", page.url, kilobytes(page.content_len))
                 }
                 RefStep::Rendering(url) => format!("rendering web page: {url}\n"),
+                RefStep::Debug(_) => return Ok(()),
             };
             self.print(out, &line)
         });

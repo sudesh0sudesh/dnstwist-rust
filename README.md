@@ -93,7 +93,14 @@ target/release/dnstwist-rust -p --screenshots /tmp/shots -r -f json example.com
 - A reference page that cannot be fetched or rendered ends the run with
   upstream's message on stderr and exit 1 (for example `HTTP Error 404:
   Not Found`). A blank or nearly empty reference page silently turns LSH
-  off (no row gets `ssdeep`/`tlsh`), as upstream does.
+  off (no row gets `ssdeep`/`tlsh`), as upstream does. A pHash reference
+  that ends on Chrome's own error page (a redirect loop, an error status
+  with an empty body, a failed HTTPS upgrade: the errors chromedriver
+  renders) does not end the run: as upstream, the blank or error page is
+  the reference, so every `phash` score is a comparison against it.
+  `--debug` prints `reference rendered Chrome's error page: <error>;
+  scores compare against it` (library: `phash_reference_debug`, or
+  `run`'s `on_debug`).
 - Ctrl-C at any point kills every Chrome the run started and removes its
   profile directory before the process dies (in Docker, use `--init` so
   that Chrome's child processes are reaped too; see above).
@@ -184,7 +191,7 @@ settings. `RunOutput` has the sorted `rows` and a `report` (`ScanReport`:
   `FetchError::kind()` gives a stable `FetchErrorKind` (`Timeout`,
   `Connect`, `Tls`, `HttpStatus(code)`, `Protocol`, `Decode`, `TooLarge`,
   `Cancelled`), so callers need not parse the text. For your own scans:
-  `lsh_reference` and `phash_reference` compute the references,
+  `lsh_reference` and `phash_reference` (or `phash_reference_debug`) compute the references,
   `Scanner::with_page_references(PageReferences)` adds the per-row steps,
   and `probe_browser` checks Chrome. `Error::Unsupported` is no longer
   returned.

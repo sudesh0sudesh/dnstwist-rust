@@ -29,7 +29,8 @@ pub use scanner::{
     LshAlgorithm, MAX_WHOIS_AT_ONCE, PHash, Page, PageReferences, PhashError, Progress,
     ReferencePage, Registration, ScanCallbacks, ScanError, ScanOptions, ScanReport, Scanner,
     Tunables, default_geoip_path, fetch_page, fill_registration, lsh_reference, phash_reference,
-    probe_browser, ssdeep_compare, ssdeep_hash, tlsh_diff, tlsh_hash, tlsh_score,
+    phash_reference_debug, probe_browser, ssdeep_compare, ssdeep_hash, tlsh_diff, tlsh_hash,
+    tlsh_score,
 };
 pub use tld::{DomainParts, SuffixList, domain_tld, domain_tld_with};
 pub use url::{Url, UrlError, valid_fqdn};

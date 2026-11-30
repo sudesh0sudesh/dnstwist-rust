@@ -149,6 +149,12 @@ pub(crate) fn lsh_reference_with(
 /// The pHash reference: `url` rendered by a browser of its own, unguarded
 /// (L1516-1530), which is closed afterwards (killed on error or cancel).
 /// `registry` lets a signal handler kill it meanwhile.
+///
+/// A `url` that ends on Chrome's error document (a redirect loop, an
+/// error status with an empty body, a failed HTTPS upgrade: the errors
+/// chromedriver renders, deviation 23) gives that page's hash, as
+/// upstream's does, so every row's score compares against a blank or
+/// error page; [`phash_reference_debug`] reports it.
 pub fn phash_reference(
     url: &str,
     options: &ScanOptions,
@@ -156,20 +162,40 @@ pub fn phash_reference(
     cancel: &CancelToken,
 ) -> Result<PHash, BrowserError> {
     let proxies = Proxies::system(&options.test_hooks);
-    phash_reference_with(url, options, &proxies, registry, cancel)
+    phash_reference_with(url, options, &proxies, registry, cancel, None)
 }
 
-/// [`phash_reference`] with the run's proxy settings, read once.
+/// [`phash_reference`], calling `on_debug` with
+/// `reference rendered Chrome's error page: <errorText>; scores compare
+/// against it` when the reference is Chrome's error document.
+pub fn phash_reference_debug(
+    url: &str,
+    options: &ScanOptions,
+    registry: &BrowserRegistry,
+    cancel: &CancelToken,
+    on_debug: &(dyn Fn(&str) + Sync),
+) -> Result<PHash, BrowserError> {
+    let proxies = Proxies::system(&options.test_hooks);
+    phash_reference_with(url, options, &proxies, registry, cancel, Some(on_debug))
+}
+
+/// [`phash_reference_debug`] with the run's proxy settings, read once.
 pub(crate) fn phash_reference_with(
     url: &str,
     options: &ScanOptions,
     proxies: &Proxies,
     registry: &BrowserRegistry,
     cancel: &CancelToken,
+    on_debug: Debug<'_>,
 ) -> Result<PHash, BrowserError> {
     let cfg = unguarded_config(options, Some(options.useragent.clone()), proxies)?;
     let mut b = Browser::launch(&cfg, registry, cancel)?;
     let png = b.get(url, cancel).and_then(|()| b.screenshot(cancel))?;
+    if let Some(text) = b.last_error_page() {
+        debug(on_debug, || {
+            format!("reference rendered Chrome's error page: {text}; scores compare against it")
+        });
+    }
     b.close_unless(cancel);
     PHash::from_png(&png).map_err(|e| browser::error(e.to_string()))
 }

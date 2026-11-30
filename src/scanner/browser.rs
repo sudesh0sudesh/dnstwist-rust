@@ -798,6 +798,9 @@ pub struct Browser {
     guarded: bool,
     /// The guard's refusal log (`BrowserConfig::refusals`).
     refusals: Option<Arc<RefusalLog>>,
+    /// The `errorText` of the error document the last [`Browser::get`]
+    /// rendered ([`Browser::last_error_page`]).
+    last_error_page: Option<String>,
 }
 
 const _: () = {
@@ -912,6 +915,7 @@ impl Browser {
             main_frame: None,
             guarded: cfg.guard.is_some(),
             refusals: cfg.refusals.clone(),
+            last_error_page: None,
         };
         thread::Builder::new()
             .name("dnstwist-chrome".into())
@@ -1067,6 +1071,14 @@ impl Browser {
         self.pageload_timeout
     }
 
+    /// The `errorText` (such as `net::ERR_TOO_MANY_REDIRECTS`) when the
+    /// last [`get`](Self::get) succeeded on Chrome's error document, which
+    /// is then what is shown (blank, or Chrome's error text); `None` after
+    /// any other `get`, failed or not, and before the first.
+    pub fn last_error_page(&self) -> Option<&str> {
+        self.last_error_page.as_deref()
+    }
+
     /// Navigates the page to `url` and waits for its load (upstream's
     /// `driver.get`, like chromedriver's `normal` page-load strategy).
     ///
@@ -1092,6 +1104,9 @@ impl Browser {
     ///     a missing log fail it;
     ///   - `net::ERR_ABORTED` (a 204 or a download): it returns at once,
     ///     and the page shown stays.
+    ///
+    ///   A rendered error document is recorded in
+    ///   [`last_error_page`](Self::last_error_page).
     ///
     ///   `net::ERR_EMPTY_RESPONSE` (rendered by chromedriver) still fails:
     ///   it is how the guard's refusals of plain `http` reach Chrome.
@@ -1128,6 +1143,7 @@ impl Browser {
     ///   earlier page's renderer) is dropped: navigating starts a new
     ///   renderer (final review M4).
     pub fn get(&mut self, url: &str, cancel: &CancelToken) -> Result<(), BrowserError> {
+        self.last_error_page = None;
         let deadline = Instant::now() + self.pageload_timeout();
         if !self.page_events {
             self.page_request("Page.enable", json!({}), deadline, cancel)?;
@@ -1153,20 +1169,21 @@ impl Browser {
         let nav = log.as_deref().map(RefusalLog::navigation);
         let reply = self.page_request("Page.navigate", json!({ "url": url }), deadline, cancel)?;
         let mut blocked = false;
-        match reply["errorText"].as_str().filter(|t| !t.is_empty()) {
-            None => {}
+        let error_page = match reply["errorText"].as_str().filter(|t| !t.is_empty()) {
+            None => None,
             // Chrome commits its error document, whose load is awaited as
             // any page's.
-            Some(text) if RENDERED_ERRORS.contains(&text) => {}
+            Some(text) if RENDERED_ERRORS.contains(&text) => Some(text.to_string()),
             Some(BLOCKED_BY_CLIENT) => {
                 self.refusal_check(nav.as_ref(), &[url], BLOCKED_BY_CLIENT, deadline, cancel)?;
                 blocked = true;
+                Some(BLOCKED_BY_CLIENT.to_string())
             }
             // A 204 or a download: no new document is committed, so there
             // is no load to wait for; what is shown stays.
             Some(ABORTED) => return Ok(()),
             Some(text) => return Err(error(text)),
-        }
+        };
         self.await_load(&reply, deadline, cancel)?;
         if blocked && self.guarded {
             // The error document's URL: the last hop of a redirect chain,
@@ -1187,6 +1204,7 @@ impl Browser {
                 cancel,
             )?;
         }
+        self.last_error_page = error_page;
         Ok(())
     }
 

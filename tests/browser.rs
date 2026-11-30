@@ -2088,6 +2088,7 @@ fn http_class_errors_render() {
                 b"HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: 5\r\n\
                   Content-Length: 6\r\n\r\nhello!"
             }
+            "/ok" => b"HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: 2\r\n\r\nok",
             _ => b"HTTP/1.1 404 Not Found\r\nContent-Length: 2\r\n\r\nno",
         };
         HttpReply::Bytes(reply.to_vec())
@@ -2122,8 +2123,21 @@ fn http_class_errors_render() {
                 state["text"].as_str().unwrap().contains(text),
                 "{url}: {state}"
             );
+            assert_eq!(
+                b.last_error_page(),
+                Some(format!("net::{text}").as_str()),
+                "{url}"
+            );
             let hash = phash_text(b, &url);
             println!("{url}: pHash {hash}");
         }
+    }
+    // A page that loads clears it.
+    for (b, url) in [
+        (&mut guarded_b, "http://page.test/ok".to_string()),
+        (&mut direct, format!("http://{}/ok", web.addr)),
+    ] {
+        get(b, &url).unwrap_or_else(|e| panic!("{url}: {e}"));
+        assert_eq!(b.last_error_page(), None, "{url}");
     }
 }
