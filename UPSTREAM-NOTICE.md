@@ -29,7 +29,8 @@ retrieval date.
 `MPL-1.1 OR GPL-2.0-only OR LGPL-2.1-or-later`. This project uses it under
 the MPL-1.1 option, so **`src/tld.rs` is licensed under the Mozilla Public
 License 1.1**, not Apache-2.0. Its header carries the MPL-1.1 Exhibit A
-notice. Source: https://github.com/barseghyanartur/tld
+notice. The crate's `license` field in `Cargo.toml` is therefore
+`Apache-2.0 AND MPL-1.1`. Source: https://github.com/barseghyanartur/tld
 The MPL-1.1 text is at https://www.mozilla.org/en-US/MPL/1.1/.
 
 ## Public Suffix List

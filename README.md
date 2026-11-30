@@ -585,7 +585,8 @@ cargo build --example phash
 
 ## Licence
 
-Apache-2.0, see `LICENSE`, with two exceptions:
+`Apache-2.0 AND MPL-1.1` (the `license` field in `Cargo.toml`): Apache-2.0,
+see `LICENSE`, with two exceptions:
 
 - `src/tld.rs` is a port of the Python `tld` package and is licensed under
   the Mozilla Public License 1.1 (one of `tld`'s license options); its
