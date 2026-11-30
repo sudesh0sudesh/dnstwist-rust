@@ -168,9 +168,21 @@ const fn opt(
 
 /// Not upstream's: hidden from help, exact match only.
 const fn hidden(dest: Dest, long: &'static str, kind: Kind, metavar: Option<&'static str>) -> Opt {
+    port(dest, long, kind, metavar, None)
+}
+
+/// Not upstream's: exact match only. With `help`, it is listed in
+/// `--help` (deviation 28), except under `--strict-parity`.
+const fn port(
+    dest: Dest,
+    long: &'static str,
+    kind: Kind,
+    metavar: Option<&'static str>,
+    help: Option<&'static str>,
+) -> Opt {
     Opt {
         abbrev: false,
-        ..opt(dest, None, long, kind, metavar, None)
+        ..opt(dest, None, long, kind, metavar, help)
     }
 }
 
@@ -226,7 +238,8 @@ const OPTS: [Opt; 30] = [
     hidden(Dest::DnsOutageBudget, "--dns-outage-budget", Kind::Float, Some("SECONDS")),
     hidden(Dest::AllowPrivateTargets, "--allow-private-targets", Kind::Flag, None),
     hidden(Dest::Chrome, "--chrome", Kind::Value, Some("PATH")),
-    hidden(Dest::HomoglyphMode, "--homoglyph-mode", Kind::Value, Some("MODE")),
+    port(Dest::HomoglyphMode, "--homoglyph-mode", Kind::Value, Some("{normal,fast}"),
+        Some("Homoglyph mode (default: normal); fast is quicker but can miss registered domains")),
 ];
 
 const DESCRIPTION: &str = "Domain name permutation engine for detecting homograph phishing attacks, \
@@ -652,9 +665,8 @@ fn take_action(o: &Opt, values: Vec<String>, ns: &mut Args) -> Result<bool, Stri
                 Dest::Format => ns.format = v,
                 Dest::Useragent => ns.useragent = v,
                 Dest::HomoglyphMode => {
-                    // argparse's `choices` check and message. Hidden from
-                    // `--help`, which stays upstream's: fast mode can miss
-                    // registered domains (see `HomoglyphMode::Fast`).
+                    // argparse's `choices` check and message. Fast mode
+                    // can miss registered domains (see `HomoglyphMode::Fast`).
                     ns.homoglyph_mode = v.parse().map_err(|_| {
                         arg_error(
                             o,
@@ -876,8 +888,25 @@ pub fn version_text(columns: usize) -> String {
     ))
 }
 
-/// `parser.format_help()` for upstream's parser.
+/// `parser.format_help()` for the port's parser: upstream's help plus the
+/// port options that have help (`--homoglyph-mode`, deviation 28).
 pub fn help_text(argv0: &str, columns: usize, platform: &str, threads: usize) -> String {
+    format_help(argv0, columns, platform, threads, true)
+}
+
+/// `parser.format_help()` for upstream's parser, byte for byte: what
+/// `--help` prints under `--strict-parity`.
+pub fn upstream_help_text(argv0: &str, columns: usize, platform: &str, threads: usize) -> String {
+    format_help(argv0, columns, platform, threads, false)
+}
+
+fn format_help(
+    argv0: &str,
+    columns: usize,
+    platform: &str,
+    threads: usize,
+    port_options: bool,
+) -> String {
     let (width, max_help_position) = widths(columns);
     let indent = 2;
     let useragent = default_useragent(platform);
@@ -889,6 +918,8 @@ pub fn help_text(argv0: &str, columns: usize, platform: &str, threads: usize) ->
     )];
     let optional: Vec<(String, String)> = OPTS
         .iter()
+        // Only the port's options refuse abbreviations.
+        .filter(|o| port_options || o.abbrev)
         .filter_map(|o| {
             let help = o.help?;
             let default = match o.dest {

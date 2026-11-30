@@ -55,7 +55,8 @@ list for the run (deviation 14). It is hidden from `--help`, as are
 20), `--allow-private-targets` (deviation 21) and `--chrome PATH`
 (deviation 23).
 
-`--homoglyph-mode fast` (deviation 28, also hidden from `--help`) cuts the
+`--homoglyph-mode fast` (deviation 28, listed in `--help` with that
+warning) cuts the
 homoglyph fuzzer's second pass to results with at most one non-ASCII
 character: about 4 to 5 times fewer homoglyph rows (github.com: 531
 instead of 2,293). **Fast mode can miss registered domains**: on the
@@ -580,8 +581,10 @@ use the `ScanCallbacks` methods).
     `HomoglyphMode::Fast`) keeps a homoglyph second-pass result only when
     it has at most one non-ASCII character; first-pass results are all
     kept. It can miss registered domains. The default, `normal`, is
-    upstream's output; the option is hidden from `--help`, which stays
-    upstream's.
+    upstream's output. Unlike the other port options it is listed in
+    `--help` (the only help deviation), with the warning that fast mode
+    can miss registered domains; with `--strict-parity` on the command
+    line, `--help` prints upstream's help byte for byte.
 
 The full text of each deviation is in the design spec
 (`docs/superpowers/specs/2026-11-29-pure-port-rebuild-design.md`).

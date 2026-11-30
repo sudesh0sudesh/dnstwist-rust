@@ -286,7 +286,9 @@ Argument handling reproduces upstream's argparse behaviour (L1255-1464):
   argv, prints the bold header line followed by argparse-formatted help,
   and exits 0. The help text is reproduced byte for byte, including the
   machine-dependent default User-Agent (`(<platform> <bits>-bit)`) and
-  thread count.
+  thread count, except for one added entry, `--homoglyph-mode`
+  (deviation 28); with `--strict-parity` in argv it is upstream's byte for
+  byte.
 - **Unique long-option prefixes are accepted,** as with argparse
   `allow_abbrev`, for example `--reg --form list`.
 - **`--lsh`** takes an optional value with choices `ssdeep`/`tlsh`,
@@ -1288,12 +1290,22 @@ Kept short and listed in the README:
       data, 7 of 489 registered rows, all microsoft lookalikes with two or
       more diacritics. The ASCII-only cut (lose 13) was rejected, as was a
       new fuzzer name (it would change the fuzzer column).
-    - **CLI.** Hidden from `--help`, which stays upstream's byte for byte,
-      and matched exactly (no abbreviation), like the other port options.
-      A bad value gets argparse's choices error: `argument
+    - **CLI.** Matched exactly (no abbreviation), like the other port
+      options. A bad value gets argparse's choices error: `argument
       --homoglyph-mode: invalid choice: 'x' (choose from normal, fast)`.
-      The warning that fast mode loses results is in the README, the
-      `HomoglyphMode::Fast` docs and this entry.
+    - **Help deviation.** Unlike the other port options, it is listed in
+      `--help`, last, as argparse would render `choices`:
+      `--homoglyph-mode {normal,fast}` / `Homoglyph mode (default:
+      normal); fast is quicker but can miss registered domains` (U-D4,
+      algorithm review item 7). The entry is longer than the action
+      column, so it sits on its own line and the help column does not
+      move: removing the entry gives upstream's help byte for byte at
+      every width (tests/golden_homoglyph_fast.rs). Strict parity: with
+      `--strict-parity` anywhere in argv (exact match, as for every port
+      option), `--help` prints upstream's help byte for byte. The golden
+      help fixtures (`tests/golden/cli/help*.json`, `h*.json`) are
+      compared against that upstream text. The warning is also in the
+      README and the `HomoglyphMode::Fast` docs.
     - **Parity.** `--strict-parity` does not change it; the user picks.
       Rows are pinned against `tools/reference/homoglyph_fast.py`, upstream's
       `_homoglyph` with the cut, run through upstream's `generate`

@@ -13,7 +13,10 @@ pub mod args;
 mod scan;
 mod signals;
 
-pub use args::{Args, Parsed, default_threads, default_useragent, help_text, python_platform};
+pub use args::{
+    Args, Parsed, default_threads, default_useragent, help_text, python_platform,
+    upstream_help_text,
+};
 
 use crate::format::Format;
 use crate::fuzzer::Permutation;
@@ -361,7 +364,14 @@ fn run_inner(
         } else {
             ("", "")
         };
-        let text = help_text(
+        // Port options are exact-match only, so a raw scan finds
+        // `--strict-parity` as the parser would.
+        let format = if raw.iter().any(|a| a == "--strict-parity") {
+            upstream_help_text
+        } else {
+            help_text
+        };
+        let text = format(
             argv0,
             columns(env, stdout_is_tty),
             python_platform(),

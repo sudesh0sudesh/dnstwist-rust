@@ -11,6 +11,7 @@
 
 mod support;
 
+use dnstwist::cli::{help_text, upstream_help_text};
 use dnstwist::fuzzer::Fuzzer;
 use dnstwist::{CancelToken, HomoglyphMode, Options, ScanCallbacks, run};
 use sha2::{Digest, Sha256};
@@ -212,13 +213,54 @@ fn cli_rejects_bad_mode_and_abbreviations() {
     );
 }
 
-/// The option is hidden from `--help`, whose text stays upstream's byte
-/// for byte; the warning lives in the library docs and the README.
+/// The option is listed in `--help` with its warning (U-D4); removing
+/// its entry gives upstream's help byte for byte, at every width, and
+/// `--strict-parity` prints upstream's help.
 #[test]
-fn help_is_unchanged() {
+fn help_lists_the_option_with_its_warning() {
+    for cols in [60usize, 80, 120] {
+        let port = help_text("dnstwist", cols, "darwin", 16);
+        let upstream = upstream_help_text("dnstwist", cols, "darwin", 16);
+        assert!(!upstream.contains("homoglyph-mode"));
+        let entry: String = {
+            let lines: Vec<&str> = port.lines().collect();
+            let start = lines
+                .iter()
+                .position(|l| l.trim_start().starts_with("--homoglyph-mode"))
+                .unwrap();
+            let end = lines[start + 1..]
+                .iter()
+                .position(|l| !l.starts_with("    "))
+                .map_or(lines.len(), |n| start + 1 + n);
+            lines[start..end].iter().map(|l| format!("{l}\n")).collect()
+        };
+        assert_eq!(port.replacen(&entry, "", 1), upstream, "cols {cols}");
+        let flat = entry.split_whitespace().collect::<Vec<_>>().join(" ");
+        assert_eq!(
+            flat,
+            "--homoglyph-mode {normal,fast} Homoglyph mode (default: normal); fast is quicker \
+             but can miss registered domains",
+            "cols {cols}"
+        );
+    }
     let (out, _, exit) = run_cli(&["--help"]);
     assert_eq!(exit, 0);
-    assert!(!out.contains("homoglyph-mode"));
+    assert!(out.contains("--homoglyph-mode {normal,fast}"));
+    assert!(out.contains("can miss registered"));
+    for args in [
+        &["--strict-parity", "--help"][..],
+        &["-h", "--strict-parity"],
+    ] {
+        let (out, _, exit) = run_cli(args);
+        assert_eq!(exit, 0);
+        assert!(out.ends_with(&upstream_help_text(
+            "dnstwist",
+            80,
+            dnstwist::cli::python_platform(),
+            dnstwist::cli::default_threads()
+        )));
+        assert!(!out.contains("homoglyph"));
+    }
 }
 
 #[test]

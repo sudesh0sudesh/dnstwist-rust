@@ -2,7 +2,7 @@
 
 mod support;
 
-use dnstwist::cli::{default_threads, help_text, python_platform, run};
+use dnstwist::cli::{default_threads, help_text, python_platform, run, upstream_help_text};
 use dnstwist::format::Format;
 use dnstwist::fuzzer::Fuzzer;
 use dnstwist::tld::SuffixList;
@@ -73,9 +73,11 @@ fn cli_matches_python() {
         let mut problems = Vec::new();
         if want_out.starts_with(HEADER) {
             // Help depends on the machine; compare through help_text.
+            // The fixture is upstream's help; the port's adds
+            // `--homoglyph-mode` (deviation 28, golden_homoglyph_fast.rs).
             let cols: usize = env["COLUMNS"].parse().unwrap();
             let machine = &case["machine"];
-            let recorded = help_text(
+            let recorded = upstream_help_text(
                 "dnstwist",
                 cols,
                 machine["platform"].as_str().unwrap(),
