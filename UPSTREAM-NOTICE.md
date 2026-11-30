@@ -1,5 +1,21 @@
 # Upstream attribution and third-party notices
 
+The crate's `license` field in `Cargo.toml` names every licence below that
+covers code or data in it:
+
+    Apache-2.0 AND MPL-1.1 AND MPL-2.0 AND BSD-3-Clause AND PSF-2.0 AND Unicode-3.0 AND ISC AND MIT-CMU
+
+- `Apache-2.0`: this project's own code, and what derives from dnstwist and
+  ppdeep;
+- `MPL-1.1`: `src/tld.rs` (Python `tld`);
+- `MPL-2.0`: `src/tld/effective_tld_names.dat.txt` (the Public Suffix List,
+  embedded with `include_str!`);
+- `BSD-3-Clause`: `src/idna/` and `tools/gen_idna_tables.py` (Python `idna`);
+- `PSF-2.0`: the CPython ports listed under CPython;
+- `Unicode-3.0`: the Unicode-derived tables;
+- `ISC`: the dnspython ports;
+- `MIT-CMU`: the Pillow ports in `src/scanner/phash.rs`.
+
 ## dnstwist
 
 The behavior, reference data and golden fixtures derive from
@@ -29,8 +45,7 @@ retrieval date.
 `MPL-1.1 OR GPL-2.0-only OR LGPL-2.1-or-later`. This project uses it under
 the MPL-1.1 option, so **`src/tld.rs` is licensed under the Mozilla Public
 License 1.1**, not Apache-2.0. Its header carries the MPL-1.1 Exhibit A
-notice. The crate's `license` field in `Cargo.toml` is therefore
-`Apache-2.0 AND MPL-1.1`. Source: https://github.com/barseghyanartur/tld
+notice. Source: https://github.com/barseghyanartur/tld
 The MPL-1.1 text is at https://www.mozilla.org/en-US/MPL/1.1/.
 
 ## Public Suffix List
@@ -100,6 +115,20 @@ Summary of changes (PSF License clause 3):
   `UrlOpener` patterns.
 - `src/py.rs` reimplements the `str.strip()`, `str.splitlines()` and
   `OSError.strerror` behaviour the port depends on.
+- `src/scanner/proxy.rs` ports `urllib.request`'s `getproxies()`,
+  `getproxies_environment()`, `proxy_bypass()` and the macOS
+  `_proxy_bypass_macosx_sysconf()`.
+- `src/scanner/http/response.rs` ports `http.client.HTTPResponse` (status
+  line, headers under `email.parser`'s compat32 rules, body framing, limits
+  and exception texts); `src/scanner/http/client.rs` ports the
+  `urllib.request.urlopen` exchange (`Request`, `AbstractHTTPHandler`,
+  `ProxyHandler`, `http.client.HTTPConnection`/`HTTPSConnection`), and
+  `src/scanner/http.rs` the opener's redirect and error handlers.
+- `src/scanner/http/gzip.rs` ports `gzip.decompress`.
+- `src/url.rs` ports the parts of `urllib.parse.urlparse` (and
+  `_checknetloc`) that upstream's `UrlParser` relies on.
+- `src/scanner/registration/strptime.rs` ports `_strptime` (the regex it
+  builds per format and its group conversion) for `datetime.strptime`.
 
 ```
 PYTHON SOFTWARE FOUNDATION LICENSE VERSION 2

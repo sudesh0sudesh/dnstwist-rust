@@ -592,14 +592,26 @@ cargo build --example phash
 
 ## Licence
 
-`Apache-2.0 AND MPL-1.1` (the `license` field in `Cargo.toml`): Apache-2.0,
-see `LICENSE`, with two exceptions:
+The `license` field in `Cargo.toml` is:
+
+    Apache-2.0 AND MPL-1.1 AND MPL-2.0 AND BSD-3-Clause AND PSF-2.0 AND Unicode-3.0 AND ISC AND MIT-CMU
+
+Apache-2.0 (see `LICENSE`) covers this project's own code and what derives
+from dnstwist and ppdeep, with these exceptions:
 
 - `src/tld.rs` is a port of the Python `tld` package and is licensed under
   the Mozilla Public License 1.1 (one of `tld`'s license options); its
   header carries the MPL-1.1 notice.
 - `src/tld/effective_tld_names.dat.txt`, the embedded Public Suffix List,
   is under the Mozilla Public License 2.0.
+- `src/idna/` ports Python `idna` (BSD-3-Clause).
+- The CPython ports (`urllib.request` proxies, `http.client`, `gzip`,
+  `urllib.parse`, `_strptime`, `str` and `re` behaviour) are under the
+  Python Software Foundation License 2.0.
+- The Unicode-derived tables are under the Unicode License v3.
+- The dnspython ports (the resolver, RRset merging and rendering) are under
+  the ISC License.
+- The Pillow ports in `src/scanner/phash.rs` are under the MIT-CMU License.
 
 Third-party notices, including the Python Software Foundation License for
 the CPython-derived code and the Unicode License for the Unicode-derived

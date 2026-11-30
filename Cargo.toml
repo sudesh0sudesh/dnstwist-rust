@@ -3,7 +3,7 @@ name = "dnstwist-rust"
 version = "0.1.0"
 edition = "2024"
 rust-version = "1.89"
-license = "Apache-2.0 AND MPL-1.1"
+license = "Apache-2.0 AND MPL-1.1 AND MPL-2.0 AND BSD-3-Clause AND PSF-2.0 AND Unicode-3.0 AND ISC AND MIT-CMU"
 publish = false
 
 [lib]
