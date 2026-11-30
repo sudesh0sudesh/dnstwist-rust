@@ -1,0 +1,186 @@
+[
+ {
+  "domain": "dforensics.org",
+  "normal": {
+   "homoglyph": {
+    "count": 5755,
+    "sha256": "b55e07912d92bd5f12e931040cec7c9928b20a2d666a50c2cd40b735f0177959"
+   },
+   "all": {
+    "count": 6038,
+    "sha256": "7f3ad65c1210c3ac55a91fdccd6eeb7151d6462cbb93a30a2643c8dcb24d5a34"
+   }
+  },
+  "fast": {
+   "homoglyph": {
+    "count": 1146,
+    "sha256": "d33850a105c99b77907f8c1235b0cc54e865968e3da26145e655a395834bc485"
+   },
+   "all": {
+    "count": 1429,
+    "sha256": "7b3d83021b58c8b1a1da427f5bf9c114b8237372ace62c582d7f323c491bc0b4"
+   }
+  }
+ },
+ {
+  "domain": "dfir.report",
+  "normal": {
+   "homoglyph": {
+    "count": 784,
+    "sha256": "709548bb3c5c2798083442a96358f616c2282007d3d9b50cf62da36e613c1e23"
+   },
+   "all": {
+    "count": 909,
+    "sha256": "4ccd9431da38d2f8f3fdf6b3b45c705fb54567a7cd46d9c7cf36c7eee903c936"
+   }
+  },
+  "fast": {
+   "homoglyph": {
+    "count": 239,
+    "sha256": "1557ae05c4fdb7b3b77238344f4e36ea389bfbe11a33b99124887c528009f598"
+   },
+   "all": {
+    "count": 364,
+    "sha256": "dbb2647cc02cb3d5344d58363d44df26aa9b2fe3059f77bc295516b8a3aa230f"
+   }
+  }
+ },
+ {
+  "domain": "pentestpeople.com",
+  "normal": {
+   "homoglyph": {
+    "count": 7288,
+    "sha256": "601e252849299b280e9f4a8f57cc84ee78ae5bb91cc74b5ad628cc9cdee2adcd"
+   },
+   "all": {
+    "count": 7644,
+    "sha256": "4f40d455e1c50eafde27f3aeee36a4934a977555001bd689c51009ce2840228b"
+   }
+  },
+  "fast": {
+   "homoglyph": {
+    "count": 1172,
+    "sha256": "cb6acb6eeed9004acb02e7c08350e0ee497c305cedd63ea6b053226cb78cbd58"
+   },
+   "all": {
+    "count": 1528,
+    "sha256": "38fd00e31778a5d0b996ae25015096474843885ebe69d494ca5b6eb14605bc05"
+   }
+  }
+ },
+ {
+  "domain": "worknest.com",
+  "normal": {
+   "homoglyph": {
+    "count": 3510,
+    "sha256": "57a8d6a20316ccb8b640fdf56206203b3235058c0fb61d205a5a06a2df151f50"
+   },
+   "all": {
+    "count": 3744,
+    "sha256": "5b68387134f00c7eced4ee37cee1b01db495ff2faff86016a6f9e6d8395753c8"
+   }
+  },
+  "fast": {
+   "homoglyph": {
+    "count": 589,
+    "sha256": "655f4ffde2fca06fc76450cdd4316ebe7ece12e3f2eb5edc1811bc3c2bcd1248"
+   },
+   "all": {
+    "count": 823,
+    "sha256": "af03adedc56ed8263725e16b9cb3cdb9666bb51ca30c9805b2357a21e7b86a29"
+   }
+  }
+ },
+ {
+  "domain": "github.com",
+  "normal": {
+   "homoglyph": {
+    "count": 2293,
+    "sha256": "0020bfcd0bffa61e217ad8fd286d94b1a25b37299a470655a381fe770674e811"
+   },
+   "all": {
+    "count": 2482,
+    "sha256": "d91b747b13fe1b7f9a756f9b19dc9a4c775cd446915994c43065e034a1f0c109"
+   }
+  },
+  "fast": {
+   "homoglyph": {
+    "count": 531,
+    "sha256": "4d6cfb55f5b08c652a16a20dab7c0201ad1501a3edacf04f9954d7554f885b7e"
+   },
+   "all": {
+    "count": 720,
+    "sha256": "885026a97168bf2228eea512eb867f652fba584e450c7df6ec88f42b205f2b0f"
+   }
+  }
+ },
+ {
+  "domain": "microsoft.com",
+  "normal": {
+   "homoglyph": {
+    "count": 4094,
+    "sha256": "7160a18149957d9bc0bc7ad7a6b14bdc2f248c8dc3d71193f220c49bcf5b6c02"
+   },
+   "all": {
+    "count": 4353,
+    "sha256": "92dc3e19fe58b9debf53f40bfcf209708384e1e8b40374d40ca2bd0b5942e18e"
+   }
+  },
+  "fast": {
+   "homoglyph": {
+    "count": 812,
+    "sha256": "6a27ffbf04cb82d84e12d9b9cb4151879dc2acd8287e5cc0cf9af851b127ed81"
+   },
+   "all": {
+    "count": 1071,
+    "sha256": "ef46981f6fb4c54268446a9141437a935f1ccb2b94fc117d0382ed9bbcad5a96"
+   }
+  }
+ },
+ {
+  "domain": "x.y.example.com",
+  "normal": {
+   "homoglyph": {
+    "count": 1788,
+    "sha256": "145d0ac12054b3ea7f37cfe222af184167e8f38714cbd13019a037d1b2bc02a7"
+   },
+   "all": {
+    "count": 1980,
+    "sha256": "a97ea11e40ff47a6c27355edb65329a425f09176484c79ee23b7f15a1e19fe2f"
+   }
+  },
+  "fast": {
+   "homoglyph": {
+    "count": 512,
+    "sha256": "3559872fd2eda39bfdc599ab1823c2da1b9820bb8adc35d5c559410658136677"
+   },
+   "all": {
+    "count": 704,
+    "sha256": "2b90219e2f74a5cf40a53858275b454f100808076a6f0ae5900b1d66b3f0cccb"
+   }
+  }
+ },
+ {
+  "domain": "xn--caf-dma.example.com",
+  "normal": {
+   "homoglyph": {
+    "count": 1788,
+    "sha256": "3176e37266896f428ab81958c39be67d54f7ac605402bccea3cbb9df5021d299"
+   },
+   "all": {
+    "count": 1978,
+    "sha256": "7d790fe35e5f977d5f2f6203ff32b32f49d4aeda9b0f6a0f55db6159ef1a5402"
+   }
+  },
+  "fast": {
+   "homoglyph": {
+    "count": 512,
+    "sha256": "885d1de5f2d9d14bc14b2ea64c18fc5deff8133d5dcf17d47c7ae83001745edb"
+   },
+   "all": {
+    "count": 702,
+    "sha256": "1ba257cf7ca4e58b20016a9abb02aa2ca24aec57084103f8c5f875d5ac81c433"
+   }
+  }
+ }
+]

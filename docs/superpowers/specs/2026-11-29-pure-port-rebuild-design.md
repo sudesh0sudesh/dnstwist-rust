@@ -1268,6 +1268,37 @@ Kept short and listed in the README:
       `--strict-parity` they still run when named. The golden rows come
       from `tools/reference/optin_fuzzers.py`, an oracle built on
       upstream's own edit methods.
+28. **Homoglyph fast mode** (Plan 4, Task A3; user decision U-D4;
+    algorithm review item 7). `--homoglyph-mode {normal,fast}`, the
+    library's `HomoglyphMode` (`Options::homoglyph_mode`,
+    `Fuzzer::set_homoglyph_mode`).
+    - **Default.** `normal`: upstream's `_homoglyph`, unchanged. Default
+      `-f list` output is upstream's byte for byte
+      (tests/golden_homoglyph_fast.rs checks it with no flag and with
+      `--homoglyph-mode normal`).
+    - **`fast`.** Upstream substitutes glyphs over the label (first pass),
+      then over every first-pass result (second pass). Fast keeps every
+      first-pass result and a second-pass result only when it has at most
+      one non-ASCII character. Glyph keys are all ASCII, so a substitution
+      never removes a non-ASCII character; a first-pass result with two
+      already is not expanded. About 76 % fewer homoglyph rows on the
+      reference domains (github.com 2,293 to 531, microsoft.com 4,094 to
+      812, dforensics.org 5,755 to 1,146).
+    - **Cost.** It can miss registered domains: on the algorithm review's
+      data, 7 of 489 registered rows, all microsoft lookalikes with two or
+      more diacritics. The ASCII-only cut (lose 13) was rejected, as was a
+      new fuzzer name (it would change the fuzzer column).
+    - **CLI.** Hidden from `--help`, which stays upstream's byte for byte,
+      and matched exactly (no abbreviation), like the other port options.
+      A bad value gets argparse's choices error: `argument
+      --homoglyph-mode: invalid choice: 'x' (choose from normal, fast)`.
+      The warning that fast mode loses results is in the README, the
+      `HomoglyphMode::Fast` docs and this entry.
+    - **Parity.** `--strict-parity` does not change it; the user picks.
+      Rows are pinned against `tools/reference/homoglyph_fast.py`, upstream's
+      `_homoglyph` with the cut, run through upstream's `generate`
+      (count and SHA-256 per reference domain, for `--fuzzers homoglyph`
+      and all fuzzers, in both modes).
 
 **Plan 3 status (LSH and pHash): complete.** `--lsh` (ssdeep, TLSH),
 `--lsh-url`, `-p/--phash`, `--phash-url` and `--screenshots` work in the

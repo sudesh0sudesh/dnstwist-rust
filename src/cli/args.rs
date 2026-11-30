@@ -7,6 +7,7 @@
 //! alternately, left to right, so errors surface in argparse's order.
 
 use crate::VERSION;
+use crate::fuzzer::HomoglyphMode;
 use crate::py::{py_float, py_int, py_repr, strip as py_strip};
 use crate::run::lsh_choice_error;
 
@@ -51,6 +52,8 @@ pub struct Args {
     /// Hidden `--chrome PATH` (deviation 23): the Chrome or Chromium
     /// binary for pHash, instead of the standard locations.
     pub chrome: Option<String>,
+    /// Hidden `--homoglyph-mode {normal,fast}` (deviation 28).
+    pub homoglyph_mode: HomoglyphMode,
 }
 
 /// What a successful parse asks for.
@@ -126,6 +129,7 @@ enum Dest {
     DnsOutageBudget,
     AllowPrivateTargets,
     Chrome,
+    HomoglyphMode,
 }
 
 struct Opt {
@@ -137,8 +141,8 @@ struct Opt {
     /// `None` is `argparse.SUPPRESS`. `%(default)s` is substituted.
     help: Option<&'static str>,
     /// The options that are not upstream's (`--psl-file`, deviation 14,
-    /// and the hidden health, SSRF and Chrome flags, deviations 20, 21
-    /// and 23) refuse
+    /// the hidden health, SSRF and Chrome flags, deviations 20, 21
+    /// and 23, and `--homoglyph-mode`, deviation 28) refuse
     /// abbreviations, so every upstream command line keeps its meaning.
     abbrev: bool,
 }
@@ -172,7 +176,7 @@ const fn hidden(dest: Dest, long: &'static str, kind: Kind, metavar: Option<&'st
 
 /// Upstream L1259-1286, in order, then the port's hidden options.
 #[rustfmt::skip]
-const OPTS: [Opt; 29] = [
+const OPTS: [Opt; 30] = [
     opt(Dest::All, Some("-a"), "--all", Kind::Flag, None,
         Some("Print all DNS records instead of the first ones")),
     opt(Dest::Banners, Some("-b"), "--banners", Kind::Flag, None,
@@ -222,6 +226,7 @@ const OPTS: [Opt; 29] = [
     hidden(Dest::DnsOutageBudget, "--dns-outage-budget", Kind::Float, Some("SECONDS")),
     hidden(Dest::AllowPrivateTargets, "--allow-private-targets", Kind::Flag, None),
     hidden(Dest::Chrome, "--chrome", Kind::Value, Some("PATH")),
+    hidden(Dest::HomoglyphMode, "--homoglyph-mode", Kind::Value, Some("MODE")),
 ];
 
 const DESCRIPTION: &str = "Domain name permutation engine for detecting homograph phishing attacks, \
@@ -398,6 +403,7 @@ pub fn parse(args: &[String], threads: i64, useragent: &str) -> Result<Parsed, S
         dns_outage_budget: None,
         allow_private_targets: false,
         chrome: None,
+        homoglyph_mode: HomoglyphMode::Normal,
     };
 
     // Classify: 'O' option, 'A' argument, '-' for the first `--`.
@@ -645,6 +651,17 @@ fn take_action(o: &Opt, values: Vec<String>, ns: &mut Args) -> Result<bool, Stri
             match o.dest {
                 Dest::Format => ns.format = v,
                 Dest::Useragent => ns.useragent = v,
+                Dest::HomoglyphMode => {
+                    // argparse's `choices` check and message. Hidden from
+                    // `--help`, which stays upstream's: fast mode can miss
+                    // registered domains (see `HomoglyphMode::Fast`).
+                    ns.homoglyph_mode = v.parse().map_err(|_| {
+                        arg_error(
+                            o,
+                            &format!("invalid choice: {} (choose from normal, fast)", py_repr(&v)),
+                        )
+                    })?;
+                }
                 d => {
                     *match d {
                         Dest::Dictionary => &mut ns.dictionary,

@@ -11,6 +11,7 @@ use crate::idna;
 use crate::tld::{SuffixList, domain_tld_with};
 use crate::url::valid_fqdn;
 use fxhash::{FxHashMap, FxHashSet};
+use std::fmt;
 
 pub use input::{
     InputError, NotUtf8, parse_dictionary, parse_tld_dictionary, read_dictionary,
@@ -75,6 +76,69 @@ pub const ALL_FUZZERS: [&str; 17] = [
 ///   `github-com.net` and `githubcom.org`).
 pub const OPT_IN_FUZZERS: [&str; 2] = ["tld-typo", "brand-tld"];
 
+/// How much of upstream's homoglyph output [`Fuzzer::generate`] keeps
+/// (Plan 4, user decision U-D4, deviation 28; CLI `--homoglyph-mode`).
+///
+/// Upstream substitutes glyphs in two passes: once over the label, then
+/// again over every first-pass result.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+#[non_exhaustive]
+pub enum HomoglyphMode {
+    /// Upstream's output, unchanged (the default).
+    #[default]
+    Normal,
+    /// Keep a second-pass result only when it has at most one non-ASCII
+    /// character; first-pass results are all kept. About 4 to 5 times
+    /// fewer homoglyph rows (github.com: 531 instead of 2,293).
+    ///
+    /// **This mode can miss registered domains.** On the algorithm
+    /// review's data it lost 7 of 489 registered lookalikes, all with two
+    /// or more diacritics. Use it for triage and large batches, not to
+    /// monitor a high-value brand.
+    Fast,
+}
+
+impl HomoglyphMode {
+    /// The CLI name: `normal` or `fast`.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            HomoglyphMode::Normal => "normal",
+            HomoglyphMode::Fast => "fast",
+        }
+    }
+}
+
+impl fmt::Display for HomoglyphMode {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+/// A name other than `normal` or `fast` (case-sensitive, as argparse's
+/// `choices` are).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UnknownHomoglyphMode;
+
+impl fmt::Display for UnknownHomoglyphMode {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("homoglyph mode must be normal or fast")
+    }
+}
+
+impl std::error::Error for UnknownHomoglyphMode {}
+
+impl std::str::FromStr for HomoglyphMode {
+    type Err = UnknownHomoglyphMode;
+
+    fn from_str(s: &str) -> Result<HomoglyphMode, UnknownHomoglyphMode> {
+        match s {
+            "normal" => Ok(HomoglyphMode::Normal),
+            "fast" => Ok(HomoglyphMode::Fast),
+            _ => Err(UnknownHomoglyphMode),
+        }
+    }
+}
+
 /// Why a [`Fuzzer`] could not be built.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
@@ -107,6 +171,7 @@ pub struct Fuzzer {
     tld_dictionary: Vec<String>,
     /// `tld-typo`'s suffixes, worked out while the suffix list is at hand.
     tld_typos: Vec<String>,
+    homoglyph_mode: HomoglyphMode,
     domains: Vec<Permutation>,
 }
 
@@ -402,8 +467,21 @@ impl Fuzzer {
             dictionary: dictionary.to_vec(),
             tld_dictionary: tld_dictionary.to_vec(),
             tld_typos,
+            homoglyph_mode: HomoglyphMode::Normal,
             domains: Vec::new(),
         })
+    }
+
+    /// Set the homoglyph fuzzer's mode for later [`Fuzzer::generate`]
+    /// calls; [`HomoglyphMode::Normal`] (upstream's output) until set.
+    /// [`HomoglyphMode::Fast`] can miss registered domains.
+    pub fn set_homoglyph_mode(&mut self, mode: HomoglyphMode) {
+        self.homoglyph_mode = mode;
+    }
+
+    /// The homoglyph fuzzer's mode.
+    pub fn homoglyph_mode(&self) -> HomoglyphMode {
+        self.homoglyph_mode
     }
 
     /// Edited labels for one fuzzer name.
@@ -413,7 +491,11 @@ impl Fuzzer {
             "addition" => edits::addition(&d),
             "bitsquatting" => edits::bitsquatting(&d),
             "cyrillic" => edits::cyrillic(&d),
-            "homoglyph" => homoglyph::homoglyph(&self.domain, &self.tld),
+            "homoglyph" => homoglyph::homoglyph(
+                &self.domain,
+                &self.tld,
+                self.homoglyph_mode == HomoglyphMode::Fast,
+            ),
             "hyphenation" => edits::hyphenation(&d),
             "insertion" => edits::insertion(&d),
             "omission" => edits::omission(&d),

@@ -16,9 +16,9 @@ pub mod url;
 
 pub use format::{CliStyle, Format};
 pub use fuzzer::{
-    ALL_FUZZERS, DEFAULT_FUZZERS, DnsStatus, Fuzzer, FuzzerError, InputError, NotUtf8,
-    OPT_IN_FUZZERS, Permutation, parse_dictionary, parse_tld_dictionary, permutations,
-    read_dictionary, read_tld_dictionary, sort_permutations,
+    ALL_FUZZERS, DEFAULT_FUZZERS, DnsStatus, Fuzzer, FuzzerError, HomoglyphMode, InputError,
+    NotUtf8, OPT_IN_FUZZERS, Permutation, UnknownHomoglyphMode, parse_dictionary,
+    parse_tld_dictionary, permutations, read_dictionary, read_tld_dictionary, sort_permutations,
 };
 pub use idna::{IdnaError, decode, encode};
 pub use run::{

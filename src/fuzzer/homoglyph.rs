@@ -112,28 +112,51 @@ fn mix(domain: &str, g: &Glyphs, emit: &mut impl FnMut(&str, &str, &str)) {
     }
 }
 
-/// Collect `mix(domain)` into `set`, allocating only for new strings.
-fn mix_into(domain: &str, g: &Glyphs, set: &mut FxHashSet<String>, buf: &mut String) {
+/// Collect the `mix(domain)` results that `keep` accepts into `set`,
+/// allocating only for new strings.
+fn mix_into(
+    domain: &str,
+    g: &Glyphs,
+    set: &mut FxHashSet<String>,
+    buf: &mut String,
+    keep: fn(&str) -> bool,
+) {
     mix(domain, g, &mut |pre, mid, suf| {
         buf.clear();
         buf.push_str(pre);
         buf.push_str(mid);
         buf.push_str(suf);
-        if !set.contains(buf.as_str()) {
+        if keep(buf) && !set.contains(buf.as_str()) {
             set.insert(buf.clone());
         }
     });
 }
 
-/// `result1 | result2`, in no particular order.
-pub(super) fn homoglyph(domain: &str, tld: &str) -> Vec<String> {
+fn any(_: &str) -> bool {
+    true
+}
+
+/// At most one non-ASCII character: the `fast` cut.
+fn light(s: &str) -> bool {
+    s.chars().filter(|c| !c.is_ascii()).nth(1).is_none()
+}
+
+/// `result1 | result2`, in no particular order. With `fast`, a
+/// second-pass result is kept only when it has at most one non-ASCII
+/// character (first-pass results are all kept).
+///
+/// Every glyph key is ASCII, so `mix` never removes a non-ASCII
+/// character: a first-pass result that already has two cannot make a
+/// light one, and fast mode skips its second pass.
+pub(super) fn homoglyph(domain: &str, tld: &str, fast: bool) -> Vec<String> {
     let g = Glyphs::for_tld(tld);
     let mut buf = String::new();
     let mut first = FxHashSet::default();
-    mix_into(domain, &g, &mut first, &mut buf);
+    mix_into(domain, &g, &mut first, &mut buf, any);
     let mut all = first.clone();
-    for r in &first {
-        mix_into(r, &g, &mut all, &mut buf);
+    let keep = if fast { light } else { any };
+    for r in first.iter().filter(|r| keep(r)) {
+        mix_into(r, &g, &mut all, &mut buf, keep);
     }
     all.into_iter().collect()
 }
@@ -150,7 +173,7 @@ mod tests {
     #[test]
     fn window_replace_hits_both_equal_characters() {
         // 'oo' -> '00' through win.replace('o', '0'); plus the single swaps.
-        let got = sorted(homoglyph("oo", "uk"));
+        let got = sorted(homoglyph("oo", "uk", false));
         assert!(got.contains(&"00".to_string()));
         assert!(got.contains(&"0o".to_string()));
         assert!(got.contains(&"o0".to_string()));
@@ -161,11 +184,34 @@ mod tests {
     #[test]
     fn pair_keys_and_idn_tables() {
         // 'rn' -> 'm' is an ASCII pair key; '.uk' has an empty IDN table.
-        let got = homoglyph("rn", "uk");
+        let got = homoglyph("rn", "uk", false);
         assert!(got.contains(&"m".to_string()));
         assert!(got.iter().all(|s| s.is_ascii()));
         // '.info' allows 'ae' -> 'æ'.
-        assert!(homoglyph("ae", "info").contains(&"æ".to_string()));
-        assert!(!homoglyph("ae", "uk").contains(&"æ".to_string()));
+        assert!(homoglyph("ae", "info", false).contains(&"æ".to_string()));
+        assert!(!homoglyph("ae", "uk", false).contains(&"æ".to_string()));
+    }
+
+    #[test]
+    fn fast_cuts_only_heavy_second_pass_results() {
+        // '.info' maps 'a' to several non-ASCII glyphs; the first pass
+        // over "aaa" has two-glyph windows ('aa' -> 'áá'), which fast mode
+        // keeps, and the second pass has many heavier results it drops.
+        let normal: FxHashSet<String> = homoglyph("aaa", "info", false).into_iter().collect();
+        let fast: FxHashSet<String> = homoglyph("aaa", "info", true).into_iter().collect();
+        assert!(fast.is_subset(&normal));
+        assert!(fast.len() < normal.len());
+        let mut first = FxHashSet::default();
+        mix_into(
+            "aaa",
+            &Glyphs::for_tld("info"),
+            &mut first,
+            &mut String::new(),
+            any,
+        );
+        for r in &normal {
+            assert_eq!(fast.contains(r), first.contains(r) || light(r), "{r}");
+        }
+        assert!(light("abc") && light("ábc") && !light("ábć"));
     }
 }

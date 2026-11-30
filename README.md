@@ -55,6 +55,15 @@ list for the run (deviation 14). It is hidden from `--help`, as are
 20), `--allow-private-targets` (deviation 21) and `--chrome PATH`
 (deviation 23).
 
+`--homoglyph-mode fast` (deviation 28, also hidden from `--help`) cuts the
+homoglyph fuzzer's second pass to results with at most one non-ASCII
+character: about 4 to 5 times fewer homoglyph rows (github.com: 531
+instead of 2,293). **Fast mode can miss registered domains**: on the
+algorithm review's data it lost 7 of 489 registered lookalikes, all with
+two or more diacritics. Use it for triage and large batches, not to monitor
+a high-value brand. `--homoglyph-mode normal`, the default, is upstream's
+output.
+
 ### LSH and pHash
 
 `--lsh [ssdeep|tlsh]` fetches the reference page (`--lsh-url URL`, else
@@ -180,7 +189,9 @@ print!("{list}");
 names passed to `generate` are ignored, as upstream does; validate
 user-supplied names against `ALL_FUZZERS` and `OPT_IN_FUZZERS` (the
 opt-in `tld-typo` and `brand-tld`, deviation 27, which an empty list
-leaves out). The public API is what
+leaves out). `Fuzzer::set_homoglyph_mode(HomoglyphMode::Fast)` and
+`Options::homoglyph_mode` select the homoglyph fast mode (deviation 28),
+which can miss registered domains. The public API is what
 `dnstwist` re-exports at the crate root (the `dnstwist::cli` module backs
 the binary and is not covered by semver).
 
@@ -565,6 +576,12 @@ use the `ScanCallbacks` methods).
     run only when named, so default output is upstream's; the `--fuzzers`
     error message still lists only upstream's names. `OPT_IN_FUZZERS`
     lists them.
+28. **Homoglyph fast mode** (opt-in). `--homoglyph-mode fast` (library:
+    `HomoglyphMode::Fast`) keeps a homoglyph second-pass result only when
+    it has at most one non-ASCII character; first-pass results are all
+    kept. It can miss registered domains. The default, `normal`, is
+    upstream's output; the option is hidden from `--help`, which stays
+    upstream's.
 
 The full text of each deviation is in the design spec
 (`docs/superpowers/specs/2026-11-29-pure-port-rebuild-design.md`).

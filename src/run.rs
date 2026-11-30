@@ -10,8 +10,8 @@
 //! check, in upstream's order, with upstream's `parser.error` text.
 
 use crate::fuzzer::{
-    ALL_FUZZERS, DnsStatus, Fuzzer, InputError, OPT_IN_FUZZERS, Permutation, permutations,
-    read_dictionary, read_tld_dictionary, sort_permutations,
+    ALL_FUZZERS, DnsStatus, Fuzzer, HomoglyphMode, InputError, OPT_IN_FUZZERS, Permutation,
+    permutations, read_dictionary, read_tld_dictionary, sort_permutations,
 };
 use crate::py::{py_lower, py_repr, read_text_file, strip as py_strip};
 use crate::scanner::geoip::GeoIp;
@@ -58,6 +58,10 @@ pub struct Options {
     pub domain: String,
     /// Comma-separated fuzzer names (`--fuzzers`); `None`: all of them.
     pub fuzzers: Option<String>,
+    /// The homoglyph fuzzer's mode (`--homoglyph-mode`, deviation 28):
+    /// [`HomoglyphMode::Normal`], upstream's output, by default.
+    /// [`HomoglyphMode::Fast`] can miss registered domains.
+    pub homoglyph_mode: HomoglyphMode,
     /// A dictionary file for the `dictionary` fuzzer (`--dictionary`).
     pub dictionary: Option<PathBuf>,
     /// A TLD file for the `tld-swap` fuzzer (`--tld`).
@@ -105,6 +109,7 @@ impl Options {
         Options {
             domain: domain.into(),
             fuzzers: None,
+            homoglyph_mode: HomoglyphMode::Normal,
             dictionary: None,
             tld: None,
             psl_file: None,
@@ -205,6 +210,7 @@ pub struct RunOutput {
 /// and TLD lists and the suffix list.
 pub struct Prepared {
     fuzzers: Vec<String>,
+    homoglyph_mode: HomoglyphMode,
     dictionary: Vec<String>,
     tld: Vec<String>,
     /// `--psl-file`'s list; `None`: the embedded one.
@@ -215,6 +221,7 @@ impl fmt::Debug for Prepared {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Prepared")
             .field("fuzzers", &self.fuzzers)
+            .field("homoglyph_mode", &self.homoglyph_mode)
             .field("dictionary", &self.dictionary)
             .field("tld", &self.tld)
             .field("psl_file", &self.suffixes.is_some())
@@ -406,6 +413,7 @@ impl Validated {
         let mut fuzz =
             Fuzzer::with_suffix_list(self.suffix_list(), &self.url.domain, &p.dictionary, &p.tld)
                 .map_err(|_| invalid_domain(&self.input))?;
+        fuzz.set_homoglyph_mode(p.homoglyph_mode);
         fuzz.generate(&p.fuzzers);
         let rows = fuzz.into_domains();
         if rows.is_empty() {
@@ -590,6 +598,7 @@ pub fn validate_pre_output(o: &Options) -> Result<Prepared, Error> {
     };
     Ok(Prepared {
         fuzzers,
+        homoglyph_mode: o.homoglyph_mode,
         dictionary,
         tld,
         suffixes,

@@ -228,6 +228,7 @@ pub fn options_from_args(args: &Args, env: &HashMap<String, String>) -> Options 
     let path = |s: &Option<String>| given(s).map(PathBuf::from);
     let mut o = Options::new(args.domain.clone());
     o.fuzzers = args.fuzzers.clone();
+    o.homoglyph_mode = args.homoglyph_mode;
     o.dictionary = path(&args.dictionary);
     o.tld = path(&args.tld);
     o.psl_file = path(&args.psl_file);
