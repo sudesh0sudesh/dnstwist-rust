@@ -929,18 +929,30 @@ Kept short and listed in the README:
 
 23. **Browser differences** (Plan 3: pHash's `HeadlessBrowser`; Tasks
     7-9).
-    - **Script redirects** (Plan 3 ruling R18). `get` follows script and
-      meta-refresh redirects that commit during load, like chromedriver's
-      `normal` strategy: a new document committed in the navigated frame
-      after `Page.navigate` (its lifecycle `init` with a new loader id)
-      becomes the loader whose `load` is awaited, up to 8 times; after
-      that it waits for the last one followed, until the page-load
-      timeout. Events of other loaders (iframes, or a previous
-      navigation's late events, which cannot be a new `init`) never end
-      the wait. A redirect scheduled to start after the page's `load` (a
-      timer, a meta refresh with a delay) is not followed; chromedriver
-      may catch some of those. HTTP redirects are the same navigation and
-      are followed. Task 11 measures it.
+    - **Script redirects** (Plan 3 ruling R18, extended to navigations
+      started right after load). `get` follows script and meta-refresh
+      redirects like chromedriver's `normal` strategy:
+      - a new document committed in the navigated frame after
+        `Page.navigate` (its lifecycle `init` with a new loader id)
+        becomes the loader whose `load` is awaited;
+      - after that load, a settle check lets one round of the page's task
+        queue run (`setTimeout(0)` awaited, at most 1 s); a navigation of
+        the frame announced by then (an `onload` or 0 ms timer redirect,
+        or a meta refresh after 0 s, which Chrome may start only after
+        the load) is waited for in turn, and one that never commits (a
+        204) ends when its loading stops;
+      - at most 8 navigations are followed; after that the last
+        document's load ends the wait, within the page-load timeout.
+
+      Events of other loaders (iframes, or a previous navigation's late
+      events) never end the wait. A redirect scheduled for later (a meta
+      refresh after 1 s, a 300 ms timer) is not followed; neither does
+      chromedriver 158 follow those (measured with it: meta
+      refresh 0 s, `onload` and 0 ms timer redirects followed; 1 s and
+      3 s refreshes and a 300 ms timer not). HTTP redirects are the same
+      navigation and are followed. A screenshot whose capture is lost to
+      a navigation (Chrome never answers it) is sent again within
+      R19's 2 s bound.
     - **Protocol.** Chrome is driven over the DevTools protocol through a
       pipe (`--remote-debugging-pipe`, fds 3 and 4), not through
       chromedriver. It gets:

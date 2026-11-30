@@ -12,6 +12,7 @@
 
 mod support;
 
+use dnstwist::PHash;
 use dnstwist::testing::{
     Browser, BrowserConfig, BrowserRegistry, CHROMEDRIVER_SWITCHES, CancelToken, GuardProxy,
     Proxies, TestHooks, WEBDRIVER_ARGUMENTS, chrome_arguments, find_chrome, find_chrome_among,
@@ -600,6 +601,12 @@ fn html(body: &str) -> HttpReply {
 /// - `/script-redirect`: `location.replace('/fast')` in its head, so the
 ///   new document commits before the first one's load;
 /// - `/meta-redirect`: a meta refresh to `/fast` after 0 s;
+/// - `/parity-meta`: tools/phash_compare.py's `/meta` page, a meta refresh
+///   to `/text` after 0 s, which Chrome may start only after the page's
+///   own load; `/text` is its target;
+/// - `/meta-later`: a meta refresh to `/text` after 1 s;
+/// - `/onload-redirect` and `/timeout-redirect`: `location.href` set in
+///   `onload`, directly or in a 0 ms timer;
 /// - `/drip`: a head promising 1 MB, then one byte every 100 ms;
 /// - `/silent`: no response at all.
 fn page_server() -> FakeHttp {
@@ -625,6 +632,23 @@ fn page_server() -> FakeHttp {
             "/script-redirect" => html(
                 "<html><head><script>location.replace('/fast')</script></head>\
                  <body>first page</body></html>",
+            ),
+            // The page from tools/phash_compare.py, verbatim, and its target.
+            "/parity-meta" => html(
+                "<html><head><meta http-equiv='refresh' content='0;url=/text'>\
+                 </head><body>meta</body></html>",
+            ),
+            "/text" => html("<html><body><h1>Hello</h1><p>Plain text page.</p></body></html>"),
+            "/meta-later" => html(
+                "<html><head><meta http-equiv='refresh' content='1;url=/text'>\
+                 </head><body>meta later</body></html>",
+            ),
+            "/onload-redirect" => {
+                html("<html><body onload=\"location.href='/text'\">onload</body></html>")
+            }
+            "/timeout-redirect" => html(
+                "<html><body onload=\"setTimeout(function(){location.href='/text'},0)\">\
+                 timeout</body></html>",
             ),
             "/meta-redirect" => html(
                 "<html><head><meta http-equiv=\"refresh\" content=\"0;url=/fast\"></head>\
@@ -1018,6 +1042,68 @@ fn redirect_during_load_is_followed() {
     }
 }
 
+/// A navigation that starts right after the page's own load (a meta
+/// refresh after 0 s, an `onload` redirect, a 0 ms timer) is waited for,
+/// as chromedriver's `normal` strategy does, and the screenshot is of the
+/// final page; one scheduled later (a 1 s refresh) is not, as under
+/// chromedriver. The pages are tools/phash_compare.py's.
+#[test]
+fn navigation_right_after_load_is_followed() {
+    let Some(chrome) = chrome() else { return };
+    let web = page_server();
+    let g = page_guard(&web);
+    let registry = BrowserRegistry::default();
+    // Through the guard, and directly (no guard, as the reference page
+    // and `allow_private_targets` render).
+    let direct_base = format!("http://{}", web.addr);
+    for (cfg, base) in [
+        (
+            guarded(chrome.clone(), &g, Duration::from_secs(5)),
+            "http://page.test",
+        ),
+        (
+            BrowserConfig {
+                pageload_timeout: Duration::from_secs(5),
+                ..config(chrome.clone(), None)
+            },
+            direct_base.as_str(),
+        ),
+    ] {
+        let target = format!("{base}/text");
+        let direct = {
+            let mut b = launch(&cfg, &registry);
+            get(&mut b, &target).expect("get /text");
+            let png = b.screenshot(&CancelToken::new()).expect("screenshot");
+            PHash::from_png(&png).expect("pHash of /text")
+        };
+        let mut b = launch(&cfg, &registry);
+        for round in 0..5 {
+            for first in ["/parity-meta", "/onload-redirect", "/timeout-redirect"] {
+                // Each first on a fresh browser too, as a reference render is.
+                if round == 0 {
+                    b = launch(&cfg, &registry);
+                }
+                let url = format!("{base}{first}");
+                let started = Instant::now();
+                get(&mut b, &url).unwrap_or_else(|e| panic!("{url}: {e}"));
+                let state = page_state(&mut b);
+                assert_eq!(state["href"], target.as_str(), "{url} ({round}): {state}");
+                assert_eq!(state["ready"], "complete", "{url}: {state}");
+                let png = b
+                    .screenshot(&CancelToken::new())
+                    .unwrap_or_else(|e| panic!("{url}: {e}"));
+                assert!(started.elapsed() < Duration::from_secs(3), "{url}");
+                let hash = PHash::from_png(&png).expect("pHash");
+                assert_eq!(hash.to_string(), direct.to_string(), "{url} ({round})");
+            }
+        }
+        let later = format!("{base}/meta-later");
+        get(&mut b, &later).expect("get");
+        assert_eq!(page_state(&mut b)["href"], later.as_str());
+        b.screenshot(&CancelToken::new()).expect("screenshot");
+    }
+}
+
 // ------------------------------------------- navigation against a fake Chrome
 
 /// Set in the environment of the test binary when it runs as the fake
@@ -1049,6 +1135,12 @@ fn fake_chrome_main() {
         json!({"method": "Page.lifecycleEvent", "sessionId": "S1",
                "params": {"name": name, "frameId": frame, "loaderId": loader}})
     };
+    let page_event = |method: &str, params: Value| json!({"method": method, "sessionId": "S1", "params": params});
+    // What the next `Runtime.evaluate` (after a load) brings: events sent
+    // before its reply, and events sent 300 ms after it.
+    let mut on_evaluate: Option<(Vec<Value>, Vec<Value>)> = None;
+    // Whether the next capture is lost to a navigation (never answered).
+    let mut lose_capture = false;
     let mut input = BufReader::new(input);
     let mut message = Vec::new();
     while input.read_until(0, &mut message).unwrap_or(0) > 0 {
@@ -1063,7 +1155,30 @@ fn fake_chrome_main() {
                 json!({"targetInfos": [{"type": "page", "targetId": "T1"}]}),
             )),
             "Target.attachToTarget" => send(reply(json!({"sessionId": "S1"}))),
+            "Page.captureScreenshot" if lose_capture => {
+                lose_capture = false;
+                send(page_event(
+                    "Page.frameStartedNavigating",
+                    json!({"frameId": "F1", "loaderId": "L46",
+                           "navigationType": "differentDocument"}),
+                ));
+                send(lifecycle("init", "F1", "L46"));
+                send(lifecycle("load", "F1", "L46"));
+            }
             "Page.captureScreenshot" => send(reply(json!({"data": "UE5HREFUQQ=="}))),
+            "Runtime.evaluate" if on_evaluate.is_some() => {
+                let (before, after) = on_evaluate.take().unwrap();
+                for e in before {
+                    send(e);
+                }
+                send(reply(json!({"result": {}})));
+                if !after.is_empty() {
+                    thread::sleep(Duration::from_millis(300));
+                    for e in after {
+                        send(e);
+                    }
+                }
+            }
             "Page.navigate" => match command["params"]["url"].as_str().unwrap() {
                 // The whole load before the reply.
                 "http://early.test/" => {
@@ -1104,6 +1219,84 @@ fn fake_chrome_main() {
                     send(lifecycle("load", "F1", "L7"));
                     send(lifecycle("init", "F1", "L31"));
                     send(lifecycle("load", "F1", "L31"));
+                }
+                // Loaded; then a meta refresh after 0 s is scheduled and
+                // runs 300 ms later (Chrome's order of events).
+                "http://after-load.test/" => {
+                    send(reply(json!({"frameId": "F1", "loaderId": "L40"})));
+                    send(lifecycle("init", "F1", "L40"));
+                    send(lifecycle("load", "F1", "L40"));
+                    on_evaluate = Some((
+                        vec![
+                            page_event(
+                                "Page.frameScheduledNavigation",
+                                json!({"frameId": "F1", "delay": 0,
+                                       "reason": "metaTagRefresh"}),
+                            ),
+                            page_event("Page.frameStoppedLoading", json!({"frameId": "F1"})),
+                        ],
+                        vec![
+                            page_event(
+                                "Page.frameRequestedNavigation",
+                                json!({"frameId": "F1", "disposition": "currentTab"}),
+                            ),
+                            page_event(
+                                "Page.frameStartedNavigating",
+                                json!({"frameId": "F1", "loaderId": "L41",
+                                       "navigationType": "differentDocument"}),
+                            ),
+                            page_event("Page.frameStartedLoading", json!({"frameId": "F1"})),
+                            page_event(
+                                "Page.frameClearedScheduledNavigation",
+                                json!({"frameId": "F1"}),
+                            ),
+                            lifecycle("init", "F1", "L41"),
+                            lifecycle("load", "F1", "L41"),
+                            page_event("Page.frameStoppedLoading", json!({"frameId": "F1"})),
+                        ],
+                    ));
+                }
+                // A refresh scheduled after 1 s is not waited for.
+                "http://later.test/" => {
+                    send(reply(json!({"frameId": "F1", "loaderId": "L42"})));
+                    send(lifecycle("init", "F1", "L42"));
+                    send(lifecycle("load", "F1", "L42"));
+                    on_evaluate = Some((
+                        vec![page_event(
+                            "Page.frameScheduledNavigation",
+                            json!({"frameId": "F1", "delay": 1, "reason": "metaTagRefresh"}),
+                        )],
+                        Vec::new(),
+                    ));
+                }
+                // A navigation after load that never commits (a 204):
+                // it ends with the frame's loading stopped.
+                "http://nocontent.test/" => {
+                    send(reply(json!({"frameId": "F1", "loaderId": "L43"})));
+                    send(lifecycle("init", "F1", "L43"));
+                    send(lifecycle("load", "F1", "L43"));
+                    on_evaluate = Some((
+                        vec![page_event(
+                            "Page.frameRequestedNavigation",
+                            json!({"frameId": "F1", "disposition": "currentTab"}),
+                        )],
+                        vec![
+                            page_event(
+                                "Page.frameStartedNavigating",
+                                json!({"frameId": "F1", "loaderId": "L44",
+                                       "navigationType": "differentDocument"}),
+                            ),
+                            page_event("Page.frameStartedLoading", json!({"frameId": "F1"})),
+                            page_event("Page.frameStoppedLoading", json!({"frameId": "F1"})),
+                        ],
+                    ));
+                }
+                // Loaded; the next capture is lost to a navigation.
+                "http://shot-nav.test/" => {
+                    send(reply(json!({"frameId": "F1", "loaderId": "L45"})));
+                    send(lifecycle("init", "F1", "L45"));
+                    send(lifecycle("load", "F1", "L45"));
+                    lose_capture = true;
                 }
                 // A crash before any reply: the reply never comes.
                 "http://crash-early.test/" => send(json!({
@@ -1164,6 +1357,27 @@ fn navigation_against_a_scripted_chrome() {
     let err = get(&mut b, "http://other.test/").unwrap_err();
     assert_eq!(err, "page load timed out after 1.0 s");
     assert!(started.elapsed() >= Duration::from_secs(1));
+
+    // A navigation scheduled right after load is waited for; one
+    // scheduled later is not; one that never commits ends the wait too.
+    let started = Instant::now();
+    get(&mut b, "http://after-load.test/").expect("after load");
+    assert!(started.elapsed() >= Duration::from_millis(300));
+    let started = Instant::now();
+    get(&mut b, "http://later.test/").expect("later");
+    assert!(started.elapsed() < Duration::from_millis(300));
+    let started = Instant::now();
+    get(&mut b, "http://nocontent.test/").expect("no content");
+    assert!(started.elapsed() < Duration::from_millis(900));
+
+    // A capture lost to a navigation is sent again, not waited out.
+    get(&mut b, "http://shot-nav.test/").expect("shot-nav");
+    let started = Instant::now();
+    assert_eq!(
+        b.screenshot(&CancelToken::new()).expect("screenshot"),
+        b"PNGDATA"
+    );
+    assert!(started.elapsed() < Duration::from_secs(1));
 
     // Redirects committed during load are followed, up to eight.
     get(&mut b, "http://redirect.test/").expect("followed redirect");
