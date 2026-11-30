@@ -2,7 +2,8 @@
 //! run: `\nstopping threads... ` on stderr once the workers have started,
 //! then the `KeyboardInterrupt` that Python prints for the exception the
 //! handler raises, and death by SIGINT (Python's exit for an uncaught
-//! KeyboardInterrupt, whichever of the two signals came). No result is
+//! KeyboardInterrupt, whichever of the two signals came; exit status 130
+//! where a signal cannot kill the process, as PID 1). No result is
 //! printed and the workers are not waited for. The run's browsers (the
 //! pHash probe, the reference render, the scan's) are killed and their
 //! profile directories removed before the process dies.
@@ -77,11 +78,31 @@ pub(super) fn install(interrupt: &Interrupt, write_delay: Option<Duration>) {
                 }
                 let _ = stderr.write_all(b"KeyboardInterrupt\n");
                 let _ = stderr.flush();
-                // Restores SIGINT's default action and raises it; aborts
-                // if that fails.
-                let _ = signal_hook::low_level::emulate_default_handler(SIGINT);
+                die_by_sigint();
             }
         });
+}
+
+/// Dies by SIGINT: restores its default action and raises it. When that
+/// does not end the process (as the init of a PID namespace, PID 1 in a
+/// container, the kernel drops a default-action signal it sends itself),
+/// exits 130, as a shell reports a death by SIGINT and as CPython exits
+/// there (final review M3).
+fn die_by_sigint() -> ! {
+    // SAFETY: an all-zero `sigaction` with `SIG_DFL` and an all-zero
+    // signal set filled by `sigemptyset` are valid arguments; none of
+    // these calls touches memory of ours beyond them.
+    unsafe {
+        let mut action: libc::sigaction = std::mem::zeroed();
+        action.sa_sigaction = libc::SIG_DFL;
+        libc::sigaction(SIGINT, &action, std::ptr::null_mut());
+        let mut set: libc::sigset_t = std::mem::zeroed();
+        libc::sigemptyset(&mut set);
+        libc::sigaddset(&mut set, SIGINT);
+        libc::pthread_sigmask(libc::SIG_UNBLOCK, &set, std::ptr::null_mut());
+        libc::raise(SIGINT);
+    }
+    std::process::exit(130)
 }
 
 #[cfg(test)]

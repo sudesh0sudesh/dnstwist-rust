@@ -71,10 +71,17 @@ target/release/dnstwist-rust -p --screenshots /tmp/shots -r -f json example.com
   upstream's browser probe is, for `-f list` too.
 - **Docker.** Install Chrome or Chromium in the image (for example
   Debian's `chromium` package, which puts `chromium` on `PATH`), or pass
-  `--chrome`. Upstream's browser flags, which the port uses unchanged,
-  already include `--headless`, `--no-sandbox` and
-  `--disable-dev-shm-usage`, so Chrome runs as root and with a small
-  `/dev/shm` without extra options.
+  `--chrome`. Ubuntu's `chromium-browser` apt package is only a stub that
+  installs the snap, which does not run in a container. Upstream's
+  browser flags, which the port uses unchanged, already include
+  `--headless`, `--no-sandbox` and `--disable-dev-shm-usage`, so Chrome
+  runs as root and with a small `/dev/shm`. Run the container with
+  `docker run --init` (or make `tini` or `dumb-init` the image's
+  `ENTRYPOINT`) so that dnstwist-rust is not PID 1: Chrome's child
+  processes left by a cancel, a crash or Ctrl-C are reparented to PID 1,
+  and only a real init reaps them; without one they stay as zombies.
+  As PID 1 a signal cannot kill dnstwist-rust, so after Ctrl-C or
+  `docker stop` it exits 130 instead of dying by SIGINT.
 - **Proxies** are read once per run, as `urllib.request.getproxies()`
   does: from the `*_proxy` environment variables (`http_proxy`,
   `https_proxy`, `no_proxy`, any case) on Linux; on macOS from the
@@ -88,7 +95,8 @@ target/release/dnstwist-rust -p --screenshots /tmp/shots -r -f json example.com
   Not Found`). A blank or nearly empty reference page silently turns LSH
   off (no row gets `ssdeep`/`tlsh`), as upstream does.
 - Ctrl-C at any point kills every Chrome the run started and removes its
-  profile directory before the process dies.
+  profile directory before the process dies (in Docker, use `--init` so
+  that Chrome's child processes are reaped too; see above).
 
 ### Bundled dictionaries
 
