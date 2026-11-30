@@ -68,8 +68,9 @@ impl Proxies {
     /// - else none when a network hook (`connect_map`, `resolve_map`,
     ///   `dns_servers`) is set, so tests never use the machine's proxies;
     /// - else the environment (entries that are not UTF-8 are skipped);
-    /// - on macOS, when that gives nothing, `scutil --proxy` (2 s timeout;
-    ///   a failure or unparsable output means no proxies).
+    /// - on macOS, when that gives nothing, `scutil --proxy` (2 s timeout,
+    ///   not cancellable; a failure or unparsable output means no
+    ///   proxies).
     pub fn system(hooks: &TestHooks) -> Proxies {
         if let Some(entries) = &hooks.proxies {
             return Proxies {
