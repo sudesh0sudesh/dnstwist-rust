@@ -149,7 +149,7 @@ pub enum RefusalCheck {
     Clear,
     /// A request for the host is still in flight.
     Pending,
-    /// A request for the host (or [`ANY_HOST`]) was refused, the host is
+    /// A request for the host (or for any host, `*`) was refused, the host is
     /// no valid host, or the log is saturated.
     Blocked,
 }

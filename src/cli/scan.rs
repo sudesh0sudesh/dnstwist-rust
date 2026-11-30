@@ -74,7 +74,7 @@ fn percent(x: f64) -> String {
 
 /// One progress line (L1572-1575), with upstream's arithmetic: `ttime`
 /// is the sum of the 0.2 s ticks so far. Upstream counts the rows taken
-/// from the queue; this counts the rows finished.
+/// from the queue; this counts the rows finished (deviation 32).
 fn progress_line(completed: usize, total: usize, found: usize, ttime: f64) -> String {
     let rate = (completed as f64 / ttime) as u64 + 1;
     let eta = (total - completed) as u64 / rate;

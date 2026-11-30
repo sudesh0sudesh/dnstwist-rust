@@ -53,7 +53,7 @@ pub struct Args {
     /// Hidden `--chrome PATH` (deviation 23): the Chrome or Chromium
     /// binary for pHash, instead of the standard locations.
     pub chrome: Option<String>,
-    /// Hidden `--homoglyph-mode {normal,fast}` (deviation 28).
+    /// `--homoglyph-mode {normal,fast}` (deviation 28; listed in `--help`).
     pub homoglyph_mode: HomoglyphMode,
     /// Hidden `--wildcard-check` (deviation 29).
     pub wildcard_check: bool,

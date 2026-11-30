@@ -3,6 +3,7 @@
 - Port: `/Users/sudesh/Documents/remote/olares/projects/dnstwist-rust`, branch `dnstwist-expanded-offline`, HEAD 5f3e2dd, release binary `target/release/dnstwist-rust`.
 - Upstream: `dnstwist.py` at rev 341395377f (version 20250130), run with the `venv-phash` interpreter (tld 0.13.2, idna 3.20, dnspython 2.9.2), `PYTHONHASHSEED=0`.
 - Method: read upstream `dnstwist.py` end to end and the matching port code. Ran both tools side by side offline (`-f list`, `--help`, `--version`, error paths). A few runs used a dead local resolver (`--nameservers 127.0.0.1`) so the `cli`, `csv` and `json` output paths and the TTY banner and progress could be compared without internet traffic. Comparison script: `scratchpad/parity/feature-check/cmp.sh`, outputs in `scratchpad/parity/feature-check/out/`.
+- **Plan 4 update (Task D1, fix-plan Tasks 10 and 12).** The five differences this review found unrecorded are now numbered deviations in the spec and the README: G7 is deviation 32, I3 33, I7 and I8 34, K5 35. Two side effects it noted are recorded beside their deviations: the mxcheck slow multi-line greeting (deviation 11) and the TLS fingerprint on page fetches (deviation 22, parity report U3). Rows that Plan 4 changed say so (D1: default resolvers, deviation 25; D2: warm retry, deviation 26, and MX alongside A/AAAA); the "Beyond upstream" table lists the Plan 4 options. The rest of the table describes HEAD 5f3e2dd as reviewed.
 - Status key:
   - **MATCH**: same behaviour.
   - **BETTER**: same results, plus a fix or hardening, named.
@@ -54,10 +55,10 @@
 | A17 | `--screenshots DIR` (W+X access check, `{id:08x}_{domain}.png`) | MATCH (+ dev 23: screenshots of `NotScanned` rows deleted) | `src/scanner/page.rs:400-401`; `src/run.rs` (`nix::unistd::access`) |
 | A18 | hidden `-s/--ssdeep` (deprecated, warns, sets lsh) | MATCH | `src/cli/args.rs:206`; `src/cli/mod.rs:397-404`; tested |
 | A19 | hidden `--ssdeep-url` (deprecated, warns) | MATCH | `src/cli/args.rs:207`; `src/cli/mod.rs:405-411`; tested |
-| A20 | `-t/--threads NUM` (int, default `min(32, cpu+4)`, at least 1) | MATCH (spec note: `available_parallelism` stands in for `os.cpu_count`, which can differ under CPU quotas; equal here, 16) | `src/cli/args.rs:73` `default_threads`; `src/run.rs` threads check |
+| A20 | `-t/--threads NUM` (int, default `min(32, cpu+4)`, at least 1) | MATCH (spec and README minor choice, unnumbered: `available_parallelism` stands in for `os.cpu_count`, which can differ under CPU quotas; equal here, 16) | `src/cli/args.rs:73` `default_threads`; `src/run.rs` threads check |
 | A21 | `-w/--whois` | DIFF(6) RDAP first, WHOIS fallback; DIFF(7) referral cap 8; dev 4 (at most 4 port-43 lookups at once) | `src/scanner/registration.rs:169`, `:513` `rdap_fields`, `:586`; `src/scanner/registration/whois.rs:59-70` (IANA + 16-TLD table), `:63` `MAX_REFERRALS` |
 | A22 | `--tld FILE` | MATCH | `src/fuzzer/input.rs:113` `tld_entry`, `:143`; `src/fuzzer/mod.rs:288-293` (`list.remove` once) |
-| A23 | `--nameservers LIST` (IPv4 regex, DoH URL regex, "invalid nameserver") | BETTER (dev 13 IPv6; dev 16 DoH actually answers) | `src/run.rs` `valid_nameserver` (also honours `$` matching before a trailing `\n`) |
+| A23 | `--nameservers LIST` (IPv4 regex, DoH URL regex, "invalid nameserver") | BETTER (dev 13 IPv6; dev 16 DoH actually answers; Plan 4: the keyword `system`, dev 25) | `src/run.rs` `valid_nameserver` (also honours `$` matching before a trailing `\n`) |
 | A24 | `--useragent STRING` (default `Mozilla/5.0 (<platform> <bits>-bit) dnstwist/20250130`) | MATCH | `src/cli/args.rs:67` `default_useragent`; used by the banner, page fetch and Chrome |
 | A25 | `--version` (hidden, `dnstwist 20250130`) | MATCH | `src/cli/args.rs:218`, `:854` `version_text`; tested |
 | A26 | `-h/--help` anywhere / no args: bold header + argparse help, `max_help_position=30`, `COLUMNS` wrapping | MATCH | `src/cli/mod.rs:352-371`, `:199` `columns`; `src/cli/args.rs:863` `help_text`; tested byte-identical |
@@ -107,8 +108,8 @@
 
 | # | Upstream feature / field | Port status | Evidence |
 | --- | --- | --- | --- |
-| D1 | Resolver: `/etc/resolv.conf` with `search=[]`, or `configure=False` with `--nameservers`; `timeout=REQUEST_TIMEOUT_DNS`, `lifetime=timeout*retries`, EDNS 1232 flags 0, `rotate=True` | MATCH | `src/scanner/dns/resolver.rs:47` `EDNS_PAYLOAD`, `:56`, `:172-215` |
-| D2 | `dns_ns` / `dns_a` / `dns_aaaa` / `dns_mx`; NS first; NXDOMAIN short-circuit; MX only if NS answered; `!ServFail` on NoNameservers | MATCH (BETTER speed: A and AAAA run concurrently) | `src/scanner/mod.rs:997-1027`; `src/scanner/dns/resolver.rs:784` `answer_to_list` |
+| D1 | Resolver: `/etc/resolv.conf` with `search=[]`, or `configure=False` with `--nameservers`; `timeout=REQUEST_TIMEOUT_DNS`, `lifetime=timeout*retries`, EDNS 1232 flags 0, `rotate=True` | DIFF(25) since Plan 4: without `--nameservers` the port queries Cloudflare and Google; `--nameservers system` reads `/etc/resolv.conf` as upstream. Timing, EDNS and rotate MATCH | `src/scanner/dns/resolver.rs:47` `EDNS_PAYLOAD`, `:56`, `:172-215` |
+| D2 | `dns_ns` / `dns_a` / `dns_aaaa` / `dns_mx`; NS first; NXDOMAIN short-circuit; MX only if NS answered; `!ServFail` on NoNameservers | MATCH (BETTER speed: A and AAAA, and since Plan 4 MX, run concurrently once NS answered; Plan 4 dev 26: a lifetime timeout is retried once, off with `--strict-parity`) | `src/scanner/mod.rs:997-1027`; `src/scanner/dns/resolver.rs:784` `answer_to_list` |
 | D3 | `_answer_to_list` (string sort, MX preference dropped, trailing dot stripped, null MX gives `''`) | MATCH | `src/scanner/dns/resolver.rs:784` |
 | D4 | UDP→TCP on truncation | MATCH | `src/scanner/dns/transport.rs:1-12` |
 | D5 | DoH nameservers | BETTER (dev 16: works; the pinned upstream lacks `httpx`/`h2`, so its DoH never answers) | `src/scanner/dns/transport.rs` |
@@ -116,15 +117,15 @@
 | D7 | `geoip` (`dns_a[0]`, `.country.name`, `split(',')[0]`, exceptions to `_debug`) | MATCH (DIFF(3) legacy C lib) | `src/scanner/mod.rs:1041-1059`; `src/scanner/geoip.rs:61` (incl. the City-DB `TypeError` text) |
 | D8 | `banner_http` (HEAD to `dns_a[0]`:80, 2.0 s, single `recv(1024)`, first `server: `) | BETTER (dev 21 guard, dev 4 ceiling) | `src/scanner/banner.rs:112` `send_recv_tcp`, `:138` |
 | D9 | `banner_smtp` (MX hostname, IPv4, first line `220`, `[4:].strip()`) | BETTER (dev 17, dev 21) | `src/scanner/banner.rs:157` |
-| D10 | `mx_spy` (`_mxcheck` EHLO/MAIL/RCPT, `REQUEST_TIMEOUT_SMTP`) | BETTER (dev 11: requires RCPT 2xx and reads whole multi-line replies) | `src/scanner/banner.rs:174` `read_reply`, `:203`, `:211` |
+| D10 | `mx_spy` (`_mxcheck` EHLO/MAIL/RCPT, `REQUEST_TIMEOUT_SMTP`) | BETTER (dev 11: requires RCPT 2xx and reads whole multi-line replies; a greeting slower than 5 s per read times out, recorded under dev 11 since Plan 4) | `src/scanner/banner.rs:174` `read_reply`, `:203`, `:211` |
 | D11 | `ssdeep` (ppdeep hash/compare, `3::` skip) | MATCH | `src/scanner/lsh.rs:43` `ssdeep_hash`, `:220` `ssdeep_compare`; `src/scanner/page.rs:337-339` |
 | D12 | `tlsh` (py-tlsh hash, `TNULL` skip, `int(100 - min(diff,300)/3)`) | MATCH | `src/scanner/lsh.rs:264`, `:296`, `:301` |
 | D13 | LSH skip rule (candidate final URL without query equals the reference's) | MATCH | `src/scanner/page.rs:218` `cut_query`, `:333` |
 | D14 | LSH reference digest None/''/TNULL/3:: disables LSH silently; fetch error prints `str(e)`, exit 1 | MATCH | `src/scanner/lsh.rs:308` `lsh_disabled`; `src/cli/mod.rs:78` (`Error::Fetch` gives exit 1) |
-| D15 | `UrlOpener`: headers (accept, gzip-or-identity, accept-language, UA), gzip by magic, meta refresh when 64<len<1024, `_normalize` regexes with their bugs, `verify` True/False | MATCH; DIFF(7) refresh cap 8; DIFF(22) rustls TLS 1.2+, 16 MiB caps, ceilings, no ftp, non-ASCII redirect hosts | `src/scanner/http.rs:155` `fetch_page`, `:166-177`, `:200` `opener_headers`, `:392` `normalize`, `:461` `meta_refresh_url` |
+| D15 | `UrlOpener`: headers (accept, gzip-or-identity, accept-language, UA), gzip by magic, meta refresh when 64<len<1024, `_normalize` regexes with their bugs, `verify` True/False | MATCH; DIFF(7) refresh cap 8; DIFF(22) rustls TLS 1.2+ (and its TLS fingerprint, recorded since Plan 4), 16 MiB caps, ceilings, no ftp, non-ASCII redirect hosts | `src/scanner/http.rs:155` `fetch_page`, `:166-177`, `:200` `opener_headers`, `:392` `normalize`, `:461` `meta_refresh_url` |
 | D16 | Proxies from `urllib.getproxies()` (env + macOS system settings) | MATCH (BETTER: credentials never copied across redirects, dev 22 R9) | `src/scanner/proxy.rs` |
 | D17 | `phash` (8x8 Lanczos grayscale, `int((1+e^((bc-ham)/bc)-e)*100)`, floor 0) | MATCH (PNG size limits: dev 4) | `src/scanner/phash.rs:33-36`, `:238` `lanczos`, `:255` |
-| D18 | `HeadlessBrowser`: `WEBDRIVER_ARGUMENTS` in order, proxy-server string, excludeSwitches, no automation extension, page-load timeout, UA override with `Headless` removed | MATCH via CDP (DIFF(23) driver, discovery, error text) | `src/scanner/browser.rs:90`, `:279`, `:295`, `:317` `find_chrome` |
+| D18 | `HeadlessBrowser`: `WEBDRIVER_ARGUMENTS` in order, proxy-server string, excludeSwitches, no automation extension, page-load timeout, UA override with `Headless` removed | MATCH via CDP (DIFF(23) driver, discovery, error text; since Plan 4 the navigation errors chromedriver renders, `ERR_BLOCKED_BY_CLIENT` behind the refusal log, render in the port too) | `src/scanner/browser.rs:90`, `:279`, `:295`, `:317` `find_chrome` |
 | D19 | One browser per worker thread | MATCH (BETTER: lazy launch, relaunch up to 3 times, process-group kill, temporary profile cleaned up, downloads contained) | `src/scanner/page.rs:350-390`; `src/scanner/browser.rs:463-532` |
 | D20 | Rows rendered only when `dns_a or dns_aaaa` | MATCH | `src/scanner/page.rs:318-320`; `src/scanner/mod.rs:1080-1088` |
 | D21 | `whois_registrar` / `whois_created` (`%Y-%m-%d`) | DIFF(6) (RDAP source); WHOIS fallback MATCH (regexes, the 9 strptime formats, IANA referral, 2 s) | `src/scanner/registration.rs:513`, `:551`; `src/scanner/registration/whois.rs:127`, `:259`; `src/scanner/registration/strptime.rs` |
@@ -151,7 +152,7 @@
 | F3 | `REQUEST_TIMEOUT_HTTP` (5) | MATCH (as F1) | `src/scanner/options.rs:72` |
 | F4 | `REQUEST_TIMEOUT_SMTP` (5, mxcheck only) | MATCH (as F1) | `src/scanner/options.rs:73` |
 | F5 | `WEBDRIVER_PAGELOAD_TIMEOUT` (12.0) | MATCH (as F1) | `src/scanner/options.rs:74` |
-| F6 | `GEOLITE2_MMDB` (default `GeoLite2-Country.mmdb` beside `__file__`) | MATCH (the default is beside the executable, the spec's choice) | `src/scanner/geoip.rs:24-41`; `src/cli/mod.rs:254-259` |
+| F6 | `GEOLITE2_MMDB` (default `GeoLite2-Country.mmdb` beside `__file__`) | MATCH (the default is beside the executable: a spec and README minor choice, unnumbered) | `src/scanner/geoip.rs:24-41`; `src/cli/mod.rs:254-259` |
 | F7 | `DEBUG` (any value turns on `_debug` to stderr) | DIFF(19) (text `dnstwist-rust: <msg>` instead of `<file>:<line> <msg>`) | `src/cli/mod.rs:467`; `src/cli/scan.rs:378-381` |
 | F8 | `socket.setdefaulttimeout(12.0)` | MATCH by construction (every port socket has an explicit timeout plus the dev-4 ceiling) | `src/scanner/banner.rs:65`, `src/scanner/net.rs` |
 | F9 | `*_proxy` / `no_proxy` (urllib and Chrome) | MATCH | `src/scanner/proxy.rs:198` `environment` |
@@ -168,7 +169,7 @@
 | G4 | `fetching content from: URL ` + `> URL [n.n KB]` | MATCH | `src/cli/scan.rs:242-245`, `:63` |
 | G5 | `rendering web page: URL` | MATCH | `src/cli/scan.rs:246` |
 | G6 | `started N scanner threads` | MATCH | `src/cli/scan.rs:258-263` |
-| G7 | Progress line every 0.2 s (`permutations: x% of N \| found \| eta \| speed qps`) | DIFF(unrec): same format and arithmetic, but `comp` counts *finished* rows where upstream counts rows *taken from the queue*. Percent, eta and qps therefore move differently while rows are in flight (seen in the TTY run). Cosmetic, TTY only. | `src/cli/scan.rs:72-84` (the comment admits it), `:95-134` |
+| G7 | Progress line every 0.2 s (`permutations: x% of N \| found \| eta \| speed qps`) | DIFF(32): same format and arithmetic, but `comp` counts *finished* rows where upstream counts rows *taken from the queue*. Percent, eta and qps therefore move differently while rows are in flight (seen in the TTY run). Cosmetic, TTY only. | `src/cli/scan.rs:72-84` (the comment admits it), `:95-134` |
 | G8 | `WHOIS: domain (x%)` progress | MATCH in format. Lookups run concurrently, so lines appear in start order, not row order. | `src/cli/scan.rs:86-92`, `:332-336` |
 | G9 | `WARNING: DNS features are limited…` (no dnspython) | N/A | — |
 | G10 | `parser.error` for missing optional libraries (ssdeep, py-tlsh, PIL, Selenium, DNSPython, "DoH requires DNSPython 2.x") | N/A (all built in) | — |
@@ -190,12 +191,12 @@
 | --- | --- | --- | --- |
 | I1 | `run(**kwargs)` builds argv from kwargs, `parser.error` raises `Exception(msg)`, returns `list(map(dict, domains))` | DIFF(10): typed `run(&Options, &CancelToken, ScanCallbacks) -> Result<RunOutput, Error>`; never prints; always sorted (`list` included, where upstream returns an unsorted set) | `src/run.rs:56-122` `Options`, `:129-150` `Error`, `:682` `run` |
 | I2 | Library mode still prints results to stdout (and prints the `list`) | DIFF(10) (never prints) | `src/run.rs:682-725` |
-| I3 | Library mode skips the format check (`if not kwargs and …`), so any format string is accepted | DIFF(unrec): the port validates `format` in the library too ("invalid output format"). Stated in the spec's Public API section but not in the numbered deviations or the README. | `src/run.rs` `validate_pre_output` (`FORMATS` check) |
+| I3 | Library mode skips the format check (`if not kwargs and …`), so any format string is accepted | DIFF(33): the port validates `format` in the library too ("invalid output format"). Recorded as deviation 33 (Plan 4 D1) in the spec and the README. | `src/run.rs` `validate_pre_output` (`FORMATS` check) |
 | I4 | kwargs `output=FILE` writes the formatted output to a file | DIFF(10) (no `output` in `Options`; callers use `Format`) | `src/run.rs:56-96` |
 | I5 | kwargs mode re-raises reference fetch/render exceptions | MATCH in spirit (`Error::Fetch` / `Error::Browser`); BETTER with `FetchErrorKind` | `src/run.rs:129-150`; `src/scanner/http.rs` |
 | I6 | Module members `UrlParser`, `Fuzzer`, `Permutation`, `Format`, `Scanner`, `domain_tld`, `UrlOpener`, `pHash` | MATCH as Rust equivalents (`Url`, `Fuzzer`, `Permutation`, `Format`, `Scanner`, `domain_tld`, `fetch_page`, `PHash`) | `src/lib.rs:17-35` |
-| I7 | Module members `Whois` (raw `text` + fields) and `HeadlessBrowser` | DIFF(unrec), API shape only. `Registration`/`fill_registration` fill the fields but expose no raw WHOIS text publicly (the extractors sit in `#[doc(hidden)] testing`). No public browser handle: `probe_browser` and `phash_reference` only. The spec leaves signatures to the builder. | `src/lib.rs:27-33`, `:40-66` |
-| I8 | `Permutation` is an open dict (any key) | DIFF(unrec, API shape): a fixed struct with the 15 upstream fields plus `dns_status`. No observable output difference. | `src/fuzzer/permutation.rs:74-110` |
+| I7 | Module members `Whois` (raw `text` + fields) and `HeadlessBrowser` | DIFF(34), API shape only. `Registration`/`fill_registration` fill the fields but expose no raw WHOIS text publicly (the extractors sit in `#[doc(hidden)] testing`). No public browser handle: `probe_browser` and `phash_reference` only. The spec leaves signatures to the builder. | `src/lib.rs:27-33`, `:40-66` |
+| I8 | `Permutation` is an open dict (any key) | DIFF(34, API shape): a fixed struct with the 15 upstream fields plus `dns_status` (and, since Plan 4, `wildcard`). No observable output difference. | `src/fuzzer/permutation.rs:74-110` |
 
 ## J. Data files
 
@@ -212,20 +213,20 @@
 | K2 | Selenium Manager auto-downloading Chrome for Testing | MISSING (recorded, dev 23) | the port only finds an installed Chrome or `--chrome PATH` |
 | K3 | Windows support (`sys.platform == 'win32'` branches) | MISSING (spec non-goal) | macOS and Linux only |
 | K4 | `webapp/` (Flask web UI/API) and `Dockerfile` in the upstream repo | MISSING (spec non-goal) | not part of `dnstwist.py` |
-| K5 | Binary/entry point named `dnstwist` (`python -m dnstwist`) | DIFF(unrec, cosmetic): the binary is `dnstwist-rust` | `--version` and the help header still say `dnstwist 20250130`; usage shows argv[0] like upstream |
+| K5 | Binary/entry point named `dnstwist` (`python -m dnstwist`) | DIFF(35, cosmetic): the binary is `dnstwist-rust` | `--version` and the help header still say `dnstwist 20250130`; usage shows argv[0] like upstream |
 
 ## Status counts (128 rows in sections A-K, each counted once by its primary status)
 
 | Status | Count |
 | --- | --- |
-| MATCH (some rows also carry a minor recorded deviation or a BETTER note) | 84 |
+| MATCH (some rows also carry a minor recorded deviation or a BETTER note) | 83 |
 | BETTER | 9 (A3, A10, A23, D5, D8, D9, D10, D23, H2) |
-| DIFF (recorded deviation) | 20 (A6, A7, A13, A15, A21, B21, D15, D18, D21, E2, E4, E6, F7, F11, G3, G11, H4, I1, I2, I4) |
-| DIFF (unrecorded) | 5 (G7, I3, I7, I8, K5) |
+| DIFF (recorded deviation) | 26 (A6, A7, A13, A15, A21, B21, D1, D15, D18, D21, E2, E4, E6, F7, F11, G3, G7, G11, H4, I1, I2, I3, I4, I7, I8, K5) |
+| DIFF (unrecorded) | 0 (G7, I3, I7, I8 and K5 were recorded as deviations 32-35 in Plan 4) |
 | MISSING | 4 (K1 and K2 are recorded deviations; K3 and K4 are spec non-goals) |
 | N/A | 6 (C2, C4, D6, G9, G10, H3) |
 
-No upstream CLI option, fuzzer, output format, scanner field or environment variable is missing. Every behaviour difference that affects results is a recorded deviation (1-24). The five unrecorded differences are cosmetic (G7, K5) or affect only the shape of the library API (I3, I7, I8).
+No upstream CLI option, fuzzer, output format, scanner field or environment variable is missing. Every behaviour difference that affects results is a recorded deviation (1-24 at review time; 1-35 after Plan 4). The five differences first found unrecorded are cosmetic (G7, K5) or affect only the shape of the library API (I3, I7, I8); Plan 4 recorded them as deviations 32-35. D1 moved from MATCH to DIFF(25) with the Plan 4 default resolvers.
 
 ## Beyond upstream
 
@@ -257,3 +258,12 @@ No upstream CLI option, fuzzer, output format, scanner field or environment vari
 | Opt-in dictionaries | `dictionaries/phishing.dict` (48 combosquatting words) and `abused_tlds_2026.dict` (20 TLDs, Interisle 2025, source in the header line). |
 | Performance | Changed-label-only IDNA encoding, an ASCII fast path, deduplication while generating, concurrent A/AAAA lookups, HTTP connection reuse, GeoIP DB loaded once, native threads. |
 | `test-hooks` feature | Fake DNS, connect and resolve maps, injected candidates and proxies for hermetic tests (never in release builds). |
+| Default public resolvers (dev 25, Plan 4) | Cloudflare and Google (IPv6 too with a global IPv6 route) instead of the system resolver; `--nameservers system`, `ScanOptions::resolvers`. |
+| Warm DNS retry (dev 26, Plan 4) | One more resolution after a lifetime timeout; off with `--strict-parity`. |
+| `tld-typo`, `brand-tld` (dev 27, Plan 4) | Opt-in fuzzers: ICANN-TLD typos of the suffix, and `brand-com.com`-style names. |
+| `--homoglyph-mode fast` (dev 28, Plan 4) | About 76 % fewer homoglyph rows; can miss registered domains. |
+| `--wildcard-check` (dev 29, Plan 4) | Marks rows whose parent answers a random sibling (`wildcard` in JSON and CSV). |
+| `--resolver-check` (dev 30, Plan 4) | Warns about resolvers that answer names that do not exist. |
+| `--phash-settle` (dev 23, Plan 4) | Waits up to 2 s for finite animations before each pHash screenshot. |
+| `--phash-algo dct`, reference self-score (dev 31, Plan 4) | imagehash DCT pHash with a blank guard; `ScanOptions::phash_reference_self_score`. |
+| `cc_slds.dict`, www/ww/w in `phishing.dict` (Plan 4) | Opt-in data for `--tld` and `--dictionary`. |

@@ -138,6 +138,18 @@ target/release/dnstwist-rust -p --screenshots /tmp/shots -r -f json example.com
   `--debug` prints `reference rendered Chrome's error page: <error>;
   scores compare against it` (library: `phash_reference_debug`, or
   `run`'s `on_debug`).
+- **Chrome error pages.** chromedriver renders (and upstream scores) every
+  navigation error except net codes -100 to -199 (connection and SSL
+  errors, which raise and give no `phash`). The port renders the ones
+  measured to render: an error status with an empty body, a reply that is
+  not HTTP, a redirect loop, an unsafe, invalid or doubled redirect, two
+  `Content-Length`s, a blocked port, `ERR_ABORTED` (a 204 or a download)
+  and `ERR_BLOCKED_BY_CLIENT`, the blank page Chrome shows when its HTTPS
+  upgrade of an `http://` lookalike fails. Through the SSRF guard
+  (deviation 21) a refused private target ends the same way, so
+  `ERR_BLOCKED_BY_CLIENT` renders only when the guard's refusal log shows
+  no refusal for the page's hosts; any doubt fails the row, as before. Any
+  other error, `ERR_EMPTY_RESPONSE` included, fails (deviation 23).
 - **Fading pages give unstable scores, under upstream too.** A page that
   fades its content in at load (CSS `opacity` transitions or animations)
   is captured at whatever point of the fade Chrome's frame timing gives.
@@ -251,12 +263,15 @@ leaves out). `Fuzzer::set_homoglyph_mode(HomoglyphMode::Fast)` and
 `Options::homoglyph_mode` select the homoglyph fast mode (deviation 28),
 which can miss registered domains. The public API is what
 `dnstwist` re-exports at the crate root (the `dnstwist::cli` module backs
-the binary and is not covered by semver).
+the binary and is not covered by semver). Unlike upstream's module there
+is no raw WHOIS text call and no browser handle, and `Permutation` is a
+fixed struct (deviation 34).
 
 ### Scanning
 
 `run(&Options, &CancelToken, ScanCallbacks) -> Result<RunOutput, Error>` is
-upstream's `run()` without printing (deviation 10). `Options::new(domain)`
+upstream's `run()` without printing (deviation 10); unlike upstream's
+library mode it rejects an unknown `format` (deviation 33). `Options::new(domain)`
 gives upstream's defaults, except the resolvers; `Options::scan`
 (`ScanOptions`) holds the threads, resolvers (`ScanOptions::resolvers`:
 `Resolvers::Public` by default, `Resolvers::System` or
@@ -426,6 +441,11 @@ use the `ScanCallbacks` methods).
 10. The library `run()` never prints and always returns sorted rows.
 11. `mx_spy` requires a 2xx reply to RCPT TO. Upstream does not read that
     reply, so servers that reject the recipient are reported as spying.
+    - **Slow multi-line greetings.** The port reads each reply whole,
+      multi-line ones included, with a 5 s timeout per read; upstream takes
+      the first chunk. A greeting whose last line comes after 5 s (github.com's
+      MX: 5.57 s) times mxcheck out, so `mx_spy` is absent where upstream
+      may report it.
 12. CSV values containing `"`, CR or LF are quoted, with inner quotes
     doubled (RFC 4180). Upstream leaves them unquoted or unescaped, which
     corrupts those rows. The `;`-joined values of list fields (`dns_a`,
@@ -544,6 +564,12 @@ use the `ScanCallbacks` methods).
       probes and changes nothing; its report counts only timeouts.
     - **Cancel.** Rows that had finished but still awaited a verdict are
       kept and reported with what they found.
+    - **Lost lookups follow run order.** A lookalike whose recursion takes
+      about 5 s is lost by whichever tool asks first on a cold resolver
+      cache (measured: worknet.com, micreosoft.com); the second finds it
+      cached. The warm retry (deviation 26) recovers most of these. When
+      comparing with upstream, alternate which tool runs first and repeat
+      runs: resolver variance alone is about 2x in wall time.
 21. **SSRF guard.** Like deviation 17, it also stops the scanner
     reporting its own host's services as the candidate's.
     - **Why.** A candidate's A and MX records are attacker-controlled and
@@ -563,7 +589,15 @@ use the `ScanCallbacks` methods).
       guard chains to the user's `http` proxies but never sends their
       credentials; with a `socks` proxy, or one whose URL scheme is not
       `http`, the guard is not used and Chrome gets upstream's
-      `--proxy-server` unchanged. It serves at most
+      `--proxy-server` unchanged. A refused `http://` target usually
+      reaches Chrome as `ERR_BLOCKED_BY_CLIENT`, because Chrome's HTTPS
+      upgrade first asks for port 443 and gives up when that is refused;
+      a public site whose HTTPS fails ends the same way and must render
+      (upstream scores the blank page). So the guard keeps a refusal
+      log, keyed by normalised host and time, and the browser renders
+      that error only when the log shows no refusal, no unparsable
+      request and no undecided request for the page's hosts since the
+      navigation started (a full log fails every check). It serves at most
       `min(256, max(16, soft RLIMIT_NOFILE / 8))` connections at once,
       two descriptors each; the cap is per guard (each scan call that
       renders starts its own), so concurrent scans in one process add up.
@@ -609,6 +643,11 @@ use the `ScanCallbacks` methods).
     supported>`). Proxy credentials are never carried to a redirect's next
     hop and never appear in error text. Everything else (requests,
     headers, redirect handling, error text) follows urllib.
+    - **TLS fingerprint.** The request bytes are urllib's but the TLS
+      handshake is rustls's, so a server that fingerprints TLS clients can
+      answer differently: gitxub.com's redirect to wordpress.com gave
+      upstream 403 every time and the port 200 (`ssdeep` 0 where upstream
+      has none).
 23. **Browser (pHash).** Chrome is driven over the DevTools protocol
     through a pipe, not through chromedriver, with upstream's
     `WEBDRIVER_ARGUMENTS` and the switches chromedriver adds. Each scan
@@ -616,7 +655,16 @@ use the `ScanCallbacks` methods).
     failed launches it scans its remaining rows without pHash, and a
     crashed browser is relaunched on the next row. Script and
     meta-refresh redirects that commit during load are followed (up to 8),
-    like chromedriver's `normal` page-load strategy. Error text is the
+    like chromedriver's `normal` page-load strategy; one announced just
+    after the load ends at its commit, where chromedriver 158 most often
+    returns too (it is racy there: measured 0 of 5 to 5 of 10 runs waiting
+    for the new page's load). Navigation errors render as under
+    chromedriver 158, which raises only for codes -100 to -199: see
+    "Chrome error pages" above; `ERR_EMPTY_RESPONSE` (which chromedriver
+    renders) still fails, because it is how the guard's refusals of plain
+    `http` reach Chrome, and `ERR_TUNNEL_CONNECTION_FAILED` fails as under
+    chromedriver. A pHash reference that ends on a rendered error page
+    continues, as upstream's does. Error text is the
     DevTools error (`net::ERR_CONNECTION_REFUSED`, `page load timed out
     after 12.0 s`), not selenium's. Screenshots of rows that end
     `NotScanned` (deviation 20) are deleted. A download a candidate page
@@ -645,6 +693,20 @@ use the `ScanCallbacks` methods).
     fetches and Chrome still resolve through the system resolver. An IPv6
     route that drops packets is handled by the DNS health layer
     (deviation 20), which marks those resolvers down.
+26. **Warm DNS retry**, on by default; `--strict-parity` and
+    `ScanOptions::strict_parity` turn it off. A lookup that ends in a
+    lifetime timeout (5 s at the defaults) is tried once more, unless the
+    scan was cancelled; down resolvers are left out as for any lookup. A
+    lame-delegated lookalike can keep a recursive resolver busy for about
+    5 s, so the first tool to ask loses the row while the cache warms; the
+    retry finds it (measured: worknet.com). If the retry answers, the row
+    is final; if it times out too, it counts as a timeout as before. It
+    helps only when the recursion ends within about 7.5 s of the first
+    attempt (micreosoft.com-type SERVFAILs after 5-19 s are not
+    recovered); a candidate that never answers costs two lifetimes per
+    lookup instead of one, and at the start of a real resolver outage
+    lookups in flight cost 10 s instead of 5 s. Results differ from
+    upstream only by rows upstream loses on a cold cache.
 27. **Opt-in fuzzers.** `--fuzzers` (and `Fuzzer::generate`) also take
     `tld-typo` (typos of the last suffix label that are real ICANN TLDs:
     `github.co`, `github.cm`, `github.om`, `github.cam`, `github.bom`) and
@@ -679,6 +741,27 @@ use the `ScanCallbacks` methods).
     (library only) renders the pHash reference twice and reports their
     score. With `--phash-algo ahash` (the default) and without the
     self-score, pHash is upstream's.
+32. **Progress line.** The terminal progress line has upstream's format,
+    but counts the rows finished where upstream counts the rows taken from
+    the queue, so its percent, eta and speed move differently while rows
+    are in flight. Terminal only.
+33. **Library format check.** The library `run()` rejects an unknown
+    `format` with the CLI's "invalid output format" usage error; upstream's
+    library mode skips that check.
+34. **Library surface.** No public call returns a raw WHOIS reply (the
+    library fills `whois_registrar` and `whois_created` only), there is no
+    public browser handle (`probe_browser` and `phash_reference` only), and
+    `Permutation` is a fixed struct with upstream's fields plus
+    `dns_status` and `wildcard`, not an open dict.
+35. **Binary name.** The binary is `dnstwist-rust`, but `--version`, the
+    help header and the TTY banner say `dnstwist 20250130` (the default
+    User-Agent `dnstwist/20250130`), on purpose, for output parity.
+
+Two minor choices are not numbered: the default thread count uses
+`available_parallelism` where upstream uses `os.cpu_count()` (they can
+differ under CPU quotas), and the default GeoIP database is
+`GeoLite2-Country.mmdb` next to the executable, where upstream looks
+beside `dnstwist.py`.
 
 The full text of each deviation is in the design spec
 (`docs/superpowers/specs/2026-11-29-pure-port-rebuild-design.md`).

@@ -530,6 +530,8 @@ pub fn validate_pre_output(o: &Options) -> Result<Prepared, Error> {
             return Err(usage("argument --screenshots requires --phash"));
         }
     }
+    // Checked in the library too, where upstream's kwargs mode skips it
+    // (deviation 33).
     if let Some(format) = &o.format
         && !FORMATS.contains(&format.as_str())
     {

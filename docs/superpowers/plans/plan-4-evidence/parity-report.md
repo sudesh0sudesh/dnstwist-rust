@@ -41,7 +41,7 @@ Full table: `/private/tmp/claude-501/-Users-sudesh-Documents-remote-olares-proje
 - K3: Windows (spec non-goal).
 - K4: `webapp/` and `Dockerfile` (spec non-goals; not in `dnstwist.py`).
 
-**Different, not recorded (5). None of these changes scan results:**
+**Different, not recorded (5). None of these changes scan results.** Plan 4 Task D1 recorded all five: G7 is deviation 32, I3 33, I7 and I8 34, K5 35 (spec and README), and the two minor choices below are now stated in the README too.
 1. **G7, progress line** (`src/cli/scan.rs:72-84`): the port counts finished rows, while upstream counts rows taken from the queue. Same format, but the percent, eta and speed move differently. Terminal only. The code comment says so; the spec does not.
 2. **I3, library format check** (`src/run.rs:479` `validate_pre_output`): the library `run()` rejects an unknown format, but upstream's library mode skips that check. The spec's Public API section mentions it; the numbered deviations and the README do not.
 3. **I7, library surface:** there is no public raw-WHOIS-text call and no public browser handle. Only `probe_browser` and `phash_reference` are exposed.
@@ -102,11 +102,13 @@ These matching failures are themselves parity. The data above comes from re-runs
 
 ² The one missing row is DNS noise. The port's full run printed `warning: N of M domains had DNS timeouts` (deviation 20), and its DNS-only re-run found the row with upstream's records. The rows are worknet.com and micreosoft.com.
 
+  **Reclassified (Plan 4, fix-plan Task 10): a run-order and cold-cache artifact, not a port difference.** The port always ran first (`rs.json` predates `up.json` in all 8 domain directories); in a run where upstream went first (up1), upstream lost worknet.com. A `dig` probe of worknet.com took 4845 ms on a cold cache and 75 ms warm, and timed out on the other resolver: the first tool to ask pays the lame delegation's recursion, the second finds it cached. The port's warm retry (deviation 26) now recovers rows like worknet.com by default; micreosoft.com-type SERVFAILs after 5.2-19.3 s are not recovered. Harness rule for later comparisons: alternate which tool runs first, or run a DNS warm-up pass first.
+
 Every run of both tools exited 0. In every domain the candidate sets and fuzzer labels were identical.
 
 On stderr, the port printed DNS-timeout warnings on dforensics.org (2), worknest.com (2), github.com (4), microsoft.com (7), x.y.example.com (3) and xn--caf-dma.example.com (3). Upstream printed only a Pillow DeprecationWarning.
 
-Wall time is mixed. The port is faster on github.com, microsoft.com and the DNS-only passes of the larger runs. It is 10-20% slower on the full runs for dforensics.org, dfir.report, pentestpeople.com and worknest.com. Those runs are dominated by network timeouts and Chrome, so this is not a meaningful benchmark.
+Wall time is mixed. The port is faster on github.com, microsoft.com and the DNS-only passes of the larger runs. It is 10-20% slower on the full runs for dforensics.org, dfir.report, pentestpeople.com and worknest.com. Those runs are dominated by network timeouts and Chrome, so this is not a meaningful benchmark. **Note (Plan 4):** single-pair wall times are not comparable at all; resolver variance alone is about 2x between runs. Later comparisons use interleaved repeats (for example 3 rounds alternating which tool runs first) and quote medians.
 
 **Fields on the registered rows both full runs share.** These agree apart from the items below:
 - DNS A, AAAA, NS and MX, compared as sets. Differences are only rotating IPs and NS answers. The same values also change between each tool's own runs.
@@ -126,10 +128,10 @@ Explained by recorded deviations or noise. These are not defects.
 | Difference | Where | Class | Evidence |
 |---|---|---|---|
 | `mx_spy` true upstream only | github 12 rows, microsoft 14, worknest 1 | Deviation 11 (port better) | Probed RCPT replies were 550, 554 or 421, or there was no reply. worknesti.com gets `554 5.7.1 Relay access denied`. |
-| github**com** `mx_spy` | github | Deviation 11 (side effect) | The greeting's final line arrives after 5.57 s. The port reads complete multi-line replies with a 5 s timeout per read (`src/scanner/banner.rs:174-199`), as the spec says (spec L486-489). Upstream accepts the first chunk. |
+| github**com** `mx_spy` | github | Deviation 11 (side effect; recorded as "Slow multi-line greetings" in Plan 4) | The greeting's final line arrives after 5.57 s. The port reads complete multi-line replies with a 5 s timeout per read (`src/scanner/banner.rs:174-199`), as the spec says (spec L486-489). Upstream accepts the first chunk. |
 | WHOIS present only in port | dfir.report: 3 `.report` rows | Deviation 6 (port better) | `whois.iana.org` has an empty `refer:` for `.report`, and `whois.nic.report` says "TLD is not supported". The port's values come from RDAP. |
 | Row order within a fuzzer group | dfir.report, x.y, DNS-only files | Deviation 8 | Upstream's sort is not a total order. |
-| Registered row missing in port full run | worknet.com, micreosoft.com | Environment noise (deviation 20 warned) | Found by the port's DNS-only re-run. |
+| Registered row missing in port full run | worknet.com, micreosoft.com | Run order and cold cache (deviation 20 warned; Plan 4 deviation 26 retries) | Found by the port's DNS-only re-run; upstream lost worknet.com when it ran first. See footnote ². |
 | `banner_smtp` text differs or is one-sided | all domains | Environment noise | Per-connection IDs and timestamps; MX pools that are slow or return an empty greeting (direct probes: 2 of 6 empty, latency up to 3.2 s). |
 | `banner_http` and `ssdeep` one-sided on parking hosts (103.224.x.x, Cloudflare 429) | github 9, microsoft 10, x.y, xn | Environment noise | Later runs of both tools time out, and `curl` times out too. Port re-runs recover the banner. |
 | d-forensics.org `ssdeep` | dforensics | Environment noise | 3 re-runs of each tool gave 0 on both sides. |
@@ -162,7 +164,7 @@ Explained by recorded deviations or noise. These are not defects.
 - **github.com:** g8thub.com and gith7b.com are 17 upstream and 0 in the port. gituub.com and gjithub.com are 0 upstream and 6 in the port.
 - The direction is not consistent, so this is not simply "the port shoots too early". The port waits for `load`, then a `setTimeout(0)` settle check, then calls `Page.captureScreenshot` (`browser.rs:1120-1131`, `1257+`). chromedriver's `get` plus `get_screenshot_as_png` adds its own pending-navigation and readyState waits and the WebDriver HTTP round-trips. The likely cause is a timing difference on animated or JavaScript-driven pages, but this was not tested, and no deviation documents it.
 
-**U3. github.com: gitxub.com `ssdeep` is 0 in the port and absent upstream. Environment, arguably upstream-side.**
+**U3. github.com: gitxub.com `ssdeep` is 0 in the port and absent upstream. Environment, arguably upstream-side.** Recorded under deviation 22 ("TLS fingerprint") in Plan 4.
 - The page redirects to wordpress.com, which returns 403 to upstream's urllib fetcher on every try (reproduced by hand), while curl and the port get 200.
 - Deviation 22 makes the request bytes identical, so the TLS stack (rustls vs OpenSSL) is the likely trigger. This is a server-side fingerprinting effect that is not documented.
 

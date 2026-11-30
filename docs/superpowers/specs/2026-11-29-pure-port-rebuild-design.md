@@ -222,7 +222,7 @@ src/
   `run(**kwargs)`, and the one-call entry point for monitoring tools.
   - Unlike upstream's library mode, it never prints. Printing belongs to
     the CLI.
-  - It validates `format` like the CLI does.
+  - It validates `format` like the CLI does (deviation 33).
   - It always returns rows in the defined sort order, including for the
     `list` format. Upstream returns an unsorted set there.
 - Errors are a typed enum, not strings. Option-validation errors carry
@@ -236,6 +236,28 @@ src/
   `FetchError::kind()` gives a stable `FetchErrorKind` (`Timeout`,
   `Connect`, `Tls`, `HttpStatus(code)`, `Protocol`, `Decode`, `TooLarge`,
   `Cancelled`) so callers need not parse error text.
+- Not ported as module members (deviation 34): upstream's `Whois`
+  class with its raw reply `text` (registration lookup fills the two
+  fields only) and `HeadlessBrowser` (only `probe_browser` and
+  `phash_reference` drive Chrome). `Permutation` is a fixed struct, not
+  an open dict.
+- Plan 4 additions, each off or upstream's by default:
+  `ScanOptions::resolvers` (`Resolvers::{Public, System, Custom}`,
+  deviation 25; it replaces `ScanOptions::nameservers`); the opt-in
+  fuzzer names in `OPT_IN_FUZZERS` (deviation 27);
+  `Options::homoglyph_mode` and `Fuzzer::set_homoglyph_mode`
+  (`HomoglyphMode`, deviation 28); `ScanOptions::wildcard_check`,
+  `Permutation::wildcard` and `Format::with_wildcard` (deviation 29);
+  `ScanOptions::resolver_check`, `Scanner::check_resolvers` and
+  `ScanReport::resolver_warnings` (deviation 30);
+  `ScanOptions::phash_settle_animations` and `phash_reference_debug`
+  (deviation 23); `ScanOptions::phash_algorithm` (`PhashAlgorithm`),
+  `ScanOptions::phash_reference_self_score`, `phash_reference_checked`
+  (`PhashReference`), `PageReferences::reference_self_score`,
+  `RunOutput::reference_self_score`, `PHash::from_png_with`,
+  `PHash::is_blank` and `PHash::score_checked` (deviation 31). The warm
+  DNS retry (deviation 26) has no option of its own: it follows
+  `ScanOptions::strict_parity`.
 
 The API is versioned with semver from the first release; anything not
 re-exported from `lib.rs` is private.
@@ -279,6 +301,22 @@ Single command, upstream's flags and defaults:
 `-u/--unregistered`, `-p/--phash`, `--phash-url`, `--screenshots`,
 hidden `-s/--ssdeep` and `--ssdeep-url`, `-t/--threads`, `-w/--whois`,
 `--tld`, `--nameservers`, `--useragent`, `--version`, `-h/--help`.
+
+The port's own options are matched exactly (no abbreviation) and change
+nothing unless given:
+
+- hidden from `--help`: `--psl-file FILE` (deviation 14),
+  `--strict-parity`, `--dns-status` and `--dns-outage-budget SECONDS`
+  (deviation 20), `--allow-private-targets` (deviation 21), `--chrome
+  PATH` and `--phash-settle` (deviation 23), `--wildcard-check`
+  (deviation 29) and `--resolver-check` (deviation 30);
+- listed in `--help` (the only two help deviations; upstream's help with
+  `--strict-parity`): `--homoglyph-mode {normal,fast}` (deviation 28)
+  and `--phash-algo {ahash,dct}` (deviation 31);
+- `--nameservers system`, a keyword for upstream's `/etc/resolv.conf`
+  resolvers (deviation 25);
+- `--fuzzers` also takes the opt-in names `tld-typo` and `brand-tld`
+  (deviation 27).
 
 Argument handling reproduces upstream's argparse behaviour (L1255-1464):
 
@@ -634,6 +672,14 @@ Kept short and listed in the README:
 11. `mx_spy` requires a 2xx reply to RCPT TO. Upstream does not read
     that reply, so servers that reject the recipient are reported as
     spying.
+    - **Slow multi-line greetings** (Plan 4 fix-plan Task 12; parity
+      report, github.com). The port reads each reply whole, multi-line
+      replies included, with `REQUEST_TIMEOUT_SMTP` (5 s) per read
+      (`src/scanner/banner.rs` `read_reply`); upstream's
+      `recv` takes whatever the first chunk holds. A greeting whose last
+      line arrives after 5 s (measured: github.com's MX, 5.57 s) times
+      the port's mxcheck out, so `mx_spy` is absent where upstream can
+      report it.
 12. CSV values containing `"`, CR or LF are quoted, with inner quotes
     doubled (RFC 4180). Upstream leaves them unquoted or unescaped,
     which corrupts those rows. `;`-joined list values are quoted under
@@ -748,9 +794,24 @@ Kept short and listed in the README:
     - **Parity.** With healthy DNS, rows and output are byte-identical to
       upstream, including bursts of dead candidate domains, which stay
       `Timeout` exactly as upstream leaves them. `strict_parity` sends no
-      probes and changes nothing; its report counts only timeouts.
+      probes and changes nothing; its report counts only timeouts. The
+      warm DNS retry (deviation 26) belongs to this layer: it retries
+      only timeouts, so healthy, fast DNS is unaffected, and it is off
+      with `strict_parity` too.
     - **Cancel.** Rows that had finished but still awaited a verdict are
       kept and reported with what they found.
+    - **Lost lookups follow run order and cache state, not the tool**
+      (Plan 4 fix-plan Task 10). In the Plan 4 parity campaign two
+      registered rows were missing only from the port's full runs
+      (worknet.com, micreosoft.com). The port always ran first (its
+      `rs.json` predates `up.json` in all 8 domain directories); when
+      upstream ran first, upstream lost worknet.com. A `dig` probe of
+      worknet.com took 4845 ms on a cold cache and 75 ms warm, and timed
+      out on the other resolver: whichever tool asks first pays the
+      recursion. The warm retry (deviation 26) now recovers such rows by
+      default. Comparisons should alternate which tool runs first, or
+      run a DNS warm-up pass, and wall times need interleaved repeats:
+      resolver variance alone is about 2x between runs.
 
 21. **SSRF guard.** Like deviation 17, it also stops the scanner
     reporting its own host's services as the candidate's.
@@ -805,6 +866,34 @@ Kept short and listed in the README:
         gets its client connection closed with no response (Chrome: a
         navigation error such as `net::ERR_EMPTY_RESPONSE`). Neither
         renders a page, so the row gets no `phash`.
+      - **Refusals behind an HTTPS upgrade** (Plan 4 fix-plan Tasks 1
+        and 10). Chrome 158's HTTPS-Upgrades turns `http://name/` into
+        `https://name/` and first sends `CONNECT name:443`. When the
+        guard refuses that (a private address, a name that does not
+        resolve), Chrome ends the navigation with
+        `net::ERR_BLOCKED_BY_CLIENT`, commits a blank error document and
+        never tries the `http` fallback, exactly as when a public
+        target's HTTPS fails, which chromedriver renders. No reply shape
+        of the guard changes this (measured: close, RST, 400, 403, 407,
+        502 and 503). So the guard says why: it records each `CONNECT`
+        and absolute-form request in a refusal log on arrival (the host
+        normalised by `host_key`, shared with the browser: WHATWG/UTS46
+        parsing, lower case, one trailing dot, brackets, port and
+        userinfo dropped) and marks it refused or cleared before it
+        answers. A request is cleared once resolution and the
+        private-address check pass (a later connect failure is the
+        target's own); an authority that does not parse, or one with no
+        route, is refused as `*` (any host). The browser renders
+        `ERR_BLOCKED_BY_CLIENT` only when the log shows, since the
+        navigation started, no refusal and no `*` for the URL's host
+        and for the host of the URL the error document shows (the last
+        redirect hop); a request still undecided is waited for up to the
+        page-load deadline and fails then. The log is bounded by time
+        (entries older than the oldest active navigation minus the
+        page-load timeout are pruned) with a hard cap of 4096: at the
+        cap it is marked saturated and every check fails until it
+        drains, so nothing is evicted silently. Any doubt fails closed,
+        which is the earlier behaviour (deviation 23).
       - **Replies that are not HTTP** (follow-up 2). A reply in which
         Chrome would find no status line (no `http`, in any case,
         starting in its first 5 bytes, once 8 bytes are in or the target
@@ -934,6 +1023,13 @@ Kept short and listed in the README:
       one that failed (`invalid literal/length code`, `invalid distance
       code`). Past the 16 MiB output cap the fetch fails with `response
       too large` even where Python would go on to a gzip error.
+    - **TLS fingerprint** (Plan 4 fix-plan Task 12; parity report U3).
+      The request bytes are urllib's, but the TLS handshake is rustls's,
+      not OpenSSL's, so a server that fingerprints TLS clients can answer
+      the two differently. Measured: gitxub.com redirects to
+      wordpress.com, which answered upstream's urllib 403 on every try
+      and the port (and curl) 200, so the port has `ssdeep` 0 where
+      upstream has none.
     - Everything else matches urllib byte for byte: request bytes,
       header casing and order, `Connection: close`, `Host`, proxy
       absolute-form and `CONNECT`, the server's own reason phrase in
@@ -985,7 +1081,15 @@ Kept short and listed in the README:
       subresources. Where B itself redirects from its head, chromedriver
       waits for that third document's load, while the port returns at
       B's commit and the screenshot follows the navigation through R19's
-      retry. HTTP redirects are the same
+      retry. chromedriver 158 itself is racy here, so the port's rule
+      (followed until the new document commits) is its most frequent
+      outcome, not a fixed one: in the Plan 4 campaign
+      (`gaps/screenshot-timing/NOTES.md`) chromedriver waited for B's
+      load in 0 of 5 runs on www.neat.com (a script navigation 14 ms
+      after the 404 page's load; upstream scores workneat.com 95), in 5
+      of 10 for a 0 ms timer and 3 of 8 for a 0 s meta refresh on
+      loopback, and in 2 of 16 with a slow subresource on B. HTTP
+      redirects are the same
       navigation and are followed. A screenshot whose capture is lost to
       a navigation (Chrome never answers it) is sent again within
       R19's 2 s bound.
@@ -1080,37 +1184,75 @@ Kept short and listed in the README:
       - A renderer crash reported before a navigation starts belongs to
         the earlier page: the navigation runs in a new renderer and the
         row is rendered (final review M4).
-    - **Navigation errors that still render** (final review M1).
-      chromedriver 158 raises only on some of `Page.navigate`'s
-      `errorText`s and renders the rest. Measured with upstream's
-      `HeadlessBrowser` on 127.0.0.1 pages: it raises on
-      `ERR_CONNECTION_REFUSED` and `ERR_CONNECTION_RESET`, and renders an
-      error status with an empty body (`ERR_HTTP_RESPONSE_CODE_FAILURE`:
-      Chrome's error document), a 204 and a download (`ERR_ABORTED`: the
-      page shown before stays), a connection closed without a response
-      (`ERR_EMPTY_RESPONSE`) and a non-HTTP reply
-      (`ERR_INVALID_HTTP_RESPONSE`): both show Chrome's error page. The
-      port renders all but `ERR_EMPTY_RESPONSE` and fails every other
-      `errorText`:
-      - `ERR_HTTP_RESPONSE_CODE_FAILURE` and `ERR_INVALID_HTTP_RESPONSE`
-        (follow-up 2): the error document's load is awaited as any
-        page's, then the screenshot is taken. The guard relays a reply
+    - **Navigation errors that still render** (final review M1; Plan 4
+      fix-plan Tasks 1 and 10). chromedriver 158's `get()` raises only
+      for net error codes -100 to -199 (connection and SSL errors, such
+      as `ERR_CONNECTION_REFUSED`, `ERR_CONNECTION_RESET`,
+      `ERR_TUNNEL_CONNECTION_FAILED`; 23 codes measured) and renders
+      every other code: Chrome's error document, or a blank one, is
+      screenshotted and scored. Measured with upstream's `HeadlessBrowser`
+      on 127.0.0.1 pages (`gaps/chrome-errors/upstream_matrix.py` in the
+      Plan 4 campaign scratch; re-run it whenever the pinned chromedriver
+      changes, and copy it into `tools/` if it is to be kept). The port
+      matches `errorText` by name against three lists; any other text,
+      known or new, fails the row (closed), so a Chrome that changes its
+      codes loses rows rather than rendering refusals:
+      - **Rendered like a page:** `ERR_HTTP_RESPONSE_CODE_FAILURE` (an
+        error status with an empty body), `ERR_INVALID_HTTP_RESPONSE`
+        (follow-up 2), `ERR_TOO_MANY_REDIRECTS`, `ERR_UNSAFE_REDIRECT`
+        (a redirect to `chrome://`), `ERR_INVALID_REDIRECT` (a
+        `Location` that does not parse),
+        `ERR_RESPONSE_HEADERS_MULTIPLE_LOCATION`,
+        `ERR_RESPONSE_HEADERS_MULTIPLE_CONTENT_LENGTH` and
+        `ERR_UNSAFE_PORT`. Each needs response bytes from a target the
+        guard let through, or comes from inside Chrome, so no guard
+        refusal can cause one. The error document's load is awaited as
+        any page's, then the screenshot is taken; `tools/phash_compare.py`
+        checks the HTTP-class pages give upstream's hashes. The guard
+        relays a reply
         that is not HTTP verbatim (below), so Chrome classifies it as it
         would without the guard: `ERR_INVALID_HTTP_RESPONSE` on a port
         other than the scheme's default, an HTTP/0.9 body (rendered, no
         `errorText`) on port 80, both as under upstream. A guard refusal
         never produces `ERR_INVALID_HTTP_RESPONSE`: it sends no byte
         (absolute form) or a well-formed `502` (`CONNECT`);
+      - **`ERR_BLOCKED_BY_CLIENT`** (Chrome's HTTPS upgrade of an `http`
+        URL failed; a blank error document is committed, upstream scores
+        it: 0, or the constant blank-against-reference score such as 46
+        or 57). Rendered like a page by an unguarded browser (the
+        reference, the probe, `allow_private_targets`), as under
+        chromedriver. Through the guard a refused upgrade ends the same
+        way, so it renders only when the guard's refusal log clears the
+        URL's host and the shown URL's host (deviation 21, "Refusals
+        behind an HTTPS upgrade"); otherwise the row fails as before.
+        `ERR_TIMED_OUT` is not in this list: it was never measured to
+        render.
       - `ERR_ABORTED`: no document is committed, so `get` returns at
         once (no load to wait for) and the screenshot is of what is
         shown, as under upstream, whose per-thread browser keeps the
         previous row's page;
-      - `ERR_EMPTY_RESPONSE` and `ERR_TUNNEL_CONNECTION_FAILED` are how
-        the guard's refusals (deviation 21) reach Chrome, so they still
-        fail: a target that really sends an empty response gets no
-        `phash` in the port, where upstream scores Chrome's error page.
-        `tools/phash_compare.py`'s `/empty` page shows this difference;
-        its other pages (`/nonhttp` included) match upstream.
+      - a rendered error document is recorded
+        (`Browser::last_error_page`); a pHash reference that renders one
+        continues, as upstream does, with the debug line `reference
+        rendered Chrome's error page: <errorText>; scores compare against
+        it` (fix-plan Task 2);
+      - `ERR_TUNNEL_CONNECTION_FAILED` raises under chromedriver (an
+        earlier version of this text said it rendered; it does not) and
+        fails in the port, as does every -1xx code.
+        `ERR_EMPTY_RESPONSE` is how the guard's refusals of plain `http`
+        reach Chrome, so it still fails, and stays a documented gap: a
+        target that really sends an empty response gets no `phash` in
+        the port, where upstream scores Chrome's error page (rendering
+        it through a positive "closed clean" mark from the guard is
+        deferred). `tools/phash_compare.py`'s `/empty` page shows this
+        difference; its other pages (`/nonhttp` and the HTTP-class pages
+        included) match upstream.
+      - **Nondeterministic rows on the upgrade path.** In the port's
+        guarded live runs 3 rows ended in `ERR_TIMED_OUT` and 2 in
+        `ERR_SSL_UNRECOGNIZED_NAME_ALERT` (both fail) where upstream
+        rendered `ERR_BLOCKED_BY_CLIENT`'s blank page. Neither could be
+        reproduced: on re-runs both tools give `ERR_BLOCKED_BY_CLIENT`
+        for them. Such rows remain a nondeterministic difference.
     - **Error text** is the DevTools error (`net::ERR_CONNECTION_REFUSED`,
       `page load timed out after 12.0 s`), not selenium's `Message: ...`
       with a stack trace.
@@ -1469,6 +1611,48 @@ Kept short and listed in the README:
       normalisers (`--lsh-normalize`): both scored below upstream's
       normaliser on live data (TLSH AUC 0.919 and 0.865 against 0.974).
       The README recommends `--lsh tlsh` with S1's thresholds instead.
+32. **Progress line** (Plan 4 fix-plan Task 12; parity review G7). The
+    terminal progress line has upstream's format and arithmetic
+    (`permutations: x% of N | found | eta | speed qps`, every 0.2 s), but
+    its count is the rows *finished*, where upstream counts the rows
+    *taken from the queue* (`src/cli/scan.rs`, the ticker). While rows
+    are in flight the percent, eta and speed therefore move differently.
+    Terminal only (`cli` format on a TTY); no output file or result
+    changes. Library callers get `Progress::completed` the same way.
+33. **Library format check** (Plan 4 fix-plan Task 12; parity review
+    I3). Upstream's library mode (`run(**kwargs)`) skips the format
+    check (`if not kwargs and …`), so any `format` string is accepted
+    there. The port's `run`, `validate_pre_output` included, rejects an
+    unknown `Options::format` with the CLI's `Error::Usage("invalid
+    output format (choose from cli, csv, json, list)")`. Since `run`
+    never prints (deviation 10), the format is only checked, not used.
+34. **Library surface** (Plan 4 fix-plan Task 12; parity review I7, I8).
+    The API shape differs from upstream's module members; no output
+    does.
+    - No public call returns a raw WHOIS reply (upstream's
+      `Whois().query(...)['text']`): `Registration` and
+      `fill_registration` fill `whois_registrar` and `whois_created`
+      only; the extractors are in the hidden `testing` module.
+    - No public browser handle (upstream's `HeadlessBrowser`):
+      `probe_browser` and `phash_reference` (with `_debug` and `_checked`
+      variants) are the public entry points; `Scanner` drives the
+      per-worker browsers.
+    - `Permutation` is a fixed struct with upstream's 15 fields plus
+      `dns_status` and `wildcard` (both printed only on request), not an
+      open dict that accepts any key.
+35. **Binary name** (Plan 4 fix-plan Task 12; parity review K5). The
+    binary is `dnstwist-rust`, not `dnstwist` (`python -m dnstwist`).
+    `--version`, the help header and the TTY banner still print
+    `dnstwist 20250130`, and the default User-Agent carries
+    `dnstwist/20250130`, on purpose, for output parity (see "Version
+    string" below). The `usage:` line shows `argv[0]`, as upstream's does.
+
+**Minor choices, not numbered** (Plan 4 fix-plan Task 12). The default
+thread count uses `available_parallelism` where upstream uses
+`os.cpu_count()` (they can differ under CPU quotas or affinity masks;
+see "Threads"), and the default GeoIP database is
+`GeoLite2-Country.mmdb` next to the executable, where upstream looks
+beside `dnstwist.py` (see "GeoIP").
 
 **Plan 3 status (LSH and pHash): complete.** `--lsh` (ssdeep, TLSH),
 `--lsh-url`, `-p/--phash`, `--phash-url` and `--screenshots` work in the
@@ -1498,6 +1682,29 @@ Features and data are off unless requested.
     pass, so the same variant is never expanded twice.
   - Target: `internationalbusinessmachines.com` (65,779 candidates;
     Python takes 2.1 s) in under 100 ms in a release build.
+  - Plan 4 (Task P7; fix-plan Tasks 7-9): batched IDNA encoding and
+    FQDN checks, split over up to `min(8, available_parallelism)` scoped
+    threads for batches of 4096 labels or more (`Fuzzer::generate` may
+    briefly use them; results do not depend on the count); a display
+    sort on the fuzzer's rank and borrowed keys; a byte path for ASCII
+    input in `valid_fqdn`. Measured (Apple M2 Pro, release, interleaved
+    n = 30): `-f list internationalbusinessmachines.com` 52.7 ms median,
+    from 89 ms (about 2.1 s for upstream); the same with `english.dict`
+    and `common_tlds.dict` 53.0 ms; `Fuzzer::generate` alone 33 ms.
+    Output stays byte-identical to upstream (`cmp` on the 8 reference
+    domains and the dictionary case). Peak RSS on a 63-character label
+    rose from 65.6 to 72.7 MB.
+  - Measured and not worth doing: fat LTO with one codegen unit
+    (noise), stdout buffering (already one `write_all` of about 28 µs),
+    a precompiled suffix list (2 ms at most) and leaking the rows with
+    `mem::forget` (1.5-2 ms).
+  - Deferred: a parallel homoglyph second pass. It saved about 8 ms but
+    raised peak RSS from about 72 to about 197 MB on 63-character labels,
+    for no gain there; it needs bounded memory (within 1.2x of today's
+    peak) first.
+  - Single-pair wall-time comparisons of live scans are not meaningful:
+    resolver variance alone is about 2x between runs. Compare
+    interleaved repeats.
 - **Scan speed, identical output.**
   - Within one domain, once NS has answered, query A, AAAA and MX
     concurrently. Upstream sends MX after A and AAAA, and only when NS
