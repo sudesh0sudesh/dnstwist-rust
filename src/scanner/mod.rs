@@ -23,8 +23,14 @@
 //! # Pool and streaming
 //!
 //! [`Scanner::scan`] runs `threads` workers in a `std::thread::scope`. They
-//! take rows in row order (upstream's job queue) and process a copy of each
-//! row. Each final row goes back over a channel to the calling thread,
+//! take the rows whose fuzzer is not `homoglyph` first, each group in row
+//! order, and process a copy of each row. Upstream queues from a set, in
+//! hash order (L1461), so its dispatch order is arbitrary; homoglyph rows
+//! are most of the candidates and few of them resolve, so taking them last
+//! keeps the high-yield rows from forming a tail served by one worker.
+//! Results go back to each row's own index, so the output is unchanged;
+//! after a cancel or an outage-budget stop, the rows that were scanned are
+//! mostly not homoglyph rows. Each final row goes back over a channel to the calling thread,
 //! which writes it into the caller's slice and fires `on_row` and
 //! `on_progress`; so those callbacks always run on the caller's thread,
 //! one at a time. `on_debug` is called from the workers. If no worker
@@ -472,6 +478,16 @@ pub(crate) enum Msg {
     Shutdown,
 }
 
+/// The row indices in dispatch order: the rows whose fuzzer is not
+/// `homoglyph` (`*original` among them, so it stays first), then the
+/// homoglyph rows, each group in row order (fix-plan Task 5).
+fn dispatch_order(rows: &[Permutation]) -> Arc<[usize]> {
+    let homoglyph = |i: &usize| rows[*i].fuzzer == "homoglyph";
+    let (mut order, last): (Vec<usize>, Vec<usize>) = (0..rows.len()).partition(|i| !homoglyph(i));
+    order.extend(last);
+    order.into()
+}
+
 /// One scan call's state shared by its workers.
 struct Ctx<'s> {
     snapshot: &'s [Permutation],
@@ -479,9 +495,11 @@ struct Ctx<'s> {
     /// last worker to exit.
     stop: CancelToken,
     tx: mpsc::Sender<Msg>,
-    /// The next row to start (`strict_parity`; the health layer keeps
-    /// its own queue).
+    /// The next position in `order` to start (`strict_parity`; the
+    /// health layer keeps its own queue).
     next: AtomicUsize,
+    /// Row indices in dispatch order ([`dispatch_order`]).
+    order: Arc<[usize]>,
     /// Workers not yet exited.
     alive: AtomicUsize,
     health: Option<Arc<Health>>,
@@ -498,8 +516,8 @@ impl Ctx<'_> {
             Some(h) => h.next_job(pump),
             None if self.stop.is_cancelled() => None,
             None => {
-                let index = self.next.fetch_add(1, Ordering::SeqCst);
-                (index < self.snapshot.len()).then_some((index, 0))
+                let n = self.next.fetch_add(1, Ordering::SeqCst);
+                self.order.get(n).map(|&index| (index, 0))
             }
         }
     }
@@ -822,6 +840,7 @@ impl Scanner {
     fn health(
         &self,
         snapshot: &Arc<[Permutation]>,
+        order: &Arc<[usize]>,
         stop: &CancelToken,
         tx: &mpsc::Sender<Msg>,
     ) -> Option<Health> {
@@ -836,7 +855,13 @@ impl Scanner {
             budget: self.options.dns_outage_budget,
             log: hooks.health_log.clone(),
         };
-        Some(Health::new(cfg, snapshot.clone(), stop.clone(), tx.clone()))
+        Some(Health::new(
+            cfg,
+            snapshot.clone(),
+            order.clone(),
+            stop.clone(),
+            tx.clone(),
+        ))
     }
 
     /// Scans `rows` in place, filling their scanner fields, and returns
@@ -860,7 +885,8 @@ impl Scanner {
         let snapshot: Arc<[Permutation]> = rows.to_vec().into();
         let stop = cancel.child();
         let (tx, rx) = mpsc::channel::<Msg>();
-        let health = self.health(&snapshot, &stop, &tx).map(Arc::new);
+        let order = dispatch_order(&snapshot);
+        let health = self.health(&snapshot, &order, &stop, &tx).map(Arc::new);
         let threads = self.options.threads.clamp(1, total);
         // Dropped after the workers: its guard proxy outlives every browser.
         let page = PageRun::new(
@@ -875,6 +901,7 @@ impl Scanner {
             stop,
             tx,
             next: AtomicUsize::new(0),
+            order,
             alive: AtomicUsize::new(threads),
             health,
             on_debug,
@@ -1577,6 +1604,55 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn non_homoglyph_rows_are_dispatched_first() {
+        // fix-plan Task 5: with one worker, the NS queries show the
+        // dispatch order; the rows stay where the caller put them.
+        for strict_parity in [true, false] {
+            let log = Arc::new(Mutex::new(Vec::new()));
+            let mut scanner = stub_scanner(1, Some(log.clone()));
+            scanner.panic_on = None;
+            scanner.options.strict_parity = strict_parity;
+            let given = vec![
+                Permutation::new("homoglyph", "a.test"),
+                Permutation::new("addition", "b.test"),
+                Permutation::new("homoglyph", "c.test"),
+                Permutation::new("various", "d.test"),
+            ];
+            let mut rows = given.clone();
+            scanner.scan(&mut rows, &CancelToken::new(), ScanCallbacks::default());
+            let ns: Vec<String> = typed(&log)
+                .into_iter()
+                .filter_map(|e| e.strip_prefix("NS ").map(str::to_string))
+                .collect();
+            assert_eq!(
+                ns,
+                ["b.test.", "d.test.", "a.test.", "c.test."],
+                "strict {strict_parity}"
+            );
+            for (row, want) in rows.iter().zip(&given) {
+                assert_eq!(
+                    (&row.fuzzer, &row.domain),
+                    (&want.fuzzer, &want.domain),
+                    "strict {strict_parity}"
+                );
+                assert!(row.dns_ns.is_some() && row.dns_a.is_some(), "{row:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn dispatch_order_keeps_the_original_first() {
+        let rows = vec![
+            Permutation::new("*original", "o.test"),
+            Permutation::new("homoglyph", "h1.test"),
+            Permutation::new("addition", "a.test"),
+            Permutation::new("homoglyph", "h2.test"),
+        ];
+        assert_eq!(&*dispatch_order(&rows), [0, 2, 1, 3]);
+        assert!(dispatch_order(&[]).is_empty());
     }
 
     #[test]

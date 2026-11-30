@@ -1204,3 +1204,57 @@ fn failed_warm_retry_against_a_down_resolver_requeues_once() {
         assert_eq!(row(&run, name).dns_status, Some(DnsStatus::Resolved));
     }
 }
+
+#[test]
+fn requeued_row_keeps_its_place_behind_homoglyph_rows() {
+    // fix-plan Task 5: dead.test sits behind six homoglyph rows, so it is
+    // dispatched first. Re-queued once (as above), its final row still
+    // lands at its own index, and every other row at its own.
+    let mut names = sites(0..12);
+    names.insert(6, "dead.test".to_string());
+    let mut t = BTreeMap::new();
+    live(&mut t, &names, 0);
+    dead(&mut t, &["dead.test".to_string()]);
+    let table = DnsTable(t);
+    let bad = FakeDns::start_with(
+        table.clone(),
+        DnsControls {
+            down_after: Some(0),
+            ..DnsControls::default()
+        },
+    );
+    let good = FakeDns::start(table);
+    let (o, log) = retry_options(&[&bad, &good], 4);
+    let given: Vec<Permutation> = names
+        .iter()
+        .enumerate()
+        .map(|(i, n)| Permutation::new(if i < 6 { "homoglyph" } else { "addition" }, n))
+        .collect();
+    let run = scan(o, &log, given.clone());
+
+    assert_eq!(run.logged("requeue dead.test"), 1, "{:?}", run.log);
+    assert_eq!(run.logged("requeue"), 1, "{:?}", run.log);
+    let domains: Vec<&str> = run.rows.iter().map(|r| r.domain.as_str()).collect();
+    let want: Vec<&str> = names.iter().map(String::as_str).collect();
+    assert_eq!(domains, want);
+    for (row, given) in run.rows.iter().zip(&given) {
+        assert_eq!(row.fuzzer, given.fuzzer, "{}", row.domain);
+    }
+    assert_eq!(run.rows[6].dns_status, Some(DnsStatus::Timeout));
+    assert!(!run.rows[6].is_registered());
+    for (i, r) in run.rows.iter().enumerate().filter(|(i, _)| *i != 6) {
+        assert_eq!(r.dns_status, Some(DnsStatus::Resolved), "{i}: {r:?}");
+    }
+    assert_eq!(run.report.timeouts, 1);
+    // The first name the good resolver heard about was not a homoglyph's.
+    let first = good
+        .queries()
+        .into_iter()
+        .map(|(_, k)| k)
+        .find(|k| k.starts_with("site"))
+        .unwrap();
+    assert!(
+        !(0..6).any(|i| first.starts_with(&format!("site{i}.test "))),
+        "{first}"
+    );
+}

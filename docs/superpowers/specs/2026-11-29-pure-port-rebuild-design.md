@@ -1274,6 +1274,16 @@ Features and data are off unless requested.
     Each lookup has its own resolver lane, the fields and debug lines
     are filled in upstream's order (A, AAAA, MX), and without a spare
     thread the lookups run one after the other.
+  - Dispatch the rows whose fuzzer is not `homoglyph` first (Plan 4,
+    Task P6; fix-plan Task 5), each group in row order, so `*original`
+    stays first. Upstream queues from a set in hash order (L1461), so
+    its dispatch order is arbitrary anyway. Homoglyph rows are 85-95 %
+    of the candidates and about 0.3 % of them resolve; taken last, they
+    no longer leave the high-yield rows as a tail served by one worker.
+    Results are kept by row index and the output is sorted, so it is
+    unchanged. One visible difference: after a cancel or an outage
+    budget stop, the rows already scanned are mostly non-homoglyph rows
+    (the `NotScanned` rows mostly homoglyph rows).
   - Reuse HTTP connections per worker.
   - Fetch the RDAP bootstrap file once per run.
   - Load the GeoIP database once per run.

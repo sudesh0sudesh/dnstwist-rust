@@ -210,7 +210,7 @@ struct ServfailRun {
 struct State {
     res: Vec<Res>,
     total: usize,
-    /// The next row never started.
+    /// The next position in `Health::order` never started.
     next: usize,
     /// Rows to scan again (their second attempt).
     retry: VecDeque<usize>,
@@ -241,6 +241,9 @@ pub(crate) struct Health {
     tx: Sender<Msg>,
     /// The rows as they were before the scan.
     snapshot: Arc<[Permutation]>,
+    /// Row indices in dispatch order (non-homoglyph rows first); `next`
+    /// is a position in it. Everything else is keyed by row index.
+    order: Arc<[usize]>,
     state: Mutex<State>,
     cv: Condvar,
     threads: Mutex<Vec<JoinHandle<()>>>,
@@ -250,9 +253,11 @@ impl Health {
     pub(crate) fn new(
         cfg: HealthConfig,
         snapshot: Arc<[Permutation]>,
+        order: Arc<[usize]>,
         stop: CancelToken,
         tx: Sender<Msg>,
     ) -> Health {
+        debug_assert_eq!(order.len(), snapshot.len());
         let total = snapshot.len();
         let res = (0..cfg.resolver.nameservers.len())
             .map(|_| Res {
@@ -270,6 +275,7 @@ impl Health {
         Health {
             cfg,
             snapshot,
+            order,
             stop,
             tx,
             state: Mutex::new(State {
@@ -331,7 +337,7 @@ impl Health {
                 return Some((index, 1));
             }
             if st.next < st.total {
-                let index = st.next;
+                let index = self.order[st.next];
                 st.next += 1;
                 st.in_flight += 1;
                 return Some((index, 0));
@@ -997,7 +1003,7 @@ mod tests {
         };
         let snapshot: Arc<[Permutation]> = vec![Permutation::new("addition", "a.test")].into();
         let (tx, _rx) = mpsc::channel();
-        let health = Health::new(cfg, snapshot, CancelToken::new(), tx);
+        let health = Health::new(cfg, snapshot, vec![0].into(), CancelToken::new(), tx);
         (Arc::new(health), asked)
     }
 
