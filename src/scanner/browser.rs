@@ -216,6 +216,12 @@ const SCREENSHOT_RETRY: Duration = Duration::from_millis(50);
 const NOT_ATTACHED: &str = "Not attached to an active page";
 /// How long `Page.stopLoading` may take after a page-load timeout.
 const STOP_TIMEOUT: Duration = Duration::from_secs(1);
+/// The `Page.navigate` error for an error status with an empty body, which
+/// chromedriver renders (Chrome commits its error document).
+const HTTP_RESPONSE_CODE_FAILURE: &str = "net::ERR_HTTP_RESPONSE_CODE_FAILURE";
+/// The `Page.navigate` error for a 204 or a download, which chromedriver
+/// renders (no document is committed; the page shown stays).
+const ABORTED: &str = "net::ERR_ABORTED";
 /// Browser-level target events kept when they name our target or session.
 const TARGET_EVENTS: &[&str] = &[
     "Target.detachedFromTarget",
@@ -936,7 +942,15 @@ impl Browser {
     /// `driver.get`, like chromedriver's `normal` page-load strategy).
     ///
     /// - `Page.navigate` failing (`errorText`, such as
-    ///   `net::ERR_CONNECTION_REFUSED`) fails with that text.
+    ///   `net::ERR_CONNECTION_REFUSED`) fails with that text, except for
+    ///   the two errors chromedriver 158 still renders that the guard
+    ///   never causes (deviation 23): `net::ERR_HTTP_RESPONSE_CODE_FAILURE`
+    ///   (an error status with an empty body; Chrome's error document is
+    ///   waited for like any page) and `net::ERR_ABORTED` (a 204 or a
+    ///   download; it returns at once, and the page shown stays).
+    ///   `net::ERR_EMPTY_RESPONSE` and `net::ERR_TUNNEL_CONNECTION_FAILED`,
+    ///   which chromedriver renders too, still fail: they are how the
+    ///   guard's refusals reach Chrome (deviation 21).
     /// - A reply without a `loaderId` (a same-document navigation, such as
     ///   a `#fragment`) returns at once.
     /// - Otherwise it waits for the `Page.lifecycleEvent` named `load` of
@@ -981,8 +995,15 @@ impl Browser {
         // event is kept until this navigation has its `load`.
         self.inbox.lock().drop_events(is_navigation_event);
         let reply = self.page_request("Page.navigate", json!({ "url": url }), deadline, cancel)?;
-        if let Some(text) = reply["errorText"].as_str().filter(|t| !t.is_empty()) {
-            return Err(error(text));
+        match reply["errorText"].as_str().filter(|t| !t.is_empty()) {
+            None => {}
+            // An error status with an empty body: Chrome commits its error
+            // document, whose load is awaited as any page's.
+            Some(HTTP_RESPONSE_CODE_FAILURE) => {}
+            // A 204 or a download: no new document is committed, so there
+            // is no load to wait for; what is shown stays.
+            Some(ABORTED) => return Ok(()),
+            Some(text) => return Err(error(text)),
         }
         let Some(loader) = reply["loaderId"].as_str() else {
             return Ok(());

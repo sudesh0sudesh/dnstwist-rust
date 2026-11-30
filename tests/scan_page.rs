@@ -273,6 +273,26 @@ fn phash_identical_page_scores_100() {
     assert_eq!(profiles(), before);
 }
 
+/// Final review M1: an original whose page is an error status with an
+/// empty body renders (Chrome's error document), as under chromedriver,
+/// so `--phash` gets a reference instead of failing.
+#[test]
+fn reference_of_an_empty_error_page_renders() {
+    let Some(_lock) = chrome() else { return };
+    let web =
+        FakeHttp::start(|_| HttpReply::Bytes(http_response(404, "Not Found", "text/html", b"")));
+    let registry = BrowserRegistry::default();
+    let hash = phash_reference(
+        &format!("http://{}/", web.addr),
+        &reference_options(),
+        &registry,
+        &CancelToken::new(),
+    )
+    .expect("the reference renders");
+    println!("reference of an empty 404: {hash}");
+    assert_eq!(registry.live(), 0);
+}
+
 #[test]
 fn phash_different_page_scores_lower() {
     let Some(_lock) = chrome() else { return };

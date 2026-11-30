@@ -1005,6 +1005,29 @@ Kept short and listed in the README:
       - Upstream's worker thread dies instead, leaving its rows to the
         others.
       - A browser whose row panicked is thrown away.
+    - **Navigation errors that still render** (final review M1).
+      chromedriver 158 raises only on some of `Page.navigate`'s
+      `errorText`s and renders the rest. Measured with upstream's
+      `HeadlessBrowser` on 127.0.0.1 pages: it raises on
+      `ERR_CONNECTION_REFUSED` and `ERR_CONNECTION_RESET`, and renders an
+      error status with an empty body (`ERR_HTTP_RESPONSE_CODE_FAILURE`:
+      Chrome's error document), a 204 and a download (`ERR_ABORTED`: the
+      page shown before stays), a connection closed without a response
+      (`ERR_EMPTY_RESPONSE`) and a non-HTTP reply
+      (`ERR_INVALID_HTTP_RESPONSE`): both show Chrome's error page. The
+      port renders the first two and fails every other `errorText`:
+      - `ERR_HTTP_RESPONSE_CODE_FAILURE`: the error document's load is
+        awaited as any page's, then the screenshot is taken;
+      - `ERR_ABORTED`: no document is committed, so `get` returns at
+        once (no load to wait for) and the screenshot is of what is
+        shown, as under upstream, whose per-thread browser keeps the
+        previous row's page;
+      - `ERR_EMPTY_RESPONSE` and `ERR_TUNNEL_CONNECTION_FAILED` are how
+        the guard's refusals (deviation 21) reach Chrome, so they still
+        fail: a target that really sends an empty response (or a
+        non-HTTP reply) gets no `phash` in the port, where upstream
+        scores Chrome's error page. `tools/phash_compare.py`'s `/empty`
+        page shows this difference; its other pages match upstream.
     - **Error text** is the DevTools error (`net::ERR_CONNECTION_REFUSED`,
       `page load timed out after 12.0 s`), not selenium's `Message: ...`
       with a stack trace.

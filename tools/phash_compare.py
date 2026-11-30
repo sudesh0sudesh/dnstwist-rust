@@ -11,7 +11,14 @@ Selenium Manager may download chromedriver from Google's Chrome for Testing
 site the first time upstream's side runs. This tool is never run by
 `cargo test` or CI.
 
---pages DIR serves every file in DIR instead of the 8 built-in pages.
+--pages DIR serves every file in DIR instead of the 13 built-in pages.
+
+The built-in pages include five that are navigation errors in Chrome:
+/e404-empty and /e500-empty (an error status with an empty body,
+net::ERR_HTTP_RESPONSE_CODE_FAILURE), /e204 and /dl (a 204 and an
+attachment, net::ERR_ABORTED) and /empty (the connection closed without a
+response, net::ERR_EMPTY_RESPONSE). Upstream renders all five; the port
+renders the first four and fails /empty (deviation 23).
 """
 
 import argparse
@@ -53,6 +60,24 @@ def handler_for(pages, dirmode):
                 self.send_header("Content-Length", "0")
                 self.end_headers()
                 return
+            if path in ("/e404-empty", "/e500-empty", "/e204"):
+                self.send_response(int(path[2:5]))
+                if path != "/e204":
+                    self.send_header("Content-Length", "0")
+                self.end_headers()
+                return
+            if path == "/dl":
+                data = b"not a page"
+                self.send_response(200)
+                self.send_header("Content-Type", "application/octet-stream")
+                self.send_header("Content-Disposition", "attachment; filename=x.bin")
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+                return
+            if path == "/empty":
+                self.close_connection = True
+                return
             if path == "/slow":
                 time.sleep(3)
                 path = "/text"
@@ -87,13 +112,14 @@ def main():
         paths = list(pages)
     else:
         pages = dict(BUILTIN)
-        paths = ["/text", "/images", "/css", "/redirect", "/js", "/meta", "/slow", "/notfound"]
+        paths = ["/text", "/images", "/css", "/redirect", "/js", "/meta", "/slow", "/notfound",
+                 "/e404-empty", "/e500-empty", "/e204", "/dl", "/empty"]
 
     srv = ThreadingHTTPServer(("127.0.0.1", 0), handler_for(pages, bool(args.pages)))
     port = srv.server_address[1]
     threading.Thread(target=srv.serve_forever, daemon=True).start()
 
-    print(f"{'page':<10} {'upstream':<17} {'rust':<17} score")
+    print(f"{'page':<12} {'upstream':<17} {'rust':<17} score")
     same = 0
     for p in paths:
         url = f"http://127.0.0.1:{port}{p}"
@@ -117,7 +143,7 @@ def main():
             rh.hash = bin(int(rs, 16))[2:].zfill(len(uh.hash))
             score = str(uh - rh)
             same += repr(uh) == rs
-        print(f"{p:<10} {(repr(uh) if uh is not None else 'ERR'):<17} {rs or 'ERR':<17} {score}")
+        print(f"{p:<12} {(repr(uh) if uh is not None else 'ERR'):<17} {rs or 'ERR':<17} {score}")
     print(f"identical: {same}/{len(paths)}")
     srv.shutdown()
 

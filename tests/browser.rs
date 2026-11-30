@@ -607,6 +607,11 @@ fn html(body: &str) -> HttpReply {
 /// - `/meta-later`: a meta refresh to `/text` after 1 s;
 /// - `/onload-redirect` and `/timeout-redirect`: `location.href` set in
 ///   `onload`, directly or in a 0 ms timer;
+/// - `/e404-empty` and `/e500-empty`: an error status with an empty body
+///   (`net::ERR_HTTP_RESPONSE_CODE_FAILURE` in Chrome);
+/// - `/e204` and `/dl`: a 204 and an attachment (`net::ERR_ABORTED`);
+/// - `/empty`: the connection closed without a response
+///   (`net::ERR_EMPTY_RESPONSE`);
 /// - `/drip`: a head promising 1 MB, then one byte every 100 ms;
 /// - `/silent`: no response at all.
 fn page_server() -> FakeHttp {
@@ -654,6 +659,21 @@ fn page_server() -> FakeHttp {
                 "<html><head><meta http-equiv=\"refresh\" content=\"0;url=/fast\"></head>\
                  <body>first page</body></html>",
             ),
+            "/e404-empty" => HttpReply::Bytes(http_response(404, "Not Found", "text/html", b"")),
+            "/e500-empty" => HttpReply::Bytes(http_response(
+                500,
+                "Internal Server Error",
+                "text/html",
+                b"",
+            )),
+            "/e204" => HttpReply::Bytes(b"HTTP/1.1 204 No Content\r\nconnection: close\r\n\r\n".to_vec()),
+            "/dl" => HttpReply::Bytes(
+                b"HTTP/1.1 200 OK\r\ncontent-type: application/octet-stream\r\n\
+                  content-disposition: attachment; filename=x.bin\r\n\
+                  content-length: 10\r\nconnection: close\r\n\r\nnot a page"
+                    .to_vec(),
+            ),
+            "/empty" => HttpReply::Bytes(Vec::new()),
             "/drip" => HttpReply::Drip {
                 head: b"HTTP/1.1 200 OK\r\ncontent-type: text/html\r\ncontent-length: 1000000\r\n\r\n<html><body>drip"
                     .to_vec(),
@@ -840,6 +860,57 @@ fn guard_refusal_is_a_navigation_error() {
         assert_ne!(state["href"], url.as_str(), "{url}: {state}");
     }
     private.assert_untouched();
+}
+
+/// Final review M1 (deviation 23): the navigation errors chromedriver 158
+/// still renders and the guard never causes are no failure. An error
+/// status with an empty body (`net::ERR_HTTP_RESPONSE_CODE_FAILURE`)
+/// waits for Chrome's error document; a 204 or a download
+/// (`net::ERR_ABORTED`) returns at once with the page shown before. A
+/// closed connection (`net::ERR_EMPTY_RESPONSE`, as a guard refusal looks)
+/// still fails.
+#[test]
+fn rendered_navigation_errors() {
+    let Some(chrome) = chrome() else { return };
+    let web = page_server();
+    let g = page_guard(&web);
+    let registry = BrowserRegistry::default();
+    let mut b = launch(&guarded(chrome, &g, Duration::from_secs(12)), &registry);
+    let png_ok = |b: &mut Browser, what: &str| {
+        let png = b
+            .screenshot(&CancelToken::new())
+            .unwrap_or_else(|e| panic!("{what}: {e}"));
+        assert_eq!(&png[..8], b"\x89PNG\r\n\x1a\n", "{what}");
+    };
+    get(&mut b, "http://page.test/fast").expect("get");
+    for aborted in ["/e204", "/dl"] {
+        let url = format!("http://page.test{aborted}");
+        let started = Instant::now();
+        get(&mut b, &url).unwrap_or_else(|e| panic!("{url}: {e}"));
+        let elapsed = started.elapsed();
+        let state = page_state(&mut b);
+        println!("{url}: Ok after {elapsed:?}; page {state}");
+        assert!(elapsed < Duration::from_secs(2), "{url}: {elapsed:?}");
+        assert_eq!(state["href"], "http://page.test/fast", "{url}: {state}");
+        assert_eq!(state["text"], "fast page", "{url}: {state}");
+        png_ok(&mut b, &url);
+    }
+    for failure in ["/e404-empty", "/e500-empty"] {
+        let url = format!("http://page.test{failure}");
+        let started = Instant::now();
+        get(&mut b, &url).unwrap_or_else(|e| panic!("{url}: {e}"));
+        let elapsed = started.elapsed();
+        let state = page_state(&mut b);
+        println!("{url}: Ok after {elapsed:?}; page {state}");
+        assert!(elapsed < Duration::from_secs(5), "{url}: {elapsed:?}");
+        assert_eq!(state["ready"], "complete", "{url}: {state}");
+        assert_ne!(state["text"], "fast page", "{url}: {state}");
+        png_ok(&mut b, &url);
+    }
+    let started = Instant::now();
+    let err = get(&mut b, "http://page.test/empty").unwrap_err();
+    assert_eq!(err, "net::ERR_EMPTY_RESPONSE");
+    assert!(started.elapsed() < Duration::from_secs(5));
 }
 
 /// An upstream proxy that answers every request `407` (credentials are
