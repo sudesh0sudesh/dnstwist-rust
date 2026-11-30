@@ -504,8 +504,6 @@ struct Ctx<'s> {
     alive: AtomicUsize,
     health: Option<Arc<Health>>,
     on_debug: Debug<'s>,
-    /// The caller's token: browsers are killed, not closed, once it fired.
-    cancel: &'s CancelToken,
     /// The pHash and LSH steps, if any.
     page: Option<&'s PageRun>,
 }
@@ -905,7 +903,6 @@ impl Scanner {
             alive: AtomicUsize::new(threads),
             health,
             on_debug,
-            cancel,
             page: page.as_ref(),
         };
         let mut sink = Sink {
@@ -1042,7 +1039,7 @@ impl Scanner {
                 }
             }
         }
-        browser.finish(ctx.cancel);
+        browser.finish();
         pump();
     }
 

@@ -257,7 +257,7 @@ fn phash_identical_page_scores_100() {
     let web = web();
     let registry = BrowserRegistry::default();
     let reference = left_reference(&web, &registry);
-    assert_eq!(registry.live(), 0, "the reference browser is closed");
+    assert_eq!(registry.live(), 0, "the reference browser is killed");
 
     let mut table = DnsTable::default();
     zone(&mut table, "same.test", true, false);
@@ -532,14 +532,15 @@ fn no_chrome_left_after_cancel_and_panic() {
         "{rows:?}"
     );
     assert!(rows[1].phash.is_none());
+    // c.test's score shows a new browser rendered it. Its live count is
+    // not checked: the worker kills that browser as soon as it is done
+    // (fix-plan Task 6), which races `on_row` on the caller's thread.
+    let live_after = live_after.into_inner().unwrap();
     assert_eq!(
-        live_after.into_inner().unwrap(),
-        [
-            ("a.test".to_string(), 1),
-            ("b.test".to_string(), 0),
-            ("c.test".to_string(), 1)
-        ]
+        live_after[..2],
+        [("a.test".to_string(), 1), ("b.test".to_string(), 0)]
     );
+    assert_eq!(live_after[2].0, "c.test");
     assert_eq!(registry.live(), 0);
     assert_eq!(profiles(), before);
 

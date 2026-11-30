@@ -12,11 +12,14 @@
 
 mod support;
 
-use dnstwist::PHash;
 use dnstwist::testing::{
     Browser, BrowserConfig, BrowserRegistry, CHROMEDRIVER_SWITCHES, CancelToken, GuardProxy,
     Proxies, TestHooks, WEBDRIVER_ARGUMENTS, chrome_arguments, find_chrome, find_chrome_among,
-    tunables_from_lookup,
+    phash_from_bits, tunables_from_lookup,
+};
+use dnstwist::{
+    PHash, PageReferences, Permutation, ScanCallbacks, ScanOptions, Scanner, Url, phash_reference,
+    probe_browser,
 };
 use nix::errno::Errno;
 use nix::sys::signal::{Signal, kill, killpg};
@@ -32,8 +35,8 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 use support::fakes::{
-    Endpoint, FakeEndpoint, FakeHttp, HttpReply, ScriptedTcp, Stopper, http_response,
-    read_http_request,
+    DnsEntry, DnsTable, Endpoint, FakeDns, FakeEndpoint, FakeHttp, HttpReply, Rr, ScriptedTcp,
+    Stopper, http_response, read_http_request,
 };
 
 const MISSING: &str = "Chrome or Chromium not found (set ScanOptions::chrome_path or --chrome)";
@@ -1571,6 +1574,9 @@ fn chain_after_load_is_captured() {
 /// Chrome ([`fake_chrome_main`]).
 const FAKE_CHROME: &str = "DNSTWIST_RUST_FAKE_CHROME";
 
+/// Where the fake Chrome appends the method of every command it reads.
+const FAKE_CHROME_LOG: &str = "DNSTWIST_RUST_FAKE_CHROME_LOG";
+
 /// A scripted DevTools peer: when this test binary runs with
 /// [`FAKE_CHROME`] set, this "test" reads commands on fd 3 and answers on
 /// fd 4 in an order real Chrome rarely shows (a lifecycle event before
@@ -1602,11 +1608,21 @@ fn fake_chrome_main() {
     let mut on_evaluate: Option<(Vec<Value>, Vec<Value>)> = None;
     // Whether the next capture is lost to a navigation (never answered).
     let mut lose_capture = false;
+    // Whether the next capture is a real PNG (`PNG_1X1`).
+    let mut real_png = false;
     let mut input = BufReader::new(input);
     let mut message = Vec::new();
     while input.read_until(0, &mut message).unwrap_or(0) > 0 {
         message.pop();
         let command: Value = serde_json::from_slice(&message).unwrap();
+        if let Some(log) = std::env::var_os(FAKE_CHROME_LOG) {
+            let mut f = fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(log)
+                .unwrap();
+            writeln!(f, "{}", command["method"].as_str().unwrap()).unwrap();
+        }
         message.clear();
         let id = command["id"].clone();
         let reply =
@@ -1626,7 +1642,16 @@ fn fake_chrome_main() {
                 send(lifecycle("init", "F1", "L46"));
                 send(lifecycle("load", "F1", "L46"));
             }
+            "Page.captureScreenshot" if real_png => {
+                real_png = false;
+                send(reply(json!({"data": PNG_1X1})));
+            }
             "Page.captureScreenshot" => send(reply(json!({"data": "UE5HREFUQQ=="}))),
+            // Launched without a user agent (the probe): Chrome's own.
+            "Runtime.evaluate" if command["params"]["expression"] == "navigator.userAgent" => {
+                send(reply(json!({"result": {"type": "string",
+                                             "value": "Mozilla/5.0 HeadlessChrome/158"}})))
+            }
             "Runtime.evaluate" if on_evaluate.is_some() => {
                 let (before, after) = on_evaluate.take().unwrap();
                 for e in before {
@@ -1641,6 +1666,13 @@ fn fake_chrome_main() {
                 }
             }
             "Page.navigate" => match command["params"]["url"].as_str().unwrap() {
+                // Loaded; the next capture is a real PNG.
+                "http://png.test/" => {
+                    send(reply(json!({"frameId": "F1", "loaderId": "L50"})));
+                    send(lifecycle("init", "F1", "L50"));
+                    send(lifecycle("load", "F1", "L50"));
+                    real_png = true;
+                }
                 // The whole load before the reply.
                 "http://early.test/" => {
                     send(lifecycle("init", "F1", "L1"));
@@ -1780,26 +1812,74 @@ fn fake_chrome_main() {
     }
 }
 
-#[test]
-fn navigation_against_a_scripted_chrome() {
-    /// Removes the scratch directory, also when the test panics.
-    struct Cleanup(PathBuf);
-    impl Drop for Cleanup {
-        fn drop(&mut self) {
-            let _ = fs::remove_dir_all(&self.0);
-        }
+/// A 1x1 white PNG, base64.
+const PNG_1X1: &str =
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4//8/AAX+Av4N70a4AAAAAElFTkSuQmCC";
+
+/// Removes a scratch directory, also when the test panics.
+struct Cleanup(PathBuf);
+
+impl Drop for Cleanup {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
     }
-    let dir = scratch("scripted");
-    let _cleanup = Cleanup(dir.clone());
+}
+
+/// A "Chrome" in `dir` that runs [`fake_chrome_main`], appends
+/// `<pid> <arguments>` to `dir/launches` for each launch (`exec` keeps
+/// the pid, which is also the process group) and the method of every
+/// command it reads to `dir/methods`.
+fn scripted_chrome(dir: &Path) -> PathBuf {
     let exe = std::env::current_exe().unwrap();
     let script = dir.join("chrome");
     write_script(
         &script,
         &format!(
-            "#!/bin/sh\n{FAKE_CHROME}=1 exec '{}' --exact fake_chrome_main --test-threads=1 >/dev/null\n",
+            "#!/bin/sh\necho \"$$ $*\" >> '{}'\n{FAKE_CHROME}=1 {FAKE_CHROME_LOG}='{}' exec '{}' --exact fake_chrome_main --test-threads=1 >/dev/null\n",
+            dir.join("launches").display(),
+            dir.join("methods").display(),
             exe.display()
         ),
     );
+    script
+}
+
+/// Each launch of a [`scripted_chrome`]: its pid and profile directory.
+fn launches(dir: &Path) -> Vec<(u32, PathBuf)> {
+    fs::read_to_string(dir.join("launches"))
+        .unwrap_or_default()
+        .lines()
+        .map(|line| {
+            let pid = line.split(' ').next().unwrap().parse().unwrap();
+            let profile = line
+                .split(' ')
+                .find_map(|a| a.strip_prefix("--user-data-dir="))
+                .expect("a profile directory");
+            (pid, PathBuf::from(profile))
+        })
+        .collect()
+}
+
+/// Every launch of a [`scripted_chrome`] in `dir` is gone: its process
+/// group and its profile directory. None was asked to close
+/// (`Browser.close`): each was killed (fix-plan Task 6).
+fn assert_launches_gone(dir: &Path, want: usize) {
+    let methods = fs::read_to_string(dir.join("methods")).unwrap_or_default();
+    assert!(methods.contains("Target.attachToTarget"), "{methods}");
+    assert!(!methods.contains("Browser.close"), "{methods}");
+    let launched = launches(dir);
+    assert_eq!(launched.len(), want, "{launched:?}");
+    for (pid, profile) in launched {
+        assert_group_gone(pid);
+        assert!(!profile.exists(), "{}", profile.display());
+    }
+}
+
+#[test]
+fn navigation_against_a_scripted_chrome() {
+    let dir = scratch("scripted");
+    let _cleanup = Cleanup(dir.clone());
+    let script = scripted_chrome(&dir);
     let registry = BrowserRegistry::default();
     let cfg = BrowserConfig {
         useragent: Some("ua".to_string()),
@@ -2212,4 +2292,92 @@ fn http_class_errors_render() {
         get(b, &url).unwrap_or_else(|e| panic!("{url}: {e}"));
         assert_eq!(b.last_error_page(), None, "{url}");
     }
+}
+
+// ------------------------------------------- fix-plan Task 6: kill, not close
+
+fn b64(data: &str) -> Vec<u8> {
+    use base64::Engine;
+    base64::engine::general_purpose::STANDARD
+        .decode(data)
+        .unwrap()
+}
+
+/// Options whose Chrome is a [`scripted_chrome`] in `dir`, with no proxies.
+fn scripted_options(dir: &Path) -> ScanOptions {
+    let mut o = ScanOptions::default();
+    o.chrome_path = Some(scripted_chrome(dir));
+    o.test_hooks.proxies = Some(Vec::new());
+    o
+}
+
+#[test]
+fn probe_and_reference_kill_their_browsers() {
+    let dir = scratch("kill-refs");
+    let _cleanup = Cleanup(dir.clone());
+    let o = scripted_options(&dir);
+    let registry = BrowserRegistry::default();
+
+    // The scripted Chrome answers `Browser.close` but never exits, so a
+    // graceful close would wait `CLOSE_WAIT` (2 s). Timing is too loose a
+    // check under a loaded test run: the method log is the real one.
+    let started = Instant::now();
+    probe_browser(&o, &registry).expect("the probe launches");
+    println!("probe: {:?}", started.elapsed());
+    assert_eq!(registry.live(), 0);
+    assert_launches_gone(&dir, 1);
+
+    let started = Instant::now();
+    let hash = phash_reference("http://png.test/", &o, &registry, &CancelToken::new())
+        .expect("the reference renders");
+    println!("reference: {:?}", started.elapsed());
+    assert_eq!(hash, PHash::from_png(&b64(PNG_1X1)).unwrap());
+    assert_eq!(registry.live(), 0);
+    assert_launches_gone(&dir, 2);
+}
+
+#[test]
+fn scan_end_kills_worker_browsers() {
+    let dir = scratch("kill-workers");
+    let _cleanup = Cleanup(dir.clone());
+    let mut table = DnsTable::default();
+    let entry = |line: &str| DnsEntry {
+        answer: vec![Rr::parse(line)],
+        ..DnsEntry::default()
+    };
+    table.0.insert(
+        "png.test NS".into(),
+        entry("png.test. 300 IN NS ns.png.test."),
+    );
+    table
+        .0
+        .insert("png.test A".into(), entry("png.test. 300 IN A 192.0.2.10"));
+    let dns = FakeDns::start(table);
+    let mut o = scripted_options(&dir);
+    o.threads = 1;
+    o.strict_parity = true;
+    o.tunables.dns_timeout = 0.3;
+    o.test_hooks.dns_servers = vec![dns.addr];
+    o.test_hooks.connect_map = Some(Vec::new());
+    let mut refs = PageReferences::default();
+    refs.phash = Some(phash_from_bits(0));
+    let registry = BrowserRegistry::default();
+    let scanner = Scanner::new(o, &Url::parse("http://ref.test/").unwrap())
+        .unwrap()
+        .with_page_references(refs)
+        .with_browser_registry(registry.clone());
+    let mut rows = vec![Permutation::new("addition", "png.test")];
+    let messages = Mutex::new(Vec::<String>::new());
+    let on_debug = |m: &str| messages.lock().unwrap().push(m.to_string());
+
+    let started = Instant::now();
+    scanner.scan(
+        &mut rows,
+        &CancelToken::new(),
+        ScanCallbacks::new().on_debug(&on_debug),
+    );
+    println!("scan: {:?}", started.elapsed());
+    assert!(rows[0].phash.is_some(), "{:?}", messages.lock().unwrap());
+    assert_eq!(registry.live(), 0);
+    assert_launches_gone(&dir, 1);
 }

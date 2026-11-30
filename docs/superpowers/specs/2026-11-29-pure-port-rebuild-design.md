@@ -1284,6 +1284,12 @@ Features and data are off unless requested.
     unchanged. One visible difference: after a cancel or an outage
     budget stop, the rows already scanned are mostly non-homoglyph rows
     (the `NotScanned` rows mostly homoglyph rows).
+  - Kill, do not gracefully close, the `--phash` validation probe, the
+    reference browser and the workers' browsers when the scan ends
+    (Plan 4, Task P6; fix-plan Task 6). `Browser.close` on a Chrome
+    under 1 s old takes about 0.8 s, against 10 ms for SIGKILL of its
+    process group; the drop path (kill, reap, remove the profile) is
+    the one a cancel always used. No effect on results.
   - Reuse HTTP connections per worker.
   - Fetch the RDAP bootstrap file once per run.
   - Load the GeoIP database once per run.

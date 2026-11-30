@@ -697,8 +697,8 @@ pub(crate) fn validate_post_output_with(
 /// [`Error::Cancelled`] too, and kills the reference browser. The token
 /// is not consulted while validating nor on the `list` path, which never
 /// touches the network. With `phash`, validation includes the browser
-/// probe, which cannot be cancelled: up to 30 s for Chrome to start, then
-/// up to 2 s for it to close, and on macOS first up to 2 s for
+/// probe, which cannot be cancelled: up to 30 s for Chrome to start (it
+/// is then killed at once, not closed), and on macOS first up to 2 s for
 /// `scutil --proxy` when the environment sets no proxy. A cancel during
 /// it takes effect once validation is over.
 pub fn run(o: &Options, cancel: &CancelToken, cb: ScanCallbacks<'_>) -> Result<RunOutput, Error> {

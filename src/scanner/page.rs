@@ -29,8 +29,12 @@
 //! first time a row needs it; after three failed launches the worker
 //! scans its remaining rows without pHash. A browser that crashed is
 //! dropped and relaunched on the next row, as is one whose row panicked.
-//! When `scan` returns normally they are closed gracefully; on cancel they
-//! are killed at once. Unless `allow_private_targets` is set or the user's
+//! When `scan` returns, cancelled or not, they are killed at once
+//! (process group SIGKILL, reap, profile removed), not closed with
+//! `Browser.close`: on a young Chrome a graceful close takes about 0.8 s
+//! against 10 ms for the kill, and nothing is lost by it (fix-plan
+//! Task 6). The validation probe and the pHash reference browser are
+//! killed the same way. Unless `allow_private_targets` is set or the user's
 //! proxies hold an entry it cannot chain to, Chrome renders through one
 //! [`GuardProxy`] shared by the call's browsers (deviation 21).
 
@@ -147,7 +151,7 @@ pub(crate) fn lsh_reference_with(
 }
 
 /// The pHash reference: `url` rendered by a browser of its own, unguarded
-/// (L1516-1530), which is closed afterwards (killed on error or cancel).
+/// (L1516-1530), which is killed afterwards (fix-plan Task 6).
 /// `registry` lets a signal handler kill it meanwhile.
 ///
 /// A `url` that ends on Chrome's error document (a redirect loop, an
@@ -196,13 +200,14 @@ pub(crate) fn phash_reference_with(
             format!("reference rendered Chrome's error page: {text}; scores compare against it")
         });
     }
-    b.close_unless(cancel);
+    // Killed, not closed: a graceful close costs about 0.8 s.
+    drop(b);
     PHash::from_png(&png).map_err(|e| browser::error(e.to_string()))
 }
 
 /// Whether a browser can be started: upstream's `_ = HeadlessBrowser()`
-/// during validation, which launches Chrome without a user agent and
-/// closes it. `TestHooks::browser_probe` replaces it.
+/// during validation, which launches Chrome without a user agent; it is
+/// killed at once, not closed (fix-plan Task 6). `TestHooks::browser_probe` replaces it.
 pub fn probe_browser(
     options: &ScanOptions,
     registry: &BrowserRegistry,
@@ -221,7 +226,8 @@ pub(crate) fn probe_browser_with(
         return result.clone().map_err(browser::error);
     }
     let cfg = unguarded_config(options, None, &proxies())?;
-    Browser::launch(&cfg, registry, &CancelToken::new())?.close();
+    // Dropped: killed, not closed (a graceful close costs about 0.8 s).
+    drop(Browser::launch(&cfg, registry, &CancelToken::new())?);
     Ok(())
 }
 
@@ -559,14 +565,10 @@ impl WorkerBrowser {
         self.browser = None;
     }
 
-    /// The worker is done: the browser is closed gracefully unless
-    /// `cancel` fired, in which case it is killed at once.
-    pub(crate) fn finish(&mut self, cancel: &CancelToken) {
-        if let Some(b) = self.browser.take()
-            && !cancel.is_cancelled()
-        {
-            b.close_unless(cancel);
-        }
+    /// The worker is done: the browser is killed at once, not closed
+    /// (fix-plan Task 6).
+    pub(crate) fn finish(&mut self) {
+        self.browser = None;
     }
 }
 

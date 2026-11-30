@@ -1042,19 +1042,16 @@ impl Browser {
     }
 
     /// Ends the browser gracefully: `Browser.close`, up to 2 s for Chrome
-    /// to exit, then the kill and cleanup of `Drop`. Only for a scan that
-    /// was not cancelled; otherwise drop it.
-    pub fn close(self) {
-        self.close_unless(&CancelToken::new());
-    }
-
-    /// [`close`](Self::close), cut short by `cancel`: once it fires, the
-    /// browser is killed at once (`Drop`).
-    pub(crate) fn close_unless(mut self, cancel: &CancelToken) {
+    /// to exit, then the kill and cleanup of `Drop`. The scanner itself
+    /// never closes: it drops its browsers (killed at once), since a
+    /// graceful close of a young Chrome takes about 0.8 s and gains
+    /// nothing (fix-plan Task 6).
+    pub fn close(mut self) {
         let deadline = Instant::now() + CLOSE_WAIT;
+        let cancel = CancelToken::new();
         // Chrome may exit before it replies: wait for the pipe either way.
-        let _ = self.send("Browser.close", json!({}), None, deadline, cancel);
-        let _ = self.wait_for(deadline, cancel, |st| st.closed.as_ref().map(|_| ()));
+        let _ = self.send("Browser.close", json!({}), None, deadline, &cancel);
+        let _ = self.wait_for(deadline, &cancel, |st| st.closed.as_ref().map(|_| ()));
     }
 
     /// Chrome's pid, also its process group id.
