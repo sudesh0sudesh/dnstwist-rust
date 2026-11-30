@@ -1,0 +1,31 @@
+# source: country-code and CentralNic second-level suffixes for --tld, dnstwist-rust 2026-11-30 (algo-review section 3 item 2)
+# measured 2026-11-30 on six reference brands: 192 candidates, 70 registered (36 %) once wildcard parents were removed
+# left out (2026-11-30): co.com, de.com, eu.com, com.ph and ph; a random 16-character label resolved under each, so every candidate there would look registered
+co.uk
+uk.com
+us.com
+com.co
+com.br
+com.au
+com.mx
+com.tr
+com.ar
+com.cn
+net.cn
+co.in
+co.za
+co.jp
+com.de
+com.ru
+co.nz
+com.sg
+com.hk
+com.pl
+co.il
+com.ua
+co.id
+com.vn
+com.ng
+com.pk
+com.my
+co.kr

@@ -3,7 +3,7 @@
 mod support;
 
 use dnstwist::fuzzer::{
-    InputError, NotUtf8, parse_dictionary, parse_tld_dictionary, read_dictionary,
+    Fuzzer, InputError, NotUtf8, parse_dictionary, parse_tld_dictionary, read_dictionary,
     read_tld_dictionary,
 };
 use std::fs;
@@ -207,5 +207,103 @@ fn bundled_extra_dicts_are_valid() {
             sha,
             "{name}"
         );
+    }
+}
+
+fn data_lines(bytes: &[u8]) -> Vec<String> {
+    String::from_utf8(bytes.to_vec())
+        .unwrap()
+        .lines()
+        .filter(|l| !l.starts_with('#') && !l.is_empty())
+        .map(String::from)
+        .collect()
+}
+
+/// Upstream keeps a `--tld` line only if it matches
+/// `^[a-z0-9-]{2,63}(?:\.[a-z0-9-]{2,63})?$`; every data line of
+/// `cc_slds.dict` must survive, no header line may, and the suffixes whose
+/// parent answers any label (wildcards) stay out.
+#[test]
+fn cc_slds_dict_is_valid() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("dictionaries");
+    let bytes = fs::read(root.join("cc_slds.dict")).unwrap();
+    assert!(bytes.starts_with(b"# source:"));
+    let text = String::from_utf8(bytes.clone()).unwrap();
+    let header: Vec<&str> = text.lines().take_while(|l| l.starts_with('#')).collect();
+    assert!(
+        header.iter().any(|l| l.contains("2026-11-30")),
+        "the header is dated"
+    );
+    let excluded = ["co.com", "de.com", "eu.com", "com.ph", "ph"];
+    for suffix in excluded {
+        assert!(
+            header
+                .iter()
+                .any(|l| l.split([' ', ',', ':', ';', '(', ')']).any(|w| w == suffix)),
+            "the header explains why {suffix} is left out"
+        );
+    }
+
+    let list = parse_tld_dictionary(&bytes).unwrap();
+    let lines = data_lines(&bytes);
+    assert_eq!(list.len(), lines.len(), "a cc-SLD line was filtered out");
+    let mut sorted = list.clone();
+    sorted.sort();
+    let mut want = lines.clone();
+    want.sort();
+    assert_eq!(sorted, want);
+    for suffix in excluded {
+        assert!(!list.iter().any(|s| s == suffix), "{suffix} is a wildcard");
+    }
+    for suffix in ["co.uk", "com.au", "us.com", "co.za", "com.br"] {
+        assert!(list.iter().any(|s| s == suffix), "{suffix} missing");
+    }
+    assert!(list.iter().all(|s| s.split('.').count() == 2), "{list:?}");
+    assert!((20..=40).contains(&list.len()), "{}", list.len());
+
+    // The suffixes reach tld-swap unchanged.
+    let mut f = Fuzzer::new("github.com", &[], &list).unwrap();
+    f.generate(&["tld-swap".to_string()]);
+    let got: Vec<&str> = f.domains().iter().map(|p| p.domain.as_str()).collect();
+    assert!(got.contains(&"github.co.uk"), "{got:?}");
+    assert!(got.contains(&"github.us.com"), "{got:?}");
+    assert!(!got.contains(&"github.co.com"), "{got:?}");
+}
+
+/// The www-prefix squats (wwwbrand.com, wbrand.com) come from the
+/// `dictionary` fuzzer: `w` is a single letter and must pass the
+/// dictionary filter (`^(?:(?:xn--)[a-z0-9-]{3,59}|[a-z0-9-]{1,63})$`).
+#[test]
+fn phishing_dict_has_www_prefixes() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("dictionaries");
+    let words = read_dictionary(&root.join("phishing.dict")).unwrap();
+    for w in ["www", "ww", "w"] {
+        assert!(words.iter().any(|x| x == w), "{w} missing");
+    }
+    assert_eq!(parse_dictionary(b"w\n").unwrap(), ["w"]);
+
+    let mut f = Fuzzer::new("github.com", &words, &[]).unwrap();
+    f.generate(&["dictionary".to_string()]);
+    let got: Vec<&str> = f.domains().iter().map(|p| p.domain.as_str()).collect();
+    for d in [
+        "wwwgithub.com",
+        "www-github.com",
+        "githubwww.com",
+        "wwgithub.com",
+        "wgithub.com",
+        "w-github.com",
+    ] {
+        assert!(got.contains(&d), "{d} missing");
+    }
+}
+
+/// Every bundled dictionary is described in the README.
+#[test]
+fn readme_lists_every_bundled_dictionary() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let readme = fs::read_to_string(root.join("README.md")).unwrap();
+    for entry in fs::read_dir(root.join("dictionaries")).unwrap() {
+        let name = entry.unwrap().file_name().into_string().unwrap();
+        assert!(readme.contains(&name), "README does not mention {name}");
     }
 }

@@ -43,7 +43,8 @@ DNS lookups go to Cloudflare and Google (`1.1.1.1`, `1.0.0.1`, `8.8.8.8`,
 route), not to the system's resolvers as in upstream (deviation 25):
 filtering ISP resolvers answer many lookalikes with a block page.
 `--nameservers system` uses `/etc/resolv.conf` as upstream does, and
-`--nameservers LIST` any servers you choose. `--strict-parity` does not
+`--nameservers LIST` any servers you choose; whichever you pick should not
+filter (see "Use an unfiltered resolver" below). `--strict-parity` does not
 change the resolvers.
 
 Scanning sends real DNS queries (and with `-b`, `-m`, `-w` HTTP, SMTP and
@@ -122,14 +123,43 @@ by sha256 in the test suite.
   `--dictionary`.
 - `dictionaries/common_tlds.dict`, `abused_tlds.dict`: TLD lists for `--tld`.
 
-Two files are added here and are opt-in only (nothing reads them unless you
-pass them):
+Three files are added here and are opt-in only (nothing reads them unless
+you pass them). The first line of each file records its source.
 
 - `dictionaries/phishing.dict`: curated combosquatting keywords
-  (`login`, `secure`, `verify`, ...) for `--dictionary`.
+  (`login`, `secure`, `verify`, ...) for `--dictionary`. It also holds
+  `www`, `ww` and `w`, so the dictionary fuzzer makes the www-prefix
+  squats (`wwwexample.com`, `www-example.com`, `wexample.com`,
+  `examplewww.com`) that no default fuzzer generates.
 - `dictionaries/abused_tlds_2026.dict`: TLDs from the Interisle "Phishing
-  Landscape 2025" ranking by phishing domain score, for `--tld`. The first
-  line of each file records its source.
+  Landscape 2025" ranking by phishing domain score, for `--tld`.
+- `dictionaries/cc_slds.dict`: second-level suffixes such as `co.uk`,
+  `com.au`, `us.com` and `co.za`, for `--tld`. On six reference brands 36 %
+  of these candidates were registered. `co.com`, `de.com`, `eu.com` and
+  `com.ph` are left out on purpose: their parents answer any label (a
+  wildcard), so every candidate under them would look registered. The
+  header gives the date of that check.
+
+### Choosing dictionaries
+
+- **Small brands: prefer TLD lists to word lists.** In a measured run
+  (2026-11-30) the combo dictionaries (`--dictionary`) found nothing for
+  two small brands and cost about 200 extra lookups each, while TLD swaps
+  (`--tld common_tlds.dict`, `abused_tlds_2026.dict`, `cc_slds.dict`) found
+  three or four registered lookalikes each. Combo lists pay off mainly for
+  famous brands.
+- **Many TLD-swap hits are defensive registrations.** Large brands register
+  their own name under many TLDs and second-level suffixes (26 % of one
+  brand's registered rows sat on brand-protection registrars). The tool
+  does not label these: check `dns_ns`, `whois_registrar` or the page
+  before treating a hit as hostile.
+- **Use an unfiltered resolver.** A resolver that rewrites answers (ISP
+  "safe browsing" filters, corporate DNS firewalls) makes blocked
+  lookalikes look registered and points their banners, mxcheck and
+  screenshots at the block page; one ISP resolver did this for 12-23 % of
+  registered rows. The default public resolvers (Cloudflare and Google,
+  above) do not filter. If you pass `--nameservers system` or your own
+  `--nameservers LIST`, make sure those servers do not filter either.
 
 ## Library
 
