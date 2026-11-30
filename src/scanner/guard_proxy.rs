@@ -1528,14 +1528,21 @@ mod tests {
         );
         let took = started.elapsed();
         assert!(took < Duration::from_secs(2), "{took:?}");
-        // The kept-alive connections were the ones closed.
+        // The kept-alive connections were the ones closed. The first read
+        // may have left the body (`hi`) unread: read past it to the EOF.
         let closed = kept
             .iter_mut()
             .filter(|s| {
                 let mut s: &TcpStream = s;
                 s.set_read_timeout(Some(Duration::from_millis(200)))
                     .unwrap();
-                matches!(s.read(&mut [0u8; 16]), Ok(0))
+                loop {
+                    match s.read(&mut [0u8; 16]) {
+                        Ok(0) => break true,
+                        Ok(_) => {}
+                        Err(_) => break false,
+                    }
+                }
             })
             .count();
         assert!(closed >= 1, "an idle connection gave its slot up");
