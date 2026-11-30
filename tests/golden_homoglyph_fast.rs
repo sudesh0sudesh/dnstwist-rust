@@ -214,19 +214,20 @@ fn cli_rejects_bad_mode_and_abbreviations() {
 }
 
 /// The option is listed in `--help` with its warning (U-D4); removing
-/// its entry gives upstream's help byte for byte, at every width, and
-/// `--strict-parity` prints upstream's help.
+/// its entry and `--phash-algo`'s (deviation 31) gives upstream's help
+/// byte for byte, at every width, and `--strict-parity` prints upstream's
+/// help.
 #[test]
 fn help_lists_the_option_with_its_warning() {
     for cols in [60usize, 80, 120] {
         let port = help_text("dnstwist", cols, "darwin", 16);
         let upstream = upstream_help_text("dnstwist", cols, "darwin", 16);
         assert!(!upstream.contains("homoglyph-mode"));
-        let entry: String = {
-            let lines: Vec<&str> = port.lines().collect();
+        let entry = |text: &str, option: &str| -> String {
+            let lines: Vec<&str> = text.lines().collect();
             let start = lines
                 .iter()
-                .position(|l| l.trim_start().starts_with("--homoglyph-mode"))
+                .position(|l| l.trim_start().starts_with(option))
                 .unwrap();
             let end = lines[start + 1..]
                 .iter()
@@ -234,8 +235,11 @@ fn help_lists_the_option_with_its_warning() {
                 .map_or(lines.len(), |n| start + 1 + n);
             lines[start..end].iter().map(|l| format!("{l}\n")).collect()
         };
-        assert_eq!(port.replacen(&entry, "", 1), upstream, "cols {cols}");
-        let flat = entry.split_whitespace().collect::<Vec<_>>().join(" ");
+        let homoglyph = entry(&port, "--homoglyph-mode");
+        let stripped = port.replacen(&homoglyph, "", 1);
+        let stripped = stripped.replacen(&entry(&stripped, "--phash-algo"), "", 1);
+        assert_eq!(stripped, upstream, "cols {cols}");
+        let flat = homoglyph.split_whitespace().collect::<Vec<_>>().join(" ");
         assert_eq!(
             flat,
             "--homoglyph-mode {normal,fast} Homoglyph mode (default: normal); fast is quicker \

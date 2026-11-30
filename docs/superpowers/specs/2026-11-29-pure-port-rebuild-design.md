@@ -286,9 +286,9 @@ Argument handling reproduces upstream's argparse behaviour (L1255-1464):
   argv, prints the bold header line followed by argparse-formatted help,
   and exits 0. The help text is reproduced byte for byte, including the
   machine-dependent default User-Agent (`(<platform> <bits>-bit)`) and
-  thread count, except for one added entry, `--homoglyph-mode`
-  (deviation 28); with `--strict-parity` in argv it is upstream's byte for
-  byte.
+  thread count, except for two added entries, `--homoglyph-mode`
+  (deviation 28) and `--phash-algo` (deviation 31); with
+  `--strict-parity` in argv it is upstream's byte for byte.
 - **Unique long-option prefixes are accepted,** as with argparse
   `allow_abbrev`, for example `--reg --form list`.
 - **`--lsh`** takes an optional value with choices `ssdeep`/`tlsh`,
@@ -1415,6 +1415,60 @@ Kept short and listed in the README:
       page). A filter that answers only listed names, or answers NXDOMAIN
       or `0.0.0.0` for blocked ones, passes; no per-row rule is added
       (the measured "A TTL 0 and NS NODATA" rule fits only one ISP).
+31. **DCT pHash and reference self-score** (Plan 4, Task S2; algorithm
+    review items 9-11; evidence: `plan-4-evidence/s1-similarity-eval.md`).
+    Opt-in; with neither option pHash is upstream's, bit for bit.
+    - **`--phash-algo {ahash,dct}`** (exact match; listed in `--help`, as
+      `--homoglyph-mode` is; upstream's help under `--strict-parity`),
+      library `ScanOptions::phash_algorithm` (`PhashAlgorithm::Ahash` by
+      default). `dct` is Python imagehash 4.3.2's `phash(image, 8)`:
+      Pillow's `convert('L')` and LANCZOS 32x32 (the same port as the
+      aHash), scipy's unnormalised DCT-II down the columns then along the
+      rows, the top-left 8x8, a bit per coefficient above their median.
+      The port sums the DCT directly (no FFT); on 1,209 non-blank scanner
+      captures and S1 renders it equals imagehash bit for bit, and the
+      golden test (`tests/golden/phash/dct.json`,
+      `tools/reference/phash_dct.py`) pins 207 synthetic images.
+      The score is upstream's `__sub__` formula on the 64 bits. The
+      reference is hashed with the option, each row with the reference's
+      algorithm.
+    - **Blank guard.** Every hash records whether its image is blank:
+      the 32x32 LANCZOS greyscale image's population standard deviation
+      is below 3 (`PHash::is_blank`; integer arithmetic). On all 2,226
+      captures and renders this agrees with S1's measure (128x64
+      bilinear). A blank image's DCT coefficients are floating-point
+      noise (S1: 401 of 401 blank captures differ between
+      implementations), so `PHash::score_checked` gives no score when
+      either DCT hash is blank: the row has no `phash`, with the debug
+      line `<domain> pHash: blank page, no DCT score`; a blank reference
+      gives `reference is blank; DCT scores are off` once and no row a
+      score. A synthetic image whose DCT has a coefficient exactly on the
+      median (a 9x9 checkerboard) has implementation-dependent bits too;
+      no screenshot was seen to have one, so it is not guarded, and the
+      golden file records no bits for those 8 images. Upstream's hash is
+      never guarded.
+    - **Calibration** (S1, on upstream's scale): `dct` 28 for no false
+      positive in any set (TPR 0.86 pooled), 21 for about 1 % (TPR 0.87);
+      upstream's aHash 54 for 1 % (TPR 0.52). Neither detects other
+      pages of the same site.
+    - **Reference self-score** (library only):
+      `ScanOptions::phash_reference_self_score` loads the reference page a
+      second time in the reference browser (same settle wait) and scores
+      the second capture against the first with `score_checked`:
+      `PhashReference::self_score` from `phash_reference_checked`,
+      `PageReferences::reference_self_score` and
+      `RunOutput::reference_self_score`, plus the debug line
+      `reference self-score: <n>`. The row scores keep using the first
+      capture. A failed second load leaves it `None` with a debug line; a
+      cancel fails the reference. Below 80, or with a blank reference,
+      the row scores are unreliable (S1: microsoft.com's countdown banner
+      gives 75 under `dct`). Off by default: the second load costs time
+      and one more request to the reference site.
+    - **Not shipped** (S1 evidence): dHash (needs the same blank guard
+      and still ranks below DCT), the strict and text-only LSH
+      normalisers (`--lsh-normalize`): both scored below upstream's
+      normaliser on live data (TLSH AUC 0.919 and 0.865 against 0.974).
+      The README recommends `--lsh tlsh` with S1's thresholds instead.
 
 **Plan 3 status (LSH and pHash): complete.** `--lsh` (ssdeep, TLSH),
 `--lsh-url`, `-p/--phash`, `--phash-url` and `--screenshots` work in the

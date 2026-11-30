@@ -74,7 +74,8 @@ fn cli_matches_python() {
         if want_out.starts_with(HEADER) {
             // Help depends on the machine; compare through help_text.
             // The fixture is upstream's help; the port's adds
-            // `--homoglyph-mode` (deviation 28, golden_homoglyph_fast.rs).
+            // `--homoglyph-mode` (deviation 28, golden_homoglyph_fast.rs)
+            // and `--phash-algo` (deviation 31).
             let cols: usize = env["COLUMNS"].parse().unwrap();
             let machine = &case["machine"];
             let recorded = upstream_help_text(
@@ -466,4 +467,124 @@ fn phash_settle_flag_is_hidden_exact_and_reaches_the_scan_options() {
         abbrev.stderr,
         "usage: dnstwist [OPTION]... DOMAIN\ndnstwist: error: unrecognized arguments: --phash-s\n"
     );
+}
+
+/// Plan 4 Task S2 (deviation 31): `--phash-algo {ahash,dct}` is listed in
+/// `--help`, exact match only, sets `ScanOptions::phash_algorithm`
+/// (upstream's `ahash` by default), refuses other names with argparse's
+/// `choices` error, and leaves `-f list` output and upstream's `--phash-`
+/// abbreviation alone.
+#[test]
+fn phash_algo_option_reaches_the_scan_options() {
+    use dnstwist::PhashAlgorithm;
+    use dnstwist::cli::args::{Parsed, parse};
+    use dnstwist::cli::options_from_args;
+    let options = |args: &[&str]| {
+        let Ok(Parsed::Args(a)) = parse(&owned(args), 4, "ua") else {
+            panic!("{args:?}");
+        };
+        options_from_args(&a, &HashMap::new())
+    };
+    assert_eq!(
+        options(&["x.com"]).scan.phash_algorithm,
+        PhashAlgorithm::Ahash
+    );
+    for (args, want) in [
+        (&["--phash-algo", "dct", "x.com"][..], PhashAlgorithm::Dct),
+        (&["--phash-algo=dct", "x.com"], PhashAlgorithm::Dct),
+        (&["--phash-algo", "ahash", "x.com"], PhashAlgorithm::Ahash),
+        (
+            &["--phash-algo", "dct", "--phash-algo", "ahash", "x.com"],
+            PhashAlgorithm::Ahash,
+        ),
+    ] {
+        assert_eq!(options(args).scan.phash_algorithm, want, "{args:?}");
+    }
+    // `--phash-` still abbreviates upstream's `--phash-url` only.
+    let o = options(&["--phash-", "http://u.test/", "x.com"]);
+    assert_eq!(o.phash_url.as_deref(), Some("http://u.test/"));
+    assert_eq!(o.scan.phash_algorithm, PhashAlgorithm::Ahash);
+
+    let env = HashMap::from([("COLUMNS".to_string(), "80".to_string())]);
+    let usage = "usage: dnstwist [OPTION]... DOMAIN\ndnstwist: error: ";
+    for (args, err) in [
+        (
+            &["--phash-algo", "dhash", "x.com"][..],
+            "argument --phash-algo: invalid choice: 'dhash' (choose from ahash, dct)",
+        ),
+        (
+            &["--phash-algo", "DCT", "x.com"],
+            "argument --phash-algo: invalid choice: 'DCT' (choose from ahash, dct)",
+        ),
+        (
+            &["x.com", "--phash-algo"],
+            "argument --phash-algo: expected one argument",
+        ),
+        // argparse: `dct` becomes the domain, `x.com` is left over
+        (
+            &["--phash-a", "dct", "x.com"],
+            "unrecognized arguments: --phash-a x.com",
+        ),
+    ] {
+        let got = invoke(&owned(args), &env, false);
+        assert_eq!(got.exit, 2, "{args:?}");
+        assert_eq!(got.stdout, "", "{args:?}");
+        assert_eq!(got.stderr, format!("{usage}{err}\n"), "{args:?}");
+    }
+
+    // Default output unchanged: `-f list` is the same with either value.
+    let list = invoke(&owned(&["-f", "list", "github.com"]), &env, false);
+    assert_eq!(list.exit, 0);
+    for algo in ["ahash", "dct"] {
+        let got = invoke(
+            &owned(&["--phash-algo", algo, "-f", "list", "github.com"]),
+            &env,
+            false,
+        );
+        assert_eq!(
+            (got.exit, &got.stdout, &got.stderr),
+            (list.exit, &list.stdout, &list.stderr),
+            "{algo}"
+        );
+    }
+}
+
+/// The port's `--help` lists `--phash-algo` with its warning; removing
+/// it and `--homoglyph-mode` gives upstream's help byte for byte at every
+/// width, and `--strict-parity --help` prints upstream's.
+#[test]
+fn help_lists_phash_algo() {
+    for cols in [60usize, 80, 120] {
+        let port = help_text("dnstwist", cols, "darwin", 16);
+        let upstream = upstream_help_text("dnstwist", cols, "darwin", 16);
+        assert!(!upstream.contains("phash-algo"));
+        let mut stripped = port.clone();
+        let mut entries = Vec::new();
+        for option in ["--homoglyph-mode", "--phash-algo"] {
+            let lines: Vec<&str> = stripped.lines().collect();
+            let start = lines
+                .iter()
+                .position(|l| l.trim_start().starts_with(option))
+                .unwrap();
+            let end = lines[start + 1..]
+                .iter()
+                .position(|l| !l.starts_with("    "))
+                .map_or(lines.len(), |n| start + 1 + n);
+            let entry: String = lines[start..end].iter().map(|l| format!("{l}\n")).collect();
+            stripped = stripped.replacen(&entry, "", 1);
+            entries.push(entry.split_whitespace().collect::<Vec<_>>().join(" "));
+        }
+        assert_eq!(stripped, upstream, "cols {cols}");
+        assert_eq!(
+            entries[1],
+            "--phash-algo {ahash,dct} pHash algorithm (default: ahash); dct ranks clones \
+             better, no score for blank pages",
+            "cols {cols}"
+        );
+    }
+    let env = HashMap::from([("COLUMNS".to_string(), "80".to_string())]);
+    let help = invoke(&owned(&["--help"]), &env, false);
+    assert!(help.stdout.contains("--phash-algo {ahash,dct}"));
+    let strict = invoke(&owned(&["--strict-parity", "--help"]), &env, false);
+    assert!(!strict.stdout.contains("phash-algo"));
 }

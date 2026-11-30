@@ -358,10 +358,14 @@ fn list_format_never_touches_the_network() {
         o.scan.tunables.dns_timeout = 5.0;
         o.scan.test_hooks.dns_servers = vec![dns];
         o.scan.test_hooks.connect_map = Some(Vec::new());
+        // Deviation 31's options change nothing for `list` either.
+        o.scan.phash_algorithm = dnstwist::PhashAlgorithm::Dct;
+        o.scan.phash_reference_self_score = true;
         let started = Instant::now();
         let out = run(&o, &CancelToken::new(), ScanCallbacks::default()).unwrap();
         assert!(started.elapsed() < Duration::from_secs(2));
         assert_eq!(out.report, ScanReport::default());
+        assert_eq!(out.reference_self_score, None);
         let rows = out.rows;
         let mut fuzz = Fuzzer::new("example.test", &[], &[]).unwrap();
         fuzz.generate(&[]);

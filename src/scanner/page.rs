@@ -14,8 +14,9 @@
 //!
 //! 1. **pHash** (with a reference pHash or a screenshot directory): the
 //!    worker's browser loads `url.full_uri(domain)` and takes a screenshot;
-//!    the row gets `phash` (reference score) and the screenshot is written
-//!    as `{run id:08x}_{domain}.png`.
+//!    the row gets `phash` (reference score, with the reference's
+//!    algorithm; none for a DCT hash when either page is blank) and the
+//!    screenshot is written as `{run id:08x}_{domain}.png`.
 //! 2. **LSH** (with a reference digest): the page is fetched
 //!    (`verify=False`, guarded unless `allow_private_targets`); unless its
 //!    effective URL, cut at `?`, is the reference's, the row gets `ssdeep`
@@ -43,7 +44,7 @@ use super::guard_proxy::GuardProxy;
 use super::http::{FetchError, FetchOptions, fetch_options, fetch_page, proxy_endpoint};
 use super::lsh::{lsh_disabled, ssdeep_compare, ssdeep_hash, tlsh_diff, tlsh_hash, tlsh_score};
 use super::options::ScanOptions;
-use super::phash::PHash;
+use super::phash::{PHash, PhashAlgorithm};
 use super::proxy::Proxies;
 use super::{CancelToken, Cancelled, Debug, debug};
 use crate::fuzzer::Permutation;
@@ -99,8 +100,12 @@ pub struct PageReferences {
     /// The LSH algorithm and reference page; rows get `ssdeep` or `tlsh`
     /// only when the reference has a digest.
     pub lsh: Option<(LshAlgorithm, ReferencePage)>,
-    /// The reference pHash; rows get `phash`.
+    /// The reference pHash; rows get `phash`, hashed with its algorithm.
     pub phash: Option<PHash>,
+    /// The reference self-score, when it was asked for
+    /// ([`ScanOptions::phash_reference_self_score`]); the scan does not
+    /// use it.
+    pub reference_self_score: Option<u8>,
     /// Where each rendered row's screenshot is written
     /// (`{id:08x}_{domain}.png`, one random 32-bit id per scan call), as
     /// upstream's `--screenshots`. Rows are rendered when this or `phash`
@@ -150,6 +155,22 @@ pub(crate) fn lsh_reference_with(
     })
 }
 
+/// The pHash reference with its self-score
+/// ([`phash_reference_checked`]).
+#[non_exhaustive]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PhashReference {
+    /// The reference pHash, with [`ScanOptions::phash_algorithm`].
+    pub hash: PHash,
+    /// With [`ScanOptions::phash_reference_self_score`]: the score of a
+    /// second render of the reference against the first (100: the same
+    /// hash). `None` without the option, when the second render failed,
+    /// or with the DCT hash when either capture is blank. The Plan 4 S1
+    /// corpus suggests distrusting the row scores when it is below 80 or
+    /// the reference is blank ([`PHash::is_blank`]).
+    pub self_score: Option<u8>,
+}
+
 /// The pHash reference: `url` rendered by a browser of its own, unguarded
 /// (L1516-1530), which is killed afterwards (fix-plan Task 6).
 /// `registry` lets a signal handler kill it meanwhile.
@@ -166,7 +187,7 @@ pub fn phash_reference(
     cancel: &CancelToken,
 ) -> Result<PHash, BrowserError> {
     let proxies = Proxies::system(&options.test_hooks);
-    phash_reference_with(url, options, &proxies, registry, cancel, None)
+    phash_reference_with(url, options, &proxies, registry, cancel, None).map(|r| r.hash)
 }
 
 /// [`phash_reference`], calling `on_debug` with
@@ -180,10 +201,26 @@ pub fn phash_reference_debug(
     on_debug: &(dyn Fn(&str) + Sync),
 ) -> Result<PHash, BrowserError> {
     let proxies = Proxies::system(&options.test_hooks);
-    phash_reference_with(url, options, &proxies, registry, cancel, Some(on_debug))
+    phash_reference_with(url, options, &proxies, registry, cancel, Some(on_debug)).map(|r| r.hash)
 }
 
-/// [`phash_reference_debug`] with the run's proxy settings, read once.
+/// [`phash_reference_debug`] with the self-score
+/// ([`ScanOptions::phash_reference_self_score`]). `on_debug` also gets
+/// `reference is blank; DCT scores are off` for a blank DCT reference,
+/// `reference self-score: <n>` and, when the second render fails,
+/// `reference self-score: <error>`.
+pub fn phash_reference_checked(
+    url: &str,
+    options: &ScanOptions,
+    registry: &BrowserRegistry,
+    cancel: &CancelToken,
+    on_debug: Option<&(dyn Fn(&str) + Sync)>,
+) -> Result<PhashReference, BrowserError> {
+    let proxies = Proxies::system(&options.test_hooks);
+    phash_reference_with(url, options, &proxies, registry, cancel, on_debug)
+}
+
+/// [`phash_reference_checked`] with the run's proxy settings, read once.
 pub(crate) fn phash_reference_with(
     url: &str,
     options: &ScanOptions,
@@ -191,18 +228,46 @@ pub(crate) fn phash_reference_with(
     registry: &BrowserRegistry,
     cancel: &CancelToken,
     on_debug: Debug<'_>,
-) -> Result<PHash, BrowserError> {
+) -> Result<PhashReference, BrowserError> {
+    let algorithm = options.phash_algorithm;
+    let settle = options.phash_settle_animations;
     let cfg = unguarded_config(options, Some(options.useragent.clone()), proxies)?;
     let mut b = Browser::launch(&cfg, registry, cancel)?;
-    let png = capture(&mut b, url, options.phash_settle_animations, cancel)?;
+    let png = capture(&mut b, url, settle, cancel)?;
     if let Some(text) = b.last_error_page() {
         debug(on_debug, || {
             format!("reference rendered Chrome's error page: {text}; scores compare against it")
         });
     }
+    let hash = PHash::from_png_with(&png, algorithm).map_err(|e| browser::error(e.to_string()))?;
+    if algorithm == PhashAlgorithm::Dct && hash.is_blank() {
+        debug(on_debug, || {
+            "reference is blank; DCT scores are off".to_string()
+        });
+    }
+    let mut self_score = None;
+    if options.phash_reference_self_score {
+        // A second, independent load in the same browser.
+        let again = capture(&mut b, url, settle, cancel).and_then(|png| {
+            PHash::from_png_with(&png, algorithm).map_err(|e| browser::error(e.to_string()))
+        });
+        match again {
+            Ok(second) => {
+                self_score = hash.score_checked(&second);
+                match self_score {
+                    Some(n) => debug(on_debug, || format!("reference self-score: {n}")),
+                    None => debug(on_debug, || {
+                        "reference self-score: none (a capture is blank)".to_string()
+                    }),
+                }
+            }
+            Err(e) if cancel.is_cancelled() => return Err(e),
+            Err(e) => debug(on_debug, || format!("reference self-score: {e}")),
+        }
+    }
     // Killed, not closed: a graceful close costs about 0.8 s.
     drop(b);
-    PHash::from_png(&png).map_err(|e| browser::error(e.to_string()))
+    Ok(PhashReference { hash, self_score })
 }
 
 /// Whether a browser can be started: upstream's `_ = HeadlessBrowser()`
@@ -441,8 +506,17 @@ impl PageRun {
             }
         };
         if let Some(reference) = &self.refs.phash {
-            match PHash::from_png(&png) {
-                Ok(hash) => row.phash = Some(i64::from(reference.score(&hash))),
+            match PHash::from_png_with(&png, reference.algorithm()) {
+                Ok(hash) => match reference.score_checked(&hash) {
+                    Some(score) => row.phash = Some(i64::from(score)),
+                    // A blank reference is reported once, before the scan.
+                    None if hash.is_blank() => {
+                        debug(on_debug, || {
+                            format!("{domain} pHash: blank page, no DCT score")
+                        });
+                    }
+                    None => {}
+                },
                 Err(e) => debug(on_debug, || format!("{domain} pHash: {e}")),
             }
         }

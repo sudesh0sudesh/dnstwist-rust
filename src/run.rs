@@ -204,6 +204,11 @@ pub struct RunOutput {
     /// [`Scanner::scan`]'s report; the default for `list`, which does not
     /// scan.
     pub report: ScanReport,
+    /// With `phash` and [`ScanOptions::phash_reference_self_score`]: the
+    /// pHash reference's self-score (see
+    /// [`PhashReference::self_score`](crate::PhashReference::self_score)).
+    /// Library only (deviation 31).
+    pub reference_self_score: Option<u8>,
 }
 
 /// What [`validate_pre_output`] read: the fuzzer selection, the dictionary
@@ -350,7 +355,7 @@ impl Validated {
                     .unwrap_or_else(|e| e.into_inner())
                     .push(m.to_string())
             };
-            let phash = phash_reference_with(
+            let reference = phash_reference_with(
                 &url,
                 &o.scan,
                 &proxies,
@@ -368,7 +373,8 @@ impl Validated {
             for line in lines.into_inner().unwrap_or_else(|e| e.into_inner()) {
                 step(RefStep::Debug(&line))?;
             }
-            refs.phash = Some(phash);
+            refs.phash = Some(reference.hash);
+            refs.reference_self_score = reference.self_score;
             // Upstream sets the screenshot directory only with --phash.
             refs.screenshot_dir = given_path(&o.screenshots).map(Path::to_path_buf);
         }
@@ -724,6 +730,7 @@ pub fn run(o: &Options, cancel: &CancelToken, cb: ScanCallbacks<'_>) -> Result<R
         return Ok(RunOutput {
             rows,
             report: ScanReport::default(),
+            reference_self_score: None,
         });
     }
     let refs = validated.page_references(o, cancel, &mut |step| {
@@ -732,6 +739,7 @@ pub fn run(o: &Options, cancel: &CancelToken, cb: ScanCallbacks<'_>) -> Result<R
         }
         Ok::<(), Error>(())
     })?;
+    let reference_self_score = refs.reference_self_score;
     let scanner = validated.run_scanner(o.scan.clone(), refs)?;
     let on_debug = cb.on_debug;
     let report = scanner.scan(&mut rows, cancel, cb);
@@ -748,7 +756,11 @@ pub fn run(o: &Options, cancel: &CancelToken, cb: ScanCallbacks<'_>) -> Result<R
         }
     }
     sort_permutations(&mut rows);
-    Ok(RunOutput { rows, report })
+    Ok(RunOutput {
+        rows,
+        report,
+        reference_self_score,
+    })
 }
 
 /// The scanned rows `registered` and `unregistered` keep, with only the

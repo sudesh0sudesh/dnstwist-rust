@@ -10,6 +10,7 @@ use crate::VERSION;
 use crate::fuzzer::HomoglyphMode;
 use crate::py::{py_float, py_int, py_repr, strip as py_strip};
 use crate::run::lsh_choice_error;
+use crate::scanner::phash::PhashAlgorithm;
 
 /// Parsed command line.
 #[derive(Debug, Clone, PartialEq)]
@@ -61,6 +62,8 @@ pub struct Args {
     /// Hidden `--phash-settle` (deviation 23, Plan 4 user decision U-D3):
     /// the animation settle wait before each pHash screenshot.
     pub phash_settle: bool,
+    /// `--phash-algo {ahash,dct}` (deviation 31): the pHash algorithm.
+    pub phash_algo: PhashAlgorithm,
 }
 
 /// What a successful parse asks for.
@@ -140,6 +143,7 @@ enum Dest {
     WildcardCheck,
     ResolverCheck,
     PhashSettle,
+    PhashAlgo,
 }
 
 struct Opt {
@@ -152,8 +156,8 @@ struct Opt {
     help: Option<&'static str>,
     /// The options that are not upstream's (`--psl-file`, deviation 14,
     /// the hidden health, SSRF and Chrome flags, deviations 20, 21
-    /// and 23, `--homoglyph-mode`, deviation 28, and the scan-trust
-    /// flags, deviations 29 and 30) refuse
+    /// and 23, `--homoglyph-mode`, deviation 28, the scan-trust
+    /// flags, deviations 29 and 30, and `--phash-algo`, deviation 31) refuse
     /// abbreviations, so every upstream command line keeps its meaning.
     abbrev: bool,
 }
@@ -199,7 +203,7 @@ const fn port(
 
 /// Upstream L1259-1286, in order, then the port's hidden options.
 #[rustfmt::skip]
-const OPTS: [Opt; 33] = [
+const OPTS: [Opt; 34] = [
     opt(Dest::All, Some("-a"), "--all", Kind::Flag, None,
         Some("Print all DNS records instead of the first ones")),
     opt(Dest::Banners, Some("-b"), "--banners", Kind::Flag, None,
@@ -254,6 +258,8 @@ const OPTS: [Opt; 33] = [
     hidden(Dest::WildcardCheck, "--wildcard-check", Kind::Flag, None),
     hidden(Dest::ResolverCheck, "--resolver-check", Kind::Flag, None),
     hidden(Dest::PhashSettle, "--phash-settle", Kind::Flag, None),
+    port(Dest::PhashAlgo, "--phash-algo", Kind::Value, Some("{ahash,dct}"),
+        Some("pHash algorithm (default: ahash); dct ranks clones better, no score for blank pages")),
 ];
 
 const DESCRIPTION: &str = "Domain name permutation engine for detecting homograph phishing attacks, \
@@ -432,6 +438,7 @@ pub fn parse(args: &[String], threads: i64, useragent: &str) -> Result<Parsed, S
         chrome: None,
         homoglyph_mode: HomoglyphMode::Normal,
         wildcard_check: false,
+        phash_algo: PhashAlgorithm::Ahash,
         resolver_check: false,
         phash_settle: false,
     };
@@ -694,6 +701,15 @@ fn take_action(o: &Opt, values: Vec<String>, ns: &mut Args) -> Result<bool, Stri
                         )
                     })?;
                 }
+                Dest::PhashAlgo => {
+                    // argparse's `choices` check and message.
+                    ns.phash_algo = v.parse().map_err(|_| {
+                        arg_error(
+                            o,
+                            &format!("invalid choice: {} (choose from ahash, dct)", py_repr(&v)),
+                        )
+                    })?;
+                }
                 d => {
                     *match d {
                         Dest::Dictionary => &mut ns.dictionary,
@@ -909,7 +925,8 @@ pub fn version_text(columns: usize) -> String {
 }
 
 /// `parser.format_help()` for the port's parser: upstream's help plus the
-/// port options that have help (`--homoglyph-mode`, deviation 28).
+/// port options that have help (`--homoglyph-mode`, deviation 28, and
+/// `--phash-algo`, deviation 31).
 pub fn help_text(argv0: &str, columns: usize, platform: &str, threads: usize) -> String {
     format_help(argv0, columns, platform, threads, true)
 }

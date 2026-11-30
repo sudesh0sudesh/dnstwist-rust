@@ -1,9 +1,15 @@
 //! Golden tests for the pHash against upstream dnstwist's `pHash` class
 //! (Pillow 13.0.0's `convert('L')` and LANCZOS resize to 8x8) and its
 //! `__sub__` score. Written by `tools/reference/golden.py --phash-only`.
+//!
+//! `dct.json` holds Python imagehash 4.3.2's `phash(image, 8)` of the same
+//! images, for the opt-in `--phash-algo dct` (deviation 31), and whether
+//! each one is blank. Images whose DCT bits are floating-point noise (blank
+//! ones, and symmetric patterns with a coefficient on the median) have no
+//! bits recorded. Written by `tools/reference/phash_dct.py`.
 
 use dnstwist::testing::phash_from_bits;
-use dnstwist::{PHash, PhashError};
+use dnstwist::{PHash, PhashAlgorithm, PhashError};
 use serde_json::Value;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -84,6 +90,143 @@ fn sub_matches_upstream() {
         }
     }
     report("sub", rows.len() * 6, failures);
+}
+
+// ------------------------------------------------- DCT hash (deviation 31)
+
+#[test]
+fn dct_matches_imagehash() {
+    let rows = load("dct.json");
+    assert_eq!(rows.len(), load("phash.json").len());
+    let hashed = rows.iter().filter(|r| r["bits"].is_string()).count();
+    assert!(hashed >= 200, "only {hashed} hashed images");
+    let mut failures = Vec::new();
+    for row in &rows {
+        let file = row["file"].as_str().unwrap();
+        let blank = row["blank"].as_bool().unwrap();
+        let png = fs::read(dir().join("images").join(file)).unwrap();
+        let hash = match PHash::from_png_with(&png, PhashAlgorithm::Dct) {
+            Ok(hash) => hash,
+            Err(e) => {
+                failures.push(format!("{file}: error {e}"));
+                continue;
+            }
+        };
+        assert_eq!(hash.algorithm(), PhashAlgorithm::Dct);
+        if hash.is_blank() != blank {
+            failures.push(format!(
+                "{file}: blank {}, want {blank} (std {})",
+                hash.is_blank(),
+                row["std"]
+            ));
+        }
+        // A blank image's or a tie's DCT bits are floating-point noise:
+        // none recorded.
+        if let Some(bits) = row["bits"].as_str() {
+            let hex = row["hex"].as_str().unwrap();
+            let bits = u64::from_str_radix(bits, 2).unwrap();
+            if format!("{hash:016x}") != hex || hash.to_string() != format!("{bits:x}") {
+                failures.push(format!("{file}: got {hash:016x}, want {hex}"));
+            }
+        }
+        // Upstream's hash of the same image notes the same blankness.
+        assert_eq!(PHash::from_png(&png).unwrap().is_blank(), blank, "{file}");
+    }
+    report("dct", rows.len(), failures);
+}
+
+/// The default is upstream's hash, unchanged: `from_png` and
+/// `from_png_with(Ahash)` agree with the recorded upstream bits.
+#[test]
+fn default_algorithm_is_upstreams() {
+    assert_eq!(PhashAlgorithm::default(), PhashAlgorithm::Ahash);
+    assert_eq!(
+        dnstwist::ScanOptions::default().phash_algorithm,
+        PhashAlgorithm::Ahash
+    );
+    for row in load("phash.json") {
+        let file = row["file"].as_str().unwrap();
+        let png = fs::read(dir().join("images").join(file)).unwrap();
+        let bits = u64::from_str_radix(row["bits"].as_str().unwrap(), 2).unwrap();
+        let a = PHash::from_png(&png).unwrap();
+        let b = PHash::from_png_with(&png, PhashAlgorithm::Ahash).unwrap();
+        assert_eq!(a, b, "{file}");
+        assert_eq!(a, phash_from_bits(bits), "{file}");
+        assert_eq!(a.algorithm(), PhashAlgorithm::Ahash);
+    }
+}
+
+#[test]
+fn algorithm_names() {
+    for (name, algorithm) in [
+        ("ahash", PhashAlgorithm::Ahash),
+        ("dct", PhashAlgorithm::Dct),
+    ] {
+        assert_eq!(name.parse::<PhashAlgorithm>(), Ok(algorithm));
+        assert_eq!(algorithm.to_string(), name);
+        assert_eq!(algorithm.as_str(), name);
+    }
+    for bad in ["", "DCT", "dhash", "ahash ", "phash"] {
+        assert!(bad.parse::<PhashAlgorithm>().is_err(), "{bad:?}");
+    }
+}
+
+/// `score_checked`: upstream's hash always scores; the DCT hash gives no
+/// score when either image is blank; different algorithms never score.
+#[test]
+fn score_checked_guards_blank_dct_images() {
+    let read = |name: &str| fs::read(dir().join("images").join(name)).unwrap();
+    let page = read("1366x768_RGB_page.png");
+    let other = read("1366x768_RGB_noise.png");
+    let blank = read("1366x768_RGB_flat.png");
+    let dct = |png: &[u8]| PHash::from_png_with(png, PhashAlgorithm::Dct).unwrap();
+    let ahash = |png: &[u8]| PHash::from_png(png).unwrap();
+
+    let (p, o, b) = (dct(&page), dct(&other), dct(&blank));
+    assert!(!p.is_blank() && !o.is_blank() && b.is_blank());
+    assert_eq!(p.score_checked(&p), Some(100));
+    assert_eq!(p.score_checked(&o), Some(p.score(&o)));
+    assert!(p.score(&o) < 100);
+    assert_eq!(p.score_checked(&b), None, "blank candidate");
+    assert_eq!(b.score_checked(&p), None, "blank reference");
+    assert_eq!(b.score_checked(&b), None, "both blank");
+
+    let (pa, ba) = (ahash(&page), ahash(&blank));
+    assert!(ba.is_blank());
+    assert_eq!(pa.score_checked(&ba), Some(pa.score(&ba)));
+    assert_eq!(ba.score_checked(&ba), Some(100));
+    assert_eq!(pa.score_checked(&p), None, "different algorithms");
+    assert_eq!(p.score_checked(&pa), None, "different algorithms");
+    assert_ne!(pa, p, "equality includes the algorithm");
+}
+
+/// The fixed-input golden for the DCT mode's scores: the score of each
+/// hashed image against the 1366x768 RGB page, from imagehash's bits
+/// and upstream's `__sub__` formula (`sub.json`).
+#[test]
+fn dct_scores_follow_upstreams_formula() {
+    let rows = load("dct.json");
+    let subs = load("sub.json");
+    let bits_of = |name: &str| -> u64 {
+        let row = rows.iter().find(|r| r["file"] == name).unwrap();
+        u64::from_str_radix(row["bits"].as_str().unwrap(), 2).unwrap()
+    };
+    let reference_png = fs::read(dir().join("images/1366x768_RGB_page.png")).unwrap();
+    let reference = PHash::from_png_with(&reference_png, PhashAlgorithm::Dct).unwrap();
+    let reference_bits = bits_of("1366x768_RGB_page.png");
+    for row in rows.iter().filter(|r| r["bits"].is_string()) {
+        let file = row["file"].as_str().unwrap();
+        let png = fs::read(dir().join("images").join(file)).unwrap();
+        let hash = PHash::from_png_with(&png, PhashAlgorithm::Dct).unwrap();
+        let distance = (reference_bits ^ bits_of(file)).count_ones() as usize;
+        let want = subs[distance]["sub"].as_u64().unwrap();
+        assert_eq!(subs[distance]["distance"].as_u64(), Some(distance as u64));
+        assert_eq!(
+            reference.score_checked(&hash).map(u64::from),
+            Some(want),
+            "{file}"
+        );
+    }
 }
 
 #[test]

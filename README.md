@@ -153,6 +153,29 @@ target/release/dnstwist-rust -p --screenshots /tmp/shots -r -f json example.com
   frames; never more than 2 s. Fading pages then score the same every
   run, at the cost of about 30 ms per page plus the fade's length. It
   captures later than upstream, so it is off by default.
+- **`--phash-algo dct`** (deviation 31, listed in `--help`) scores with
+  Python imagehash's DCT perceptual hash instead of upstream's average
+  hash (`--phash-algo ahash`, the default). On the Plan 4 S1 corpus
+  (304 clone and same-page captures, 1,093 others; see
+  `docs/superpowers/plans/plan-4-evidence/s1-similarity-eval.md`) it
+  separates them better (AUC 0.961 against 0.922), and its threshold is
+  stable: a `phash` of **28 or more** had no false positive in any set
+  (TPR 0.86); 21 allows about 1 % false positives (TPR 0.87). Upstream's
+  hash needs 54 for 1 % (TPR 0.52). Scores stay on upstream's 0-100
+  scale. A blank page (its 32x32 greyscale image has a standard
+  deviation below 3) has no meaningful DCT hash, so with `dct` a blank
+  candidate gets no `phash`, and a blank reference turns the scores off
+  (`--debug` says `reference is blank; DCT scores are off`). Neither hash
+  recognises "another page of the same site" (AUC 0.74-0.82): that is
+  LSH's job.
+- **LSH: prefer `--lsh tlsh`.** On the same corpus TLSH over upstream's
+  normalised content had the best AUC (0.974 against ssdeep's 0.949);
+  calibrated thresholds: `tlsh` 40 for about 1 % false positives (TPR
+  0.88) or 82 for none (TPR 0.60); `ssdeep` 56 (TPR 0.86) or 63 for none.
+  As upstream, LSH skips candidates that redirect to the reference's own
+  URL (68 of the 70 brand-serving lookalikes measured), so only `phash`
+  sees those. The stricter or text-only normalisers that were evaluated
+  scored worse and are not offered.
 - Ctrl-C at any point kills every Chrome the run started and removes its
   profile directory before the process dies (in Docker, use `--init` so
   that Chrome's child processes are reaped too; see above).
@@ -283,7 +306,20 @@ has the sorted `rows` and a `report` (`ScanReport`: `timeouts`,
   `lsh_reference` and `phash_reference` (or `phash_reference_debug`) compute the references,
   `Scanner::with_page_references(PageReferences)` adds the per-row steps,
   and `probe_browser` checks Chrome. `Error::Unsupported` is no longer
-  returned.
+  returned. `ScanOptions::phash_algorithm` (`PhashAlgorithm::Ahash`, the
+  default, or `Dct`) picks the pHash; `PHash::from_png_with`,
+  `PHash::is_blank` and `PHash::score_checked` (no score for a blank DCT
+  image) are the hash itself.
+- **Reference self-score** (library only, deviation 31). With
+  `ScanOptions::phash_reference_self_score`, the pHash reference page is
+  loaded twice in its browser and the two captures are scored against
+  each other: `RunOutput::reference_self_score`, or
+  `phash_reference_checked(...)` → `PhashReference { hash, self_score }`
+  for your own scans. Below 80, or with a blank reference
+  (`hash.is_blank()`), the row scores are unreliable: the reference
+  changes between renders (an animation, a rotating banner, a slow load)
+  or shows nothing. Off by default: it costs a second load of the
+  reference page.
 - `Registration::new(&Tunables, &SuffixList)` (or `new_shared` with an
   `Arc<SuffixList>`) and `fill_registration` add RDAP/WHOIS data to rows
   you scanned yourself.
@@ -621,7 +657,8 @@ use the `ScanCallbacks` methods).
     it has at most one non-ASCII character; first-pass results are all
     kept. It can miss registered domains. The default, `normal`, is
     upstream's output. Unlike the other port options it is listed in
-    `--help` (the only help deviation), with the warning that fast mode
+    `--help` (with `--phash-algo`, deviation 31, the only help
+    deviations), with the warning that fast mode
     can miss registered domains; with `--strict-parity` on the command
     line, `--help` prints upstream's help byte for byte.
 29. **Wildcard probe** (opt-in). `--wildcard-check` (library:
@@ -635,6 +672,13 @@ use the `ScanCallbacks` methods).
     `ScanReport::resolver_warnings`) warns on stderr, before the scan,
     about each resolver that answers a random name under the origin's
     suffix or gives no NS answer for its TLD. Warning only.
+31. **DCT pHash and reference self-score** (opt-in). `--phash-algo dct`
+    (library: `ScanOptions::phash_algorithm`) scores with imagehash's DCT
+    hash; a blank page then gets no `phash`. It is listed in `--help`
+    (as `--homoglyph-mode` is). `ScanOptions::phash_reference_self_score`
+    (library only) renders the pHash reference twice and reports their
+    score. With `--phash-algo ahash` (the default) and without the
+    self-score, pHash is upstream's.
 
 The full text of each deviation is in the design spec
 (`docs/superpowers/specs/2026-11-29-pure-port-rebuild-design.md`).

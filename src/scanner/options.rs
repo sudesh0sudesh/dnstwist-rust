@@ -2,6 +2,7 @@
 //! test hooks.
 
 use crate::py::{py_float, py_int};
+use crate::scanner::phash::PhashAlgorithm;
 use std::net::{IpAddr, SocketAddr};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
@@ -227,6 +228,23 @@ pub struct ScanOptions {
     /// chromedriver, so it is off by default (upstream's capture point);
     /// independent of `strict_parity`. Used only with pHash.
     pub phash_settle_animations: bool,
+    /// The visual hash pHash scores with (deviation 31; CLI
+    /// `--phash-algo`): [`PhashAlgorithm::Ahash`], upstream's, by default.
+    /// [`PhashAlgorithm::Dct`] is the opt-in DCT hash; with it, a row
+    /// whose page (or a reference whose page) is blank gets no `phash`.
+    /// The reference ([`phash_reference`](crate::phash_reference)) is
+    /// hashed with it, and each row with the reference's algorithm.
+    pub phash_algorithm: PhashAlgorithm,
+    /// The reference self-score (deviation 31; library only): the pHash
+    /// reference page is rendered a second time in the same browser and
+    /// the two captures scored against each other
+    /// ([`PhashReference::self_score`](crate::PhashReference::self_score),
+    /// [`RunOutput::reference_self_score`](crate::RunOutput::reference_self_score)).
+    /// A low score means the reference changes between renders
+    /// (animations, rotating banners, slow loads), so its row scores are
+    /// unreliable. It costs one more load of the reference page, so it is
+    /// off by default.
+    pub phash_reference_self_score: bool,
     #[doc(hidden)]
     pub test_hooks: TestHooks,
 }
@@ -236,7 +254,8 @@ impl Default for ScanOptions {
     /// threads, the public resolvers (deviation 25), no GeoIP, banners or mxcheck, upstream's User-Agent and
     /// the default tunables (not read from the environment); DNS health
     /// handling on, with a 60 s outage budget; no wildcard probe,
-    /// resolver check or animation settle wait.
+    /// resolver check or animation settle wait; upstream's pHash, without
+    /// a reference self-score.
     fn default() -> ScanOptions {
         ScanOptions {
             threads: default_threads(),
@@ -253,6 +272,8 @@ impl Default for ScanOptions {
             wildcard_check: false,
             resolver_check: false,
             phash_settle_animations: false,
+            phash_algorithm: PhashAlgorithm::Ahash,
+            phash_reference_self_score: false,
             test_hooks: TestHooks::default(),
         }
     }

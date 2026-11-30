@@ -12,9 +12,9 @@ mod support;
 
 use dnstwist::testing::{BrowserRegistry, TestHooks, phash_from_bits};
 use dnstwist::{
-    CancelToken, DnsStatus, LshAlgorithm, PHash, PageReferences, Permutation, ScanCallbacks,
-    ScanOptions, Scanner, Url, lsh_reference, phash_reference, phash_reference_debug,
-    probe_browser,
+    CancelToken, DnsStatus, LshAlgorithm, PHash, PageReferences, Permutation, PhashAlgorithm,
+    PhashReference, ScanCallbacks, ScanOptions, Scanner, Url, lsh_reference, phash_reference,
+    phash_reference_checked, phash_reference_debug, probe_browser,
 };
 use std::collections::BTreeSet;
 use std::fs;
@@ -460,6 +460,189 @@ fn phash_settle_rows_score_the_end_state() {
     let (unsettled, messages) = run(false);
     let unsettled = unsettled.expect("scored without the wait");
     assert!(unsettled < 100, "{unsettled} {messages:?}");
+    assert_eq!(registry.live(), 0);
+    assert_eq!(profiles(), before);
+}
+
+// --------------------- Plan 4 Task S2 (deviation 31): DCT hash (Chrome)
+
+/// A white page.
+const BLANK: &str = "<html><body style=\"margin:0;background:#fff\"></body></html>";
+
+/// `LEFT` at `/`, `BOTTOM` to `bottom.test`, `BLANK` to `blank.test` and
+/// at `/blank`.
+fn dct_web() -> FakeHttp {
+    FakeHttp::start(|r| {
+        if r.header("host") == Some("bottom.test") {
+            html(BOTTOM)
+        } else if r.header("host") == Some("blank.test") || r.target == "/blank" {
+            html(BLANK)
+        } else {
+            html(LEFT)
+        }
+    })
+}
+
+/// [`phash_reference_checked`] of `path` on `web` with `options`, and its
+/// debug lines.
+fn checked_reference(
+    web: &FakeHttp,
+    path: &str,
+    o: &ScanOptions,
+    registry: &BrowserRegistry,
+) -> (PhashReference, Vec<String>) {
+    let lines = Mutex::new(Vec::<String>::new());
+    let on_debug = |m: &str| lines.lock().unwrap().push(m.to_string());
+    let reference = phash_reference_checked(
+        &format!("http://{}{path}", web.addr),
+        o,
+        registry,
+        &CancelToken::new(),
+        Some(&on_debug),
+    )
+    .expect("the reference renders");
+    (reference, lines.into_inner().unwrap())
+}
+
+#[test]
+fn phash_dct_scores_rows_and_skips_blank_pages() {
+    let Some(_lock) = chrome() else { return };
+    let before = profiles();
+    let web = dct_web();
+    let registry = BrowserRegistry::default();
+    let mut o = reference_options();
+    o.phash_algorithm = PhashAlgorithm::Dct;
+    let (reference, lines) = checked_reference(&web, "/", &o, &registry);
+    assert_eq!(reference.hash.algorithm(), PhashAlgorithm::Dct);
+    assert!(!reference.hash.is_blank());
+    assert_eq!(reference.self_score, None, "not asked for");
+    assert!(lines.is_empty(), "{lines:?}");
+
+    let mut table = DnsTable::default();
+    for name in ["same.test", "bottom.test", "blank.test"] {
+        zone(&mut table, name, true, false);
+    }
+    let dns = FakeDns::start(table);
+    let mut rows = perms(&["same.test", "bottom.test", "blank.test"]);
+    let mut so = options(
+        &dns,
+        1,
+        &[
+            ("same.test", web.addr),
+            ("bottom.test", web.addr),
+            ("blank.test", web.addr),
+        ],
+    );
+    // The scan hashes rows with the reference's algorithm, whatever its
+    // own option says.
+    so.phash_algorithm = PhashAlgorithm::Ahash;
+    let messages = scan(
+        so,
+        phash_refs(reference.hash, None),
+        Some(&registry),
+        &mut rows,
+    );
+    assert_eq!(rows[0].phash, Some(100), "{messages:?}");
+    let bottom = rows[1].phash.expect("bottom.test scored");
+    assert!(bottom < 100, "{bottom} {messages:?}");
+    assert_eq!(rows[2].phash, None, "blank page: no DCT score");
+    assert!(
+        messages.contains(&"blank.test pHash: blank page, no DCT score".to_string()),
+        "{messages:?}"
+    );
+    assert_eq!(registry.live(), 0);
+    assert_eq!(profiles(), before);
+}
+
+#[test]
+fn phash_dct_blank_reference_scores_nothing() {
+    let Some(_lock) = chrome() else { return };
+    let web = dct_web();
+    let registry = BrowserRegistry::default();
+    let mut o = reference_options();
+    o.phash_algorithm = PhashAlgorithm::Dct;
+    let (reference, lines) = checked_reference(&web, "/blank", &o, &registry);
+    assert!(reference.hash.is_blank());
+    assert_eq!(lines, ["reference is blank; DCT scores are off"]);
+
+    let mut table = DnsTable::default();
+    zone(&mut table, "same.test", true, false);
+    let dns = FakeDns::start(table);
+    let mut rows = perms(&["same.test"]);
+    let messages = scan(
+        options(&dns, 1, &[("same.test", web.addr)]),
+        phash_refs(reference.hash, None),
+        Some(&registry),
+        &mut rows,
+    );
+    assert_eq!(rows[0].phash, None, "{messages:?}");
+    assert!(
+        !messages.iter().any(|m| m.contains("pHash")),
+        "a blank reference is reported once, before the scan: {messages:?}"
+    );
+
+    // Upstream's hash scores a blank reference as always.
+    let (reference, lines) = checked_reference(&web, "/blank", &reference_options(), &registry);
+    assert!(reference.hash.is_blank());
+    assert!(lines.is_empty(), "{lines:?}");
+    let mut rows = perms(&["same.test"]);
+    scan(
+        options(&dns, 1, &[("same.test", web.addr)]),
+        phash_refs(reference.hash, None),
+        Some(&registry),
+        &mut rows,
+    );
+    assert!(rows[0].phash.is_some());
+    assert_eq!(registry.live(), 0);
+}
+
+/// The reference self-score: 100 for a static page, lower for a page that
+/// changes between loads, `None` unless asked for; either way the
+/// reference hash is the first render's.
+#[test]
+fn reference_self_score() {
+    let Some(_lock) = chrome() else { return };
+    let before = profiles();
+    // `/flip` alternates between LEFT and BOTTOM on every load.
+    let loads = Arc::new(Mutex::new(0u32));
+    let counter = loads.clone();
+    let web = FakeHttp::start(move |r| {
+        if r.target == "/flip" {
+            let mut n = counter.lock().unwrap();
+            *n += 1;
+            html(if *n % 2 == 1 { LEFT } else { BOTTOM })
+        } else {
+            html(LEFT)
+        }
+    });
+    let registry = BrowserRegistry::default();
+    let left = left_reference(&web, &registry);
+
+    for algorithm in [PhashAlgorithm::Ahash, PhashAlgorithm::Dct] {
+        let mut o = reference_options();
+        o.phash_algorithm = algorithm;
+        o.phash_reference_self_score = true;
+        let (stable, lines) = checked_reference(&web, "/", &o, &registry);
+        assert_eq!(stable.self_score, Some(100), "{algorithm}");
+        assert_eq!(lines, ["reference self-score: 100"], "{algorithm}");
+
+        *loads.lock().unwrap() = 0;
+        let (flipping, lines) = checked_reference(&web, "/flip", &o, &registry);
+        let score = flipping.self_score.expect("scored");
+        assert!(score < 80, "{algorithm}: {score}");
+        assert_eq!(lines, [format!("reference self-score: {score}")]);
+        assert_eq!(*loads.lock().unwrap(), 2, "two loads");
+        assert_eq!(flipping.hash.algorithm(), algorithm);
+        if algorithm == PhashAlgorithm::Ahash {
+            assert_eq!(flipping.hash, left, "the first render's hash");
+        }
+    }
+    // Off by default: one load, no score.
+    *loads.lock().unwrap() = 0;
+    let (once, lines) = checked_reference(&web, "/flip", &reference_options(), &registry);
+    assert_eq!(once.self_score, None);
+    assert!(lines.is_empty(), "{lines:?}");
+    assert_eq!(*loads.lock().unwrap(), 1);
     assert_eq!(registry.live(), 0);
     assert_eq!(profiles(), before);
 }
