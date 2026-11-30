@@ -161,9 +161,10 @@ pub struct ScanOptions {
     /// 23).
     pub chrome_path: Option<PathBuf>,
     /// Turn the DNS health handling off (deviation 20): no probes, no
-    /// skipping of down resolvers, no pause or re-queue, and no
-    /// `dns_status` on the rows. The [`ScanReport`](crate::ScanReport)
-    /// counts only `timeouts`. Off by default.
+    /// skipping of down resolvers, no pause or re-queue, no warm retry
+    /// after a timeout (deviation 26), and no `dns_status` on the rows.
+    /// The [`ScanReport`](crate::ScanReport) counts only `timeouts`. Off
+    /// by default.
     pub strict_parity: bool,
     /// How long, in all, every resolver may be down before the scan stops
     /// and leaves the unfinished rows `NotScanned` (deviation 20). Default

@@ -42,6 +42,11 @@
 //! row of the run is re-queued. Passes leave them final. A row without
 //! `!ServFail` ends the run and makes its rows final.
 //!
+//! A lookup whose first resolution timed out is resolved once more before
+//! the row finishes (deviation 26, in the scanner's `DnsLane`). Its tags
+//! are dropped when the retry gets any other result, and both
+//! resolutions' tags are kept when it fails too.
+//!
 //! When no row is left to start and none is being processed, rows still
 //! waiting are settled: a short SERVFAIL run is final, and a streak on a
 //! Healthy resolver is verified with a probe. So a row is re-queued only

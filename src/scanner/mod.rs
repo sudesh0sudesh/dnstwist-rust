@@ -33,12 +33,14 @@
 //!
 //! # Per-domain pipeline (L1036-1123)
 //!
-//! NS first; then, unless NS said NXDOMAIN, A and AAAA, queried at the same
-//! time (upstream asks one after the other; the answers do not depend on
-//! the order); then MX, only if NS answered. `NoNameservers` gives
-//! `['!ServFail']`; every other error leaves the field absent and goes to
-//! `on_debug`. Then mxcheck, GeoIP and banners, in upstream's order, and
-//! then, with [`PageReferences`], pHash and LSH (see `page`).
+//! NS first; then, unless NS said NXDOMAIN, A and AAAA, and MX if NS
+//! answered, all queried at the same time on the worker's lanes (upstream
+//! asks A, AAAA, then MX, one after the other; the answers do not depend
+//! on the order, and the fields and debug lines follow upstream's order).
+//! `NoNameservers` gives `['!ServFail']`; every other error leaves the
+//! field absent and goes to `on_debug`. Then mxcheck, GeoIP and banners,
+//! in upstream's order, and then, with [`PageReferences`], pHash and LSH
+//! (see `page`).
 //!
 //! # DNS health (deviation 20)
 //!
@@ -47,7 +49,8 @@
 //! a resolution starts, workers pause while all of them are down, rows
 //! that failed because of a failed resolver are scanned again once, and
 //! each row gets its [`DnsStatus`](crate::DnsStatus). A row is reported
-//! only once it is final.
+//! only once it is final. A resolution that ends in `LifetimeTimeout` is
+//! tried once more (deviation 26, see `DnsLane::resolve`).
 //!
 //! # Failures and cancellation
 //!
@@ -333,6 +336,13 @@ impl DnsLane {
     /// With the health layer, the resolvers are chosen here, once, as the
     /// resolution starts: Down ones are left out (all of them, in order,
     /// when none is Down), and while all are Down this waits.
+    ///
+    /// Also with the health layer only (deviation 26), a resolution that
+    /// ends in `LifetimeTimeout` is followed by one more, chosen the same
+    /// way: a resolver still recursing for a lame delegation has usually
+    /// cached the answer by then. When the retry gets any other result,
+    /// that result stands without tags; when it fails too, the tags of
+    /// both resolutions are kept.
     fn resolve(
         &self,
         qname: &str,
@@ -342,6 +352,30 @@ impl DnsLane {
         let Some(health) = &self.health else {
             return (self.resolver.resolve(qname, rdtype, cancel), Vec::new());
         };
+        let (result, mut tags) = self.resolve_once(health, qname, rdtype, cancel);
+        if !matches!(result, Err(ResolveError::LifetimeTimeout)) || cancel.is_cancelled() {
+            return (result, tags);
+        }
+        let (retry, more) = self.resolve_once(health, qname, rdtype, cancel);
+        // `more` is empty unless the retry failed so too.
+        tags.extend(more);
+        if !matches!(
+            retry,
+            Err(ResolveError::LifetimeTimeout | ResolveError::NoNameservers)
+        ) {
+            tags.clear();
+        }
+        (retry, tags)
+    }
+
+    /// One resolution through the health layer (see [`DnsLane::resolve`]).
+    fn resolve_once(
+        &self,
+        health: &Arc<Health>,
+        qname: &str,
+        rdtype: RType,
+        cancel: &CancelToken,
+    ) -> (Result<Answer, ResolveError>, Vec<Tag>) {
         let Ok(allowed) = health.wait_allowed(cancel) else {
             return (Err(ResolveError::Cancelled), Vec::new());
         };
@@ -361,10 +395,12 @@ impl DnsLane {
     }
 }
 
-/// A worker's lanes: the A/AAAA step runs on two at once.
+/// A worker's lanes: the step after NS runs A, AAAA and MX on three at
+/// once.
 struct Lanes {
     main: DnsLane,
     aaaa: DnsLane,
+    mx: DnsLane,
 }
 
 /// The scan was cancelled mid-row.
@@ -394,12 +430,10 @@ struct Looked {
     tags: Vec<Tag>,
 }
 
-fn lookup(
-    lane: &DnsLane,
-    domain: &str,
-    rdtype: RType,
-    cancel: &CancelToken,
-) -> Result<Looked, Cancelled> {
+/// One lookup's result: cut short by a cancel, or [`Looked`].
+type Looking = Result<Looked, Cancelled>;
+
+fn lookup(lane: &DnsLane, domain: &str, rdtype: RType, cancel: &CancelToken) -> Looking {
     let (result, tags) = lane.resolve(domain, rdtype, cancel);
     let (lookup, status) = match result {
         Ok(answer) => (Lookup::Answer(answer_to_list(&answer)), DnsStatus::Resolved),
@@ -643,6 +677,9 @@ pub struct Scanner {
     /// Spawns no worker thread, as when none can be had.
     #[cfg(test)]
     force_inline: bool,
+    /// Spawns no DNS helper thread, as when none can be had.
+    #[cfg(test)]
+    no_dns_helpers: bool,
 }
 
 impl Scanner {
@@ -728,6 +765,8 @@ impl Scanner {
             panic_on: None,
             #[cfg(test)]
             force_inline: false,
+            #[cfg(test)]
+            no_dns_helpers: false,
         })
     }
 
@@ -905,6 +944,7 @@ impl Scanner {
         let lanes = Lanes {
             main: self.pool.lane(ctx.health.clone()),
             aaaa: self.pool.lane(ctx.health.clone()),
+            mx: self.pool.lane(ctx.health.clone()),
         };
         // Dropped (its Chrome killed) however the worker ends.
         let mut browser = WorkerBrowser::default();
@@ -1017,15 +1057,16 @@ impl Scanner {
         }
 
         if !nxdomain {
-            let (a, aaaa) = self.lookup_a_aaaa(lanes, &domain, cancel);
-            let (a, aaaa) = (a?, aaaa?);
+            // Upstream asks for MX only when NS answered, after A and
+            // AAAA; both conditions are known here, so it runs with them.
+            // The fields (and debug lines) are filled in upstream's order.
+            let (a, aaaa, mx) = self.lookup_after_ns(lanes, &domain, dns_ns, cancel);
+            let (a, aaaa, mx) = (a?, aaaa?, mx.transpose()?);
             dns_a = fill(&mut outcome, &mut row.dns_a, RType::A, a);
             dns_aaaa = fill(&mut outcome, &mut row.dns_aaaa, RType::AAAA, aaaa);
-        }
-
-        if !nxdomain && dns_ns {
-            let mx = lookup(&lanes.main, &domain, RType::MX, cancel)?;
-            dns_mx = fill(&mut outcome, &mut row.dns_mx, RType::MX, mx);
+            if let Some(mx) = mx {
+                dns_mx = fill(&mut outcome, &mut row.dns_mx, RType::MX, mx);
+            }
         }
 
         if self.options.mxcheck
@@ -1092,26 +1133,47 @@ impl Scanner {
         Ok(outcome)
     }
 
-    /// The A and AAAA lookups, run at the same time on the worker's two
-    /// lanes. Without a spare thread they run one after the other.
-    fn lookup_a_aaaa(
+    /// The lookups after NS: A and AAAA, and MX when `mx` (NS answered),
+    /// run at the same time on the worker's lanes. A lookup without a
+    /// spare thread runs on this one, after A, in upstream's order.
+    fn lookup_after_ns(
         &self,
         lanes: &Lanes,
         domain: &str,
+        mx: bool,
         cancel: &CancelToken,
-    ) -> (Result<Looked, Cancelled>, Result<Looked, Cancelled>) {
+    ) -> (Looking, Looking, Option<Looking>) {
+        #[cfg(test)]
+        let no_helpers = self.no_dns_helpers;
+        #[cfg(not(test))]
+        let no_helpers = false;
+        let builder = |name: &str| {
+            if no_helpers {
+                return Err(std::io::Error::other("no helper thread"));
+            }
+            Ok(thread::Builder::new().name(name.into()))
+        };
         thread::scope(|s| {
-            let helper = thread::Builder::new()
-                .name("dnstwist-aaaa".into())
-                .spawn_scoped(s, || lookup(&lanes.aaaa, domain, RType::AAAA, cancel));
+            let aaaa = builder("dnstwist-aaaa").and_then(|b| {
+                b.spawn_scoped(s, || lookup(&lanes.aaaa, domain, RType::AAAA, cancel))
+            });
+            let mx = mx.then(|| {
+                builder("dnstwist-mx").and_then(|b| {
+                    b.spawn_scoped(s, || lookup(&lanes.mx, domain, RType::MX, cancel))
+                })
+            });
             let a = lookup(&lanes.main, domain, RType::A, cancel);
-            let aaaa = match helper {
+            let join = |helper: std::io::Result<thread::ScopedJoinHandle<'_, _>>,
+                        lane: &DnsLane,
+                        rdtype: RType| match helper {
                 Ok(handle) => handle
                     .join()
                     .unwrap_or_else(|payload| panic::resume_unwind(payload)),
-                Err(_) => lookup(&lanes.aaaa, domain, RType::AAAA, cancel),
+                Err(_) => lookup(lane, domain, rdtype, cancel),
             };
-            (a, aaaa)
+            let aaaa = join(aaaa, &lanes.aaaa, RType::AAAA);
+            let mx = mx.map(|helper| join(helper, &lanes.mx, RType::MX));
+            (a, aaaa, mx)
         })
     }
 
@@ -1147,10 +1209,11 @@ impl Scanner {
 mod tests {
     use super::*;
     use crate::scanner::options::TestHooks;
-    use hickory_proto::op::{Message, OpCode};
+    use hickory_proto::op::{Message, OpCode, ResponseCode};
     use hickory_proto::rr::rdata::{A, NS};
     use hickory_proto::rr::{Name, RData, Record, RecordType};
     use std::sync::Mutex;
+    use std::time::Instant;
 
     /// A scanner whose resolver answers NS and A for every name from a
     /// stub transport (recording each query name in `queries`), and
@@ -1159,7 +1222,11 @@ mod tests {
         stub_scanner_slow(threads, queries, Duration::ZERO)
     }
 
-    /// [`stub_scanner`] whose every answer takes `delay`.
+    /// [`stub_scanner`] whose every answer takes `delay`. It also logs
+    /// `"<TYPE> <name>"` per query. Names under `nx.test` get NXDOMAIN,
+    /// NS for names under `sf.test` gets SERVFAIL, names with a `noa`
+    /// label have no A, and AAAA for names under `slow6.test` takes 150 ms
+    /// more.
     fn stub_scanner_slow(
         threads: usize,
         queries: Option<Arc<Mutex<Vec<String>>>>,
@@ -1180,19 +1247,40 @@ mod tests {
             .template
             .set_exchange(Arc::new(move |_, query: &Message, _, _, _| {
                 let q = query.queries[0].clone();
-                if !delay.is_zero() {
-                    thread::sleep(delay);
+                let name = q.name().to_string();
+                let rtype = q.query_type();
+                if let Some(log) = &queries {
+                    log.lock().unwrap().push(format!("start {rtype} {name}"));
+                }
+                let mut wait = delay;
+                if name.ends_with(".slow6.test.") && rtype == RecordType::AAAA {
+                    wait += Duration::from_millis(150);
+                }
+                if !wait.is_zero() {
+                    thread::sleep(wait);
                 }
                 if let Some(log) = &queries {
-                    log.lock().unwrap().push(format!("query {}", q.name()));
+                    let mut log = log.lock().unwrap();
+                    log.push(format!("query {name}"));
+                    log.push(format!("{rtype} {name}"));
                 }
                 let mut reply = Message::response(query.metadata.id, OpCode::Query);
                 reply.add_query(q.clone());
-                let rdata = match q.query_type() {
+                if name.ends_with(".nx.test.") {
+                    reply.metadata.response_code = ResponseCode::NXDomain;
+                    return Ok(reply);
+                }
+                if name.ends_with(".sf.test.") && rtype == RecordType::NS {
+                    reply.metadata.response_code = ResponseCode::ServFail;
+                    return Ok(reply);
+                }
+                let rdata = match rtype {
                     RecordType::NS => {
                         Some(RData::NS(NS(Name::from_ascii("ns.stub.test.").unwrap())))
                     }
-                    RecordType::A => Some(RData::A(A(Ipv4Addr::new(192, 0, 2, 1)))),
+                    RecordType::A if !name.contains(".noa.") => {
+                        Some(RData::A(A(Ipv4Addr::new(192, 0, 2, 1))))
+                    }
                     _ => None,
                 };
                 if let Some(rdata) = rdata {
@@ -1218,6 +1306,118 @@ mod tests {
             .iter()
             .map(|n| Permutation::new("addition", n))
             .collect()
+    }
+
+    /// The `"<TYPE> <name>"` entries of a stub log, in order.
+    fn typed(log: &Mutex<Vec<String>>) -> Vec<String> {
+        log.lock()
+            .unwrap()
+            .iter()
+            .filter(|e| !e.starts_with("query ") && !e.starts_with("start "))
+            .cloned()
+            .collect()
+    }
+
+    /// Scans `domain` alone on a [`stub_scanner_slow`] (strict parity, so
+    /// the timing has no health layer in it): the row, its debug lines,
+    /// the stub's log and how long it took.
+    fn scan_one(
+        domain: &str,
+        delay: Duration,
+        no_dns_helpers: bool,
+    ) -> (Permutation, Vec<String>, Arc<Mutex<Vec<String>>>, Duration) {
+        let log = Arc::new(Mutex::new(Vec::new()));
+        let mut scanner = stub_scanner_slow(1, Some(log.clone()), delay);
+        scanner.panic_on = None;
+        scanner.options.strict_parity = true;
+        scanner.no_dns_helpers = no_dns_helpers;
+        let mut rows = vec![Permutation::new("addition", domain)];
+        let messages = Mutex::new(Vec::<String>::new());
+        let on_debug = |m: &str| messages.lock().unwrap().push(m.to_string());
+        let start = Instant::now();
+        scanner.scan(
+            &mut rows,
+            &CancelToken::new(),
+            ScanCallbacks::new().on_debug(&on_debug),
+        );
+        let elapsed = start.elapsed();
+        let row = rows.pop().unwrap();
+        (row, messages.into_inner().unwrap(), log, elapsed)
+    }
+
+    #[test]
+    fn mx_runs_alongside_a_and_aaaa_once_ns_answered() {
+        // Each query takes 150 ms: NS, then A, AAAA and MX together.
+        let delay = Duration::from_millis(150);
+        let (row, _, log, elapsed) = scan_one("x.ok.test", delay, false);
+        assert!(row.dns_ns.is_some() && row.dns_a.is_some(), "{row:?}");
+        assert!(
+            elapsed >= delay * 2 && elapsed < delay * 2 + Duration::from_millis(120),
+            "{elapsed:?}"
+        );
+        let log = log.lock().unwrap().clone();
+        let at = |entry: &str| log.iter().position(|e| e == entry).expect(entry);
+        // MX starts before A has answered.
+        assert!(at("start MX x.ok.test.") < at("A x.ok.test."), "{log:?}");
+        assert!(at("NS x.ok.test.") < at("start MX x.ok.test."), "{log:?}");
+    }
+
+    #[test]
+    fn no_mx_query_unless_ns_answered() {
+        for (domain, ns, a_asked) in [
+            ("x.nx.test", None, false),
+            ("x.sf.test", Some(vec!["!ServFail".to_string()]), true),
+        ] {
+            for no_dns_helpers in [false, true] {
+                let (row, _, log, _) = scan_one(domain, Duration::ZERO, no_dns_helpers);
+                assert_eq!(row.dns_ns, ns, "{domain}");
+                assert_eq!(row.dns_mx, None, "{domain}");
+                let types: Vec<String> = typed(&log)
+                    .iter()
+                    .map(|e| e.split(' ').next().unwrap().to_string())
+                    .collect();
+                assert!(!types.contains(&"MX".to_string()), "{domain}: {types:?}");
+                assert_eq!(types.contains(&"A".to_string()), a_asked, "{domain}");
+            }
+        }
+    }
+
+    #[test]
+    fn debug_lines_keep_upstream_order() {
+        // AAAA is the slowest lookup, yet its line comes before MX's.
+        for no_dns_helpers in [false, true] {
+            let (row, messages, _, _) = scan_one(
+                "x.noa.slow6.test",
+                Duration::from_millis(20),
+                no_dns_helpers,
+            );
+            assert!(row.dns_ns.is_some() && row.dns_a.is_none(), "{row:?}");
+            let kinds: Vec<&str> = messages
+                .iter()
+                .map(|m| m.split(' ').nth(1).unwrap_or(""))
+                .collect();
+            assert_eq!(kinds, ["A:", "AAAA:", "MX:"], "{messages:?}");
+        }
+    }
+
+    #[test]
+    fn spawn_failure_falls_back_to_sequential_lookups() {
+        let delay = Duration::from_millis(60);
+        let (parallel, p_debug, _, p_elapsed) = scan_one("x.ok.test", delay, false);
+        let (sequential, s_debug, log, s_elapsed) = scan_one("x.ok.test", delay, true);
+        assert_eq!(parallel, sequential);
+        assert_eq!(p_debug, s_debug);
+        assert_eq!(
+            typed(&log),
+            [
+                "NS x.ok.test.",
+                "A x.ok.test.",
+                "AAAA x.ok.test.",
+                "MX x.ok.test."
+            ]
+        );
+        assert!(s_elapsed >= delay * 4, "{s_elapsed:?}");
+        assert!(p_elapsed < delay * 3, "{p_elapsed:?}");
     }
 
     #[test]

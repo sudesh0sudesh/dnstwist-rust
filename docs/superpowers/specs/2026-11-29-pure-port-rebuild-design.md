@@ -1141,6 +1141,43 @@ Kept short and listed in the README:
     (string hashing is randomised). The port prints the distinct values
     in first-seen order (`getproxies()` order).
 
+26. **Warm DNS retry** (Plan 4, Task P4; user decision U-D2). Part of the
+    health layer (deviation 20): on by default, off with
+    `--strict-parity` and `ScanOptions::strict_parity`.
+    - **Why.** A lame-delegated lookalike (measured: worknet.com) makes a
+      recursive resolver work for about 4.8-4.9 s. dnspython gives up
+      after 2.5 s per attempt and 5 s per resolution, across resolvers
+      with separate caches, so whichever tool asks first loses the row,
+      and the tool that asks second finds the answer cached. In the
+      Plan 4 parity campaign the port always ran first; when upstream
+      ran first, upstream lost worknet.com instead.
+    - **Rule.** A resolution that ends in `LifetimeTimeout` is followed
+      by exactly one more for the same name and type, unless the scan
+      was cancelled. It goes through the same seam as the first: it
+      waits while every resolver is down, leaves out down resolvers, and
+      draws the normal rotate shuffle. If the retry gets any other
+      result (an answer, NXDOMAIN, NoAnswer and so on), that result
+      stands and the first resolution's verdict tags are dropped, so the
+      row is final. If it ends in `LifetimeTimeout` or `NoNameservers`
+      too, the row keeps the tags of both resolutions (a re-queue for a
+      resolver that went down is never lost). Only lookups that failed
+      twice count towards `ScanReport::timeouts` and the "had DNS
+      timeouts" warning.
+    - **Limits.** It is resolver-dependent: it helps only when the
+      recursion finishes within about 7.5 s of the first attempt. Names
+      that end in SERVFAIL after 5.2-19.3 s (measured: micreosoft.com)
+      are not recovered. A candidate that never answers costs two
+      lifetimes per lookup instead of one (its row is unchanged). At the
+      start of a real resolver outage, lookups in flight cost 10 s
+      instead of 5 s before the health layer marks the resolvers down;
+      after that, a retry waits out the pause like any resolution, so a
+      row caught by a short outage can end final instead of re-queued.
+    - **Parity.** Results differ from upstream only in the port's
+      favour: rows that upstream loses on a cold resolver cache. With
+      `--strict-parity` there is no retry, and a row can be lost exactly
+      as upstream loses it. No SSRF effect: the guard and the banner and
+      page fetches resolve their targets on their own path.
+
 **Plan 3 status (LSH and pHash): complete.** `--lsh` (ssdeep, TLSH),
 `--lsh-url`, `-p/--phash`, `--phash-url` and `--screenshots` work in the
 CLI and in `run(Options)`. The CLI prints upstream's `using proxy:`,
@@ -1170,8 +1207,13 @@ Features and data are off unless requested.
   - Target: `internationalbusinessmachines.com` (65,779 candidates;
     Python takes 2.1 s) in under 100 ms in a release build.
 - **Scan speed, identical output.**
-  - Within one domain, query A and AAAA concurrently once NS has
-    answered. MX is still sent only when NS returned records.
+  - Within one domain, once NS has answered, query A, AAAA and MX
+    concurrently. Upstream sends MX after A and AAAA, and only when NS
+    returned records; both are known once NS has answered, so MX is
+    still sent only then (never after NXDOMAIN or a failed NS lookup).
+    Each lookup has its own resolver lane, the fields and debug lines
+    are filled in upstream's order (A, AAAA, MX), and without a spare
+    thread the lookups run one after the other.
   - Reuse HTTP connections per worker.
   - Fetch the RDAP bootstrap file once per run.
   - Load the GeoIP database once per run.

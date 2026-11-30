@@ -643,6 +643,12 @@ pub struct DnsControls {
     /// The first health probe query (see [`is_probe_key`]) gets no reply:
     /// one lost datagram.
     pub drop_first_probe: bool,
+    /// A lame delegation behind a caching resolver: `(recursion, names)`.
+    /// The first query for a key (`"<name> <TYPE>"`) of one of `names`
+    /// starts a recursion that takes `recursion`. Queries for that key get
+    /// no reply until it has finished, and the table's reply afterwards
+    /// (the answer is then cached).
+    pub slow_recursion: Option<(Duration, Vec<String>)>,
 }
 
 #[derive(Default)]
@@ -655,14 +661,32 @@ struct Control {
     tripped: AtomicBool,
     /// `drop_first_probe` has dropped its query.
     probe_dropped: AtomicBool,
+    /// When each `slow_recursion` key was first asked.
+    recursing: Mutex<HashMap<String, Instant>>,
 }
 
 impl Control {
     /// Whether to swallow the reply to the query with this key.
     fn swallow(&self, key: Option<&String>) -> bool {
-        self.controls.drop_first_probe
-            && key.is_some_and(|k| is_probe_key(k))
+        let Some(key) = key else {
+            return false;
+        };
+        if self.controls.drop_first_probe
+            && is_probe_key(key)
             && !self.probe_dropped.swap(true, Ordering::SeqCst)
+        {
+            return true;
+        }
+        let Some((recursion, names)) = &self.controls.slow_recursion else {
+            return false;
+        };
+        let name = key.rsplit_once(' ').map_or(key.as_str(), |(n, _)| n);
+        if !names.iter().any(|n| n == name) {
+            return false;
+        }
+        let mut recursing = self.recursing.lock().unwrap();
+        let since = *recursing.entry(key.clone()).or_insert_with(Instant::now);
+        since.elapsed() < *recursion
     }
 
     /// The mode for the next query, counting it.

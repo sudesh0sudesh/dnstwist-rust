@@ -604,10 +604,12 @@ fn outage_then_recovery() {
     let names = sites(0..32);
     let table = site_table(&names, 30);
     let run_sites = |outage: bool| {
-        // Once eight rows are in, both servers go down for 1 s. With eight
-        // workers, both see three timeouts well within that second.
+        // Once eight rows are in, both servers go down for 2 s. With eight
+        // workers, both see three timeouts well within the first second.
+        // The outage outlasts the lookups in flight, whose warm retries
+        // (deviation 26) take two 0.6 s lifetimes, so the scan pauses.
         let controls = DnsControls {
-            up_after: Some(Duration::from_secs(1)),
+            up_after: Some(Duration::from_secs(2)),
             ..DnsControls::default()
         };
         let a = FakeDns::start_with(table.clone(), controls.clone());
@@ -627,7 +629,9 @@ fn outage_then_recovery() {
     });
     assert!(!calm.ever_paused());
     assert!(outage.ever_paused(), "{:?}", outage.log);
-    assert!(outage.logged("requeue") >= 1, "{:?}", outage.log);
+    // Rows caught by the outage are re-queued, or (deviation 26) their
+    // warm retry waits out the pause and answers: either way they end up
+    // as in the calm run.
     assert!(outage.logged("resume") >= 1, "{:?}", outage.log);
     assert_eq!(outage.json(), calm.json());
     assert_eq!(outage.statuses(), calm.statuses());
@@ -975,5 +979,228 @@ fn dns_status_opt_in_format() {
         (DnsStatus::NotScanned, "not_scanned"),
     ] {
         assert_eq!(status.as_str(), text);
+    }
+}
+
+// ------------------------------------------------- warm retry (deviation 26)
+
+/// [`health_options`] with `dns_timeout` 0.2 s x 2: a 0.4 s lifetime.
+fn retry_options(fakes: &[&FakeDns], threads: usize) -> (ScanOptions, Log) {
+    let (mut o, log) = health_options(fakes, threads);
+    o.tunables.dns_timeout = 0.2;
+    (o, log)
+}
+
+/// Controls for a caching resolver that recurses for `names` and loses
+/// the reply to the query that started it. With a 0.4 s lifetime of two
+/// 0.2 s attempts, a resolution asks each of two servers once, so the
+/// first one finds only cold caches. The 100 ms recursion has finished
+/// before the retry's first attempt (at 0.4 s) in every shuffle order.
+fn slow_recursion(names: &[&str]) -> DnsControls {
+    DnsControls {
+        slow_recursion: Some((
+            Duration::from_millis(100),
+            names.iter().map(|n| (*n).to_string()).collect(),
+        )),
+        ..DnsControls::default()
+    }
+}
+
+fn row<'a>(run: &'a Run, domain: &str) -> &'a Permutation {
+    run.rows.iter().find(|r| r.domain == domain).unwrap()
+}
+
+#[test]
+fn warm_retry_recovers_slow_recursion() {
+    // Two resolvers, each recursing on its own for lame.test: the first
+    // resolution gives up on both before either has the answer cached.
+    // Only the retry finds it, so the row is lost under strict parity.
+    let mut names = sites(0..3);
+    names.insert(1, "lame.test".to_string());
+    let table = site_table(&names, 0);
+    let run_with = |strict: bool| {
+        let a = FakeDns::start_with(table.clone(), slow_recursion(&["lame.test"]));
+        let b = FakeDns::start_with(table.clone(), slow_recursion(&["lame.test"]));
+        let (mut o, log) = retry_options(&[&a, &b], 2);
+        o.strict_parity = strict;
+        scan(o, &log, rows_for(&names))
+    };
+    let (default, strict) = thread::scope(|s| {
+        let default = s.spawn(|| run_with(false));
+        let strict = s.spawn(|| run_with(true));
+        (default.join().unwrap(), strict.join().unwrap())
+    });
+
+    let lame = row(&default, "lame.test");
+    for field in [&lame.dns_ns, &lame.dns_a, &lame.dns_aaaa, &lame.dns_mx] {
+        assert!(field.is_some(), "{lame:?}");
+    }
+    assert_eq!(lame.dns_status, Some(DnsStatus::Resolved));
+    assert_eq!(default.report.timeouts, 0);
+    assert_eq!(default.logged("requeue"), 0, "{:?}", default.log);
+
+    let lost = row(&strict, "lame.test");
+    assert!(!lost.is_registered(), "{lost:?}");
+    assert_eq!(strict.report.timeouts, 1);
+    // The other rows are the same either way.
+    for name in names.iter().filter(|n| n.starts_with("site")) {
+        let (mut d, s) = (row(&default, name).clone(), row(&strict, name));
+        d.dns_status = None;
+        assert_eq!(&d, s);
+    }
+}
+
+#[test]
+fn warm_retry_gives_up_after_two_resolutions() {
+    // A server that never answers dead.test NS: the lookup fails after
+    // two resolutions (strict parity: one), and counts as one timeout.
+    let names = vec!["dead.test".to_string()];
+    let mut t = BTreeMap::new();
+    live(&mut t, &names, 0);
+    t.get_mut("dead.test NS").unwrap().drop = true;
+    let table = DnsTable(t);
+    let run_with = |strict: bool| {
+        let fake = FakeDns::start(table.clone());
+        let (mut o, log) = retry_options(&[&fake], 1);
+        o.strict_parity = strict;
+        let run = scan(o, &log, rows_for(&names));
+        let ns = fake
+            .queries()
+            .iter()
+            .filter(|(_, k)| k == "dead.test NS")
+            .count();
+        (run, ns)
+    };
+    let ((default, default_ns), (strict, strict_ns)) = thread::scope(|s| {
+        let default = s.spawn(|| run_with(false));
+        let strict = s.spawn(|| run_with(true));
+        (default.join().unwrap(), strict.join().unwrap())
+    });
+
+    assert!(strict_ns >= 1);
+    assert_eq!(default_ns, 2 * strict_ns, "{:?}", default.log);
+    for run in [&default, &strict] {
+        let dead = &run.rows[0];
+        assert!(dead.dns_ns.is_none() && dead.dns_a.is_some(), "{dead:?}");
+        assert!(dead.dns_mx.is_none(), "{dead:?}");
+        assert_eq!(run.report.timeouts, 1);
+    }
+    // The A lookup answered, and that takes precedence.
+    assert_eq!(
+        row(&default, "dead.test").dns_status,
+        Some(DnsStatus::Resolved)
+    );
+    // Two lifetimes (0.8 s), plus the A/AAAA step and a small allowance.
+    assert!(
+        default.elapsed >= Duration::from_millis(800)
+            && default.elapsed < Duration::from_millis(1400),
+        "{:?}",
+        default.elapsed
+    );
+    assert!(
+        strict.elapsed < Duration::from_millis(800),
+        "{:?}",
+        strict.elapsed
+    );
+}
+
+#[test]
+fn cancel_during_warm_retry() {
+    let names = vec!["dead.test".to_string()];
+    let mut t = BTreeMap::new();
+    live(&mut t, &names, 0);
+    t.get_mut("dead.test NS").unwrap().drop = true;
+    let fake = FakeDns::start(DnsTable(t));
+    let (o, _log) = retry_options(&[&fake], 1);
+    let scanner = Scanner::new(o, &Url::parse(ORIGIN).unwrap()).unwrap();
+    let cancel = CancelToken::new();
+    let mut rows = rows_for(&names);
+    // The first resolution ends at 0.4 s; cancel half-way through the retry.
+    let cancelled_at = thread::scope(|s| {
+        let canceller = s.spawn(|| {
+            thread::sleep(Duration::from_millis(600));
+            cancel.cancel();
+            Instant::now()
+        });
+        scanner.scan(&mut rows, &cancel, ScanCallbacks::default());
+        canceller.join().unwrap()
+    });
+    let returned = Instant::now();
+    assert!(
+        returned.saturating_duration_since(cancelled_at) < Duration::from_millis(150),
+        "returned {:?} after cancel",
+        returned.saturating_duration_since(cancelled_at)
+    );
+    assert_eq!(rows, rows_for(&names));
+}
+
+#[test]
+fn warm_retry_answer_overrides_a_resolver_gone_down() {
+    // `bad` never answers and goes Down while lame.test's first
+    // resolutions, tagged against it, wait for their retries. The retries
+    // answer from `good`'s cache, so the row is final: never re-queued.
+    let mut names = sites(0..12);
+    names.insert(0, "lame.test".to_string());
+    let table = site_table(&names, 0);
+    let bad = FakeDns::start_with(
+        table.clone(),
+        DnsControls {
+            down_after: Some(0),
+            ..DnsControls::default()
+        },
+    );
+    let good = FakeDns::start_with(table, slow_recursion(&["lame.test"]));
+    let (o, log) = retry_options(&[&bad, &good], 4);
+    let run = scan(o, &log, rows_for(&names));
+
+    assert!(run.logged("down 0") >= 1, "{:?}", run.log);
+    assert_eq!(run.logged("requeue"), 0, "{:?}", run.log);
+    let lame = row(&run, "lame.test");
+    assert_eq!(lame.dns_status, Some(DnsStatus::Resolved), "{lame:?}");
+    assert!(lame.dns_ns.is_some() && lame.dns_mx.is_some(), "{lame:?}");
+    // Scanned once: one cold query and one warm one for its NS.
+    let ns = good
+        .queries()
+        .iter()
+        .filter(|(_, k)| k == "lame.test NS")
+        .count();
+    assert_eq!(ns, 2, "{:?}", good.queries());
+    assert_eq!(run.report.timeouts, 0);
+    assert_eq!(run.report.not_scanned, 0);
+}
+
+#[test]
+fn failed_warm_retry_against_a_down_resolver_requeues_once() {
+    // dead.test never answers anywhere. Its first pass is tagged against
+    // `bad`, which goes Down: the row is re-queued once, as without the
+    // retry, and its second pass (on `good` only) ends in a timeout.
+    let mut names = sites(0..12);
+    names.insert(0, "dead.test".to_string());
+    let mut t = BTreeMap::new();
+    live(&mut t, &names, 0);
+    dead(&mut t, &["dead.test".to_string()]);
+    let table = DnsTable(t);
+    let bad = FakeDns::start_with(
+        table.clone(),
+        DnsControls {
+            down_after: Some(0),
+            ..DnsControls::default()
+        },
+    );
+    let good = FakeDns::start(table);
+    let (o, log) = retry_options(&[&bad, &good], 4);
+    let run = scan(o, &log, rows_for(&names));
+
+    assert!(run.logged("down 0") >= 1, "{:?}", run.log);
+    assert_eq!(run.logged("requeue dead.test"), 1, "{:?}", run.log);
+    assert_eq!(run.logged("requeue"), 1, "{:?}", run.log);
+    assert_eq!(run.logged("not_scanned"), 0, "{:?}", run.log);
+    let dead = row(&run, "dead.test");
+    assert_eq!(dead.dns_status, Some(DnsStatus::Timeout), "{dead:?}");
+    assert!(!dead.is_registered());
+    assert_eq!(run.report.timeouts, 1);
+    assert_eq!(run.report.not_scanned, 0);
+    for name in names.iter().filter(|n| n.starts_with("site")) {
+        assert_eq!(row(&run, name).dns_status, Some(DnsStatus::Resolved));
     }
 }

@@ -37,7 +37,7 @@ pub struct Args {
     pub nameservers: Option<String>,
     pub useragent: String,
     pub psl_file: Option<String>,
-    /// Hidden `--strict-parity` (deviation 20).
+    /// Hidden `--strict-parity` (deviations 20 and 26).
     pub strict_parity: bool,
     /// Hidden `--dns-status` (deviation 20).
     pub dns_status: bool,
