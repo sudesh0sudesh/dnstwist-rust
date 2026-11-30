@@ -246,6 +246,15 @@ impl fmt::Display for BrowserError {
 
 impl std::error::Error for BrowserError {}
 
+impl BrowserError {
+    /// Whether the page's target or session went away (detached or
+    /// destroyed): the browser cannot navigate any more, though it may
+    /// still run.
+    pub(crate) fn page_went_away(&self) -> bool {
+        self.0.starts_with("page went away (")
+    }
+}
+
 pub(crate) fn error(text: impl Into<String>) -> BrowserError {
     BrowserError(text.into())
 }
@@ -978,7 +987,9 @@ impl Browser {
     ///   (`Page.stopLoading`) and the call fails with
     ///   `page load timed out after <s> s`.
     /// - A crashed or detached page fails it at once, also while waiting
-    ///   for the navigate reply.
+    ///   for the navigate reply. A crash queued before the call (an
+    ///   earlier page's renderer) is dropped: navigating starts a new
+    ///   renderer (final review M4).
     pub fn get(&mut self, url: &str, cancel: &CancelToken) -> Result<(), BrowserError> {
         let deadline = Instant::now() + self.pageload_timeout();
         if !self.page_events {
@@ -992,8 +1003,13 @@ impl Browser {
             self.page_events = true;
         }
         // Earlier navigations' events are of no use; from here on every
-        // event is kept until this navigation has its `load`.
-        self.inbox.lock().drop_events(is_navigation_event);
+        // event is kept until this navigation has its `load`. A renderer
+        // crash queued before this navigation belongs to an earlier one
+        // (this navigation starts a new renderer), so it goes too; a
+        // detach or destroy stays fatal.
+        self.inbox
+            .lock()
+            .drop_events(|e| is_navigation_event(e) || is_crash_event(e));
         let reply = self.page_request("Page.navigate", json!({ "url": url }), deadline, cancel)?;
         match reply["errorText"].as_str().filter(|t| !t.is_empty()) {
             None => {}
@@ -1487,6 +1503,14 @@ impl LoadWait {
 /// Whether `event` is one of [`NAVIGATION_EVENTS`].
 fn is_navigation_event(event: &Value) -> bool {
     NAVIGATION_EVENTS.contains(&event["method"].as_str().unwrap_or(""))
+}
+
+/// Whether `event` is the page's renderer crash.
+fn is_crash_event(event: &Value) -> bool {
+    matches!(
+        event["method"].as_str(),
+        Some("Inspector.targetCrashed" | "Target.targetCrashed")
+    )
 }
 
 /// Whether `event` announces or commits a navigation of `frame`.

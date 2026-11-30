@@ -531,6 +531,50 @@ fn crashed_browser_reports_dead() {
     assert_group_gone(pid);
 }
 
+/// The pids of the `--type=renderer` processes in the process group
+/// `pgid`.
+fn renderers(pgid: u32) -> Vec<i32> {
+    let out = std::process::Command::new("ps")
+        .args(["-A", "-o", "pid=,pgid=,args="])
+        .output()
+        .expect("ps runs");
+    String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .filter_map(|l| {
+            let mut f = l.split_whitespace();
+            let pid: i32 = f.next()?.parse().ok()?;
+            let group: u32 = f.next()?.parse().ok()?;
+            let renderer = f.any(|a| a == "--type=renderer");
+            (group == pgid && renderer).then_some(pid)
+        })
+        .collect()
+}
+
+/// Final review M4: a renderer crash between two rows is the earlier
+/// page's; the next `get` navigates in a new renderer and succeeds,
+/// instead of failing on the queued crash event.
+#[test]
+fn renderer_crash_does_not_fail_the_next_page() {
+    let Some(chrome) = chrome() else { return };
+    let registry = BrowserRegistry::default();
+    let mut b = launch(&config(chrome, None), &registry);
+    let c = CancelToken::new();
+    b.get("data:text/html,<p>first</p>", &c).expect("first get");
+    b.screenshot(&c).expect("first screenshot");
+    let killed = renderers(b.pid());
+    assert!(!killed.is_empty(), "no renderer found");
+    for pid in &killed {
+        let _ = kill(Pid::from_raw(*pid), Signal::SIGKILL);
+    }
+    thread::sleep(Duration::from_secs(1));
+    assert!(b.is_alive());
+    b.get("data:text/html,<p>second</p>", &c)
+        .expect("the next get after the crash");
+    let png = b.screenshot(&c).expect("the next screenshot");
+    assert_eq!(&png[..8], b"\x89PNG\r\n\x1a\n");
+    assert_eq!(evaluate(&mut b, "document.body.innerText"), "second");
+}
+
 #[test]
 fn cancel_within_200ms() {
     let Some(chrome) = chrome() else { return };

@@ -1008,7 +1008,11 @@ Kept short and listed in the README:
         without pHash.
       - Upstream's worker thread dies instead, leaving its rows to the
         others.
-      - A browser whose row panicked is thrown away.
+      - A browser whose row panicked is thrown away, and so is one whose
+        page target or session went away (detached or destroyed).
+      - A renderer crash reported before a navigation starts belongs to
+        the earlier page: the navigation runs in a new renderer and the
+        row is rendered (final review M4).
     - **Navigation errors that still render** (final review M1).
       chromedriver 158 raises only on some of `Page.navigate`'s
       `errorText`s and renders the rest. Measured with upstream's

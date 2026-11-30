@@ -377,7 +377,11 @@ impl PageRun {
             Err(_) if cancel.is_cancelled() => return Err(Cancelled),
             Err(e) => {
                 debug(on_debug, || format!("{domain} pHash: {e}"));
-                if !browser.is_alive_unless(cancel) {
+                if e.page_went_away() {
+                    // its page is gone for good: the next row launches
+                    // another
+                    worker.discard();
+                } else if !browser.is_alive_unless(cancel) {
                     if cancel.is_cancelled() {
                         return Err(Cancelled);
                     }
