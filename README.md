@@ -218,19 +218,20 @@ you pass them). The first line of each file records its source.
   Landscape 2025" ranking by phishing domain score, for `--tld`.
 - `dictionaries/cc_slds.dict`: second-level suffixes such as `co.uk`,
   `com.au`, `us.com` and `co.za`, for `--tld`. On six reference brands 36 %
-  of these candidates were registered. `co.com`, `de.com`, `eu.com` and
-  `com.ph` are left out on purpose: their parents answer any label (a
-  wildcard), so every candidate under them would look registered. The
-  header gives the date of that check.
+  of the candidates of a first list of 32 suffixes were registered; the
+  file ships 28, whose own yield was not measured. `co.com`, `de.com`,
+  `eu.com`, `com.ph` and `ph` are left out on purpose: they answer any
+  label (a wildcard), so every candidate under them would look
+  registered. The header gives the date of that check.
 
 ### Choosing dictionaries
 
 - **Small brands: prefer TLD lists to word lists.** In a measured run
   (2026-11-30) the combo dictionaries (`--dictionary`) found nothing for
   two small brands and cost about 200 extra lookups each, while TLD swaps
-  (`--tld common_tlds.dict`, `abused_tlds_2026.dict`, `cc_slds.dict`) found
-  three or four registered lookalikes each. Combo lists pay off mainly for
-  famous brands.
+  from `--tld common_tlds.dict` found three or four registered lookalikes
+  each (`abused_tlds_2026.dict` and `cc_slds.dict` are further lists for
+  `--tld`). Combo lists pay off mainly for famous brands.
 - **Many TLD-swap hits are defensive registrations.** Large brands register
   their own name under many TLDs and second-level suffixes (26 % of one
   brand's registered rows sat on brand-protection registrars). The tool
@@ -277,7 +278,9 @@ fixed struct (deviation 34).
 `run(&Options, &CancelToken, ScanCallbacks) -> Result<RunOutput, Error>` is
 upstream's `run()` without printing (deviation 10); unlike upstream's
 library mode it rejects an unknown `format` (deviation 33). `Options::new(domain)`
-gives upstream's defaults, except the resolvers; `Options::scan`
+gives upstream's defaults, except the resolvers (deviation 25) and the
+DNS health handling with its warm retry (deviations 20 and 26), which
+`ScanOptions::strict_parity` turns off; `Options::scan`
 (`ScanOptions`) holds the threads, resolvers (`ScanOptions::resolvers`:
 `Resolvers::Public` by default, `Resolvers::System` or
 `Resolvers::Custom(list)`), GeoIP database, banners, mxcheck, timeouts, DNS health
@@ -298,7 +301,9 @@ has the sorted `rows` and a `report` (`ScanReport`: `timeouts`,
 - `ScanCallbacks` has three optional hooks, set with
   `ScanCallbacks::new().on_row(&mut f).on_progress(&mut g).on_debug(&h)`.
   `on_row` streams every row as soon as it is final, in completion order
-  and **before** any `registered`/`unregistered` filter or `all` cut (and
+  (rows of other fuzzers are scanned before `homoglyph` rows, with
+  `strict_parity` too, so `on_row` and `on_progress` mostly see them
+  first) and **before** any `registered`/`unregistered` filter or `all` cut (and
   without WHOIS data, which `run` adds afterwards). `on_progress` gets
   `Progress` (`total`, `completed`, `found`, `paused`). Both run on the
   calling thread, so they need not be `Send`; a panic in either stops the

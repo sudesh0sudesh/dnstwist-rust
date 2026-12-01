@@ -1,15 +1,13 @@
 //! The format fixtures (`tests/golden/format`): upstream's rows and its
 //! renderings of them.
 
+use super::golden;
 use dnstwist::fuzzer::Permutation;
 use serde_json::Value;
-use std::fs;
-
-const DIR: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/golden/format/");
 
 /// A file of `tests/golden/format`.
 pub fn read(name: &str) -> String {
-    fs::read_to_string(format!("{DIR}{name}")).unwrap()
+    golden::read(&golden::dir("format").join(name))
 }
 
 fn strs(v: &Value) -> Option<Vec<String>> {

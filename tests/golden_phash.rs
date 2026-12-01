@@ -8,20 +8,22 @@
 //! ones, and symmetric patterns with a coefficient on the median) have no
 //! bits recorded. Written by `tools/reference/phash_dct.py`.
 
+mod support;
+
 use dnstwist::testing::phash_from_bits;
 use dnstwist::{PHash, PhashAlgorithm, PhashError};
 use serde_json::Value;
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::time::{Duration, Instant};
+use support::golden;
 
 fn dir() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/golden/phash")
+    golden::dir("phash")
 }
 
 fn load(name: &str) -> Vec<Value> {
-    let text = fs::read_to_string(dir().join(name)).unwrap();
-    let rows: Vec<Value> = serde_json::from_str(&text).unwrap();
+    let rows = golden::json(&dir().join(name)).as_array().unwrap().clone();
     assert!(!rows.is_empty(), "{name} is empty");
     rows
 }

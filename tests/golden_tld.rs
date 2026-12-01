@@ -1,8 +1,9 @@
 //! Golden tests for domain splitting against the Python `tld` package.
 
+mod support;
+
 use dnstwist::tld::{DomainParts, domain_tld};
-use std::fs;
-use std::path::Path;
+use support::golden;
 
 fn parts(s: &str, d: &str, t: &str) -> DomainParts {
     DomainParts {
@@ -14,9 +15,7 @@ fn parts(s: &str, d: &str, t: &str) -> DomainParts {
 
 #[test]
 fn domain_tld_matches_python() {
-    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/golden/domain_tld.json");
-    let value: serde_json::Value =
-        serde_json::from_str(&fs::read_to_string(path).unwrap()).unwrap();
+    let value = golden::json(&golden::dir("").join("domain_tld.json"));
     let rows = value.as_array().unwrap();
     assert!(!rows.is_empty());
     for row in rows {

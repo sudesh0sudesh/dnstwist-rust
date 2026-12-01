@@ -11,18 +11,6 @@ Open review notes from Plans 3 and 4, triaged on 2026-12-01. They used to exist 
 ### Can change results or leave resources behind
 - [ ] **A refused host can render when the guard is full** (P1.2). While the guard proxy is at its connection cap, new connections wait unread and are not in the refusal log. If Chrome's HTTPS upgrade times out first, `net::ERR_BLOCKED_BY_CLIENT` renders a blank page and gets a score. Nothing is fetched from the private host, so this is not an SSRF hole, but the result is wrong. Treating a full guard, or an accepted connection that has not been parsed yet, as saturated would fail closed, but it would also fail pages that render today, so it was not done. Measured on 2026-12-01: a loopback scan of 96 rows with 16 workers and real Chrome, where 32 rows end in a failed HTTPS upgrade and all 32 are scored today. With 10 images per page, the guard was full at 95, 87 and 55 of the 96 checks (caps of 32, 128 and 256 connections), and an unparsed connection was open at 89, 96 and 96. Chrome fills the cap and keeps connections open without sending a request. A fix needs to know whether a connection made before the check is still unread, not just that the guard is full.
 
-### Wrong documentation
-- [ ] README and the `cc_slds.dict` header:
-  - the list of left-out wildcard parents omits `ph` (A1.1);
-  - the 36 % yield was measured on the 32-suffix list, not the 28 suffixes shipped (A1.2);
-  - the TLD-swap hits came from `common_tlds.dict`, not from all three files (A1.3).
-- [ ] README, scanning library: the warm DNS retry (deviation 26) also differs from upstream's defaults (P5.4).
-- [ ] `on_row` and `on_progress` now see non-homoglyph rows first, and `--strict-parity` does not change that (P6.2, P6.3).
-
-### Test hygiene
-- [ ] `tests/proxy.rs` uses `unsafe { set_var }`. Run that test in a child process instead (L-P4).
-- [ ] Some small fixtures are still read directly rather than through `support::golden` (R30).
-
 ## 2. Later
 
 ### Behaviour

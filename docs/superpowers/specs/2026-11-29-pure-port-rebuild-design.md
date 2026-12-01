@@ -1735,9 +1735,11 @@ Features and data are off unless requested.
     of the candidates and about 0.3 % of them resolve; taken last, they
     no longer leave the high-yield rows as a tail served by one worker.
     Results are kept by row index and the output is sorted, so it is
-    unchanged. One visible difference: after a cancel or an outage
-    budget stop, the rows already scanned are mostly non-homoglyph rows
-    (the `NotScanned` rows mostly homoglyph rows).
+    unchanged. Two visible differences, with `--strict-parity` too:
+    `on_row` and `on_progress` mostly see the non-homoglyph rows first,
+    and after a cancel or an outage budget stop, the rows already
+    scanned are mostly non-homoglyph rows (the `NotScanned` rows mostly
+    homoglyph rows).
   - Kill, do not gracefully close, the `--phash` validation probe, the
     reference browser and the workers' browsers when the scan ends
     (Plan 4, Task P6; fix-plan Task 6). `Browser.close` on a Chrome

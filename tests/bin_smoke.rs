@@ -105,9 +105,7 @@ mod signals {
     use std::time::{Duration, Instant};
 
     fn recorded() -> Vec<Value> {
-        let path =
-            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/golden/signals.json");
-        let doc: Value = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+        let doc = golden::json(&golden::dir("").join("signals.json"));
         doc["cases"].as_array().unwrap().clone()
     }
 

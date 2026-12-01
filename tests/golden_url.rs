@@ -1,16 +1,13 @@
 //! Golden tests for `Url::parse`/`full_uri` and `valid_fqdn` against upstream
 //! dnstwist's `UrlParser` and `VALID_FQDN_REGEX`.
 
+mod support;
+
 use dnstwist::url::{Url, UrlError, valid_fqdn};
-use std::fs;
-use std::path::Path;
+use support::golden;
 
 fn rows(name: &str) -> Vec<serde_json::Value> {
-    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("tests/golden")
-        .join(name);
-    let value: serde_json::Value =
-        serde_json::from_str(&fs::read_to_string(path).unwrap()).unwrap();
+    let value = golden::json(&golden::dir("").join(name));
     let rows = value.as_array().unwrap().clone();
     assert!(!rows.is_empty());
     rows

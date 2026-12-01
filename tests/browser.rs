@@ -38,6 +38,7 @@ use support::fakes::{
     DnsEntry, DnsTable, Endpoint, FakeDns, FakeEndpoint, FakeHttp, HttpReply, Rr, ScriptedTcp,
     Stopper, http_response, read_http_request,
 };
+use support::golden;
 
 const MISSING: &str = "Chrome or Chromium not found (set ScanOptions::chrome_path or --chrome)";
 
@@ -66,9 +67,7 @@ fn launch(cfg: &BrowserConfig, registry: &BrowserRegistry) -> Browser {
 }
 
 fn recording() -> Value {
-    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("tests/golden/phash/chromedriver_command_line.json");
-    serde_json::from_str(&fs::read_to_string(path).unwrap()).unwrap()
+    golden::json(&golden::dir("phash").join("chromedriver_command_line.json"))
 }
 
 fn strings(v: &Value) -> Vec<String> {

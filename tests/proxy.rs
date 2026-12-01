@@ -4,14 +4,13 @@
 //! `proxy_bypass` over `_scproxy` dicts read from `scutil --proxy`. Written
 //! by `tools/reference/golden.py --proxy-only`.
 
+mod support;
+
 use dnstwist::testing::{Proxies, SysconfSettings, TestHooks, parse_scutil};
 use serde_json::Value;
-use std::fs;
-use std::path::Path;
 
 fn golden() -> Value {
-    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/golden/proxy.json");
-    serde_json::from_str(&fs::read_to_string(path).unwrap()).unwrap()
+    support::golden::json(&support::golden::dir("").join("proxy.json"))
 }
 
 fn section<'a>(value: &'a Value, name: &str) -> &'a Vec<Value> {
@@ -301,11 +300,24 @@ fn hook_overrides_system() {
     assert!(Proxies::system(&empty).is_empty());
 }
 
+/// Set in the process that runs [`network_hooks_mean_no_system_proxies`]
+/// with a proxy in its environment.
+const CHILD: &str = "DNSTWIST_RUST_PROXY_CHILD";
+
 #[test]
 fn network_hooks_mean_no_system_proxies() {
-    // SAFETY: no other test in this binary reads or writes the
-    // environment, and nothing here calls C `getenv` concurrently.
-    unsafe { std::env::set_var("http_proxy", "http://env.test:3128") };
+    if std::env::var_os(CHILD).is_none() {
+        let out = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "network_hooks_mean_no_system_proxies"])
+            .env("http_proxy", "http://env.test:3128")
+            .env(CHILD, "1")
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        assert!(out.status.success(), "{stdout}");
+        assert!(stdout.contains("1 passed"), "{stdout}");
+        return;
+    }
     let plain = Proxies::system(&TestHooks::default());
     assert_eq!(
         plain.for_scheme_no_bypass("http"),

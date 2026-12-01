@@ -257,7 +257,9 @@ pub struct ScanReport {
 #[non_exhaustive]
 #[derive(Default)]
 pub struct ScanCallbacks<'a> {
-    /// Called with each row once it is final, in the order rows finish.
+    /// Called with each row once it is final, in the order rows finish:
+    /// mostly the rows whose fuzzer is not `homoglyph` first, as they are
+    /// scanned first (also with `strict_parity`).
     pub on_row: Option<&'a mut dyn FnMut(&Permutation)>,
     /// Called after each final row, and when a DNS pause starts or ends.
     pub on_progress: Option<&'a mut dyn FnMut(Progress)>,
