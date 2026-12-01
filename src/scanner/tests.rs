@@ -1,4 +1,5 @@
 use super::*;
+use crate::fuzzer::DnsStatus;
 use crate::scanner::options::TestHooks;
 use hickory_proto::op::{Message, OpCode, ResponseCode};
 use hickory_proto::rr::rdata::{A, NS};
