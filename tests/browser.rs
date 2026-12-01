@@ -497,10 +497,11 @@ fn singleton_dirs(dir: &Path) -> std::collections::BTreeSet<String> {
         .unwrap_or_default()
 }
 
-/// Chrome's temporary directory is the profile's `tmp` (`TMPDIR`, `TMP`,
-/// `TEMP`), so the singleton directory a killed Chrome leaves goes with the
-/// profile, not into the system temporary directory, where it piled up
-/// (one per killed Chrome).
+/// Chrome's temporary directory is its own (`TMPDIR`, `TMP`, `TEMP`): the
+/// profile's `tmp`, or a short one in `/tmp` ([`assert_temp_dir`]). So
+/// the singleton directory a killed Chrome leaves goes with the browser,
+/// not into the system temporary directory, where it piled up (one per
+/// killed Chrome).
 #[test]
 fn killed_chrome_leaves_nothing_in_the_temp_dir() {
     let Some(chrome) = chrome() else { return };
@@ -509,21 +510,119 @@ fn killed_chrome_leaves_nothing_in_the_temp_dir() {
     let registry = BrowserRegistry::default();
     for _ in 0..2 {
         let b = launch(&config(chrome.clone(), None), &registry);
-        let tmp = b.profile_dir().join("tmp");
-        assert_eq!(
-            fs::metadata(&tmp).unwrap().permissions().mode() & 0o777,
-            0o700
-        );
+        let tmp = b.temp_dir().expect("its own directory").to_path_buf();
+        assert_temp_dir(&tmp, b.profile_dir());
         let inside = singleton_dirs(&tmp);
-        println!("in the profile's tmp: {inside:?}");
-        assert!(!inside.is_empty(), "Chrome did not use the profile's tmp");
+        println!("in {}: {inside:?}", tmp.display());
+        assert!(!inside.is_empty(), "Chrome did not use {tmp:?}");
         let profile = b.profile_dir().to_path_buf();
         drop(b);
         assert!(!profile.exists(), "{profile:?} left behind");
+        assert!(!tmp.exists(), "{tmp:?} left behind");
     }
     let after = singleton_dirs(&temp);
     let new: Vec<_> = after.difference(&before).collect();
     assert!(new.is_empty(), "left in {}: {new:?}", temp.display());
+}
+
+/// Checks the temporary directory of a browser with this profile: mode
+/// 0700, and the profile's `tmp` unless (on Linux) the path of Chrome's
+/// singleton socket would be too long there; then a directory with a
+/// random name directly in `/tmp`.
+fn assert_temp_dir(tmp: &Path, profile: &Path) {
+    let meta = fs::symlink_metadata(tmp).unwrap();
+    assert!(meta.is_dir(), "{tmp:?}");
+    assert_eq!(meta.permissions().mode() & 0o777, 0o700, "{tmp:?}");
+    let in_profile = profile.join("tmp");
+    if cfg!(target_os = "macos") || in_profile.as_os_str().len() <= 62 {
+        assert_eq!(tmp, in_profile);
+        return;
+    }
+    assert_eq!(tmp.parent(), Some(Path::new("/tmp")));
+    let name = tmp.file_name().unwrap().to_str().unwrap();
+    let hex = name.strip_prefix("dnstwist-chrome-").expect(name);
+    assert!(hex.len() == 16 && hex.bytes().all(|b| b.is_ascii_hexdigit()));
+    assert_ne!(Some(tmp.file_name()), Some(profile.file_name()));
+}
+
+/// Set in the test binary that [`with_long_tmpdir`] runs.
+const LONG_TMPDIR: &str = "DNSTWIST_RUST_LONG_TMPDIR";
+
+/// Runs `test` alone in another process whose `TMPDIR` is a new directory
+/// with a path of more than 25 bytes, in `/tmp`, and checks that nothing
+/// is left in it. The path is short enough for Chrome on macOS.
+fn with_long_tmpdir(test: &str, tag: &str) {
+    let long = PathBuf::from(format!(
+        "/tmp/dnstwist-test-long-tmpdir-{tag}-{}",
+        std::process::id()
+    ));
+    assert!(long.as_os_str().len() > 25);
+    fs::create_dir(&long).unwrap();
+    let _cleanup = Cleanup(long.clone());
+    let out = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", test, "--nocapture"])
+        .env("TMPDIR", &long)
+        .env(LONG_TMPDIR, "1")
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    println!("{stdout}");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "{stdout}{stderr}");
+    assert!(stdout.contains("1 passed"), "{stdout}");
+    let left: Vec<_> = fs::read_dir(&long).unwrap().flatten().collect();
+    assert!(left.is_empty(), "{left:?}");
+}
+
+/// [`killed_chrome_leaves_nothing_in_the_temp_dir`] with a long `TMPDIR`.
+#[test]
+fn killed_chrome_leaves_nothing_with_a_long_tmpdir() {
+    if chrome().is_some() {
+        with_long_tmpdir("killed_chrome_leaves_nothing_in_the_temp_dir", "chrome");
+    }
+}
+
+/// Without Chrome: with a long `TMPDIR`, the temporary directory Chrome
+/// gets is private, and is removed after a drop, `kill_all` and a launch
+/// that fails.
+#[test]
+fn long_tmpdir_is_private_and_removed() {
+    if std::env::var_os(LONG_TMPDIR).is_none() {
+        return with_long_tmpdir("long_tmpdir_is_private_and_removed", "script");
+    }
+    let dir = scratch("long");
+    let _cleanup = Cleanup(dir.clone());
+    let inner = scripted_chrome(&dir);
+    let seen = dir.join("tmpdirs");
+    let log = format!("#!/bin/sh\necho \"$TMPDIR\" >> '{}'\n", seen.display());
+    let works = dir.join("works");
+    write_script(&works, &format!("{log}exec '{}' \"$@\"\n", inner.display()));
+    let fails = dir.join("fails");
+    write_script(&fails, &format!("{log}exit 1\n"));
+    let last_seen = || {
+        let text = fs::read_to_string(&seen).unwrap();
+        PathBuf::from(text.lines().last().unwrap())
+    };
+    for kill_all in [false, true] {
+        let registry = BrowserRegistry::default();
+        let b = launch(&config(works.clone(), Some("ua")), &registry);
+        let (tmp, profile) = (last_seen(), b.profile_dir().to_path_buf());
+        println!("TMPDIR of Chrome: {}", tmp.display());
+        assert_eq!(b.temp_dir(), Some(tmp.as_path()));
+        assert_temp_dir(&tmp, &profile);
+        if kill_all {
+            registry.kill_all();
+        } else {
+            drop(b);
+        }
+        assert!(!tmp.exists(), "{tmp:?}, kill_all {kill_all}");
+        assert!(!profile.exists(), "{profile:?}, kill_all {kill_all}");
+    }
+    let registry = BrowserRegistry::default();
+    let launched = Browser::launch(&config(fails, None), &registry, &CancelToken::new());
+    assert!(launched.is_err());
+    let tmp = last_seen();
+    assert!(!tmp.exists(), "{tmp:?} after a failed launch");
 }
 
 #[test]

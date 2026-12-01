@@ -1117,8 +1117,14 @@ Kept short and listed in the README:
         singleton socket path (`<tmp>/org.chromium.Chromium.XXXXXX/SingletonSocket`)
         exceeds a Unix socket path's 107 bytes, so with a temporary
         directory longer than 25 bytes (the profile path being
-        longer) Chrome keeps the system temporary directory, as before;
-        Chrome on macOS binds longer paths;
+        longer) Chrome's temporary directory is instead a second private
+        directory, `/tmp/dnstwist-chrome-<16 random hex>` (made with
+        `mkdir` and mode 0700, removed with the profile). It is used only
+        when no other user could replace it: `/tmp` belongs to root or
+        the user, and is sticky or writable by its owner alone. Otherwise
+        Chrome keeps the system temporary directory and leaves its
+        singleton directory there. Chrome on macOS binds longer paths and
+        never needs it;
       - no automation extension (upstream's `useAutomationExtension:
         False`);
       - the user agent override (L478-480) and the page-load timeout.

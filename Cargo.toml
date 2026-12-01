@@ -35,9 +35,10 @@ hickory-proto = { version = "0.26.4", default-features = false, features = ["std
 image = { version = "0.25.10", default-features = false, features = ["png"] }
 libc = "0.2"
 maxminddb = "0.28.1"
-# Headless Chrome's process group (killpg, without `unsafe`) and its
-# non-blocking command pipe; already in the tree through command-fds.
-nix = { version = "0.31", default-features = false, features = ["fs", "signal"] }
+# Headless Chrome's process group (killpg, without `unsafe`), its
+# non-blocking command pipe and the effective uid; already in the tree
+# through command-fds.
+nix = { version = "0.31", default-features = false, features = ["fs", "signal", "user"] }
 # The page fetch's TLS (ring only, as ureq uses it): candidates unverified,
 # references against the Mozilla roots of webpki-roots.
 rustls = { version = "0.23.46", default-features = false, features = ["logging", "ring", "std", "tls12"] }

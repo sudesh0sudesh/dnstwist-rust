@@ -192,7 +192,10 @@ target/release/dnstwist-rust -p --screenshots /tmp/shots -r -f json example.com
   scored worse and are not offered.
 - Ctrl-C at any point kills every Chrome the run started and removes its
   profile directory before the process dies (in Docker, use `--init` so
-  that Chrome's child processes are reaped too; see above).
+  that Chrome's child processes are reaped too; see above). On Linux, when
+  `TMPDIR` is longer than 25 bytes, Chrome's own temporary files go to a
+  second private directory in `/tmp` (Chrome cannot start with a longer
+  path), which is removed with the profile.
 
 ### Bundled dictionaries
 

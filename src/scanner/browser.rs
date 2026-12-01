@@ -30,8 +30,9 @@
 //! # Process
 //!
 //! Chrome runs in its own process group with stdin, stdout and stderr on
-//! `/dev/null`, with the profile's `tmp` as its temporary directory (see
-//! `prepare_profile`). Its pid and profile directory are entered in a
+//! `/dev/null`, with the profile's `tmp` (or, where its path is too long,
+//! a private directory in `/tmp`) as its temporary directory (see
+//! `ChromeDirs`). Its pid and directories are entered in a
 //! [`BrowserRegistry`] in the same locked step that spawns it, so
 //! [`BrowserRegistry::kill_all`] (the CLI's signal path) can always find
 //! it. Every kill follows one rule, under the registry mutex: deregister,
@@ -39,7 +40,7 @@
 //! `kill_all` comes second finds no entry and does nothing, and nothing
 //! else ever reaps the leader, so a group id is never signalled after its
 //! leader was reaped (its id could then belong to another process). The
-//! profile directory is removed once the group is dead.
+//! directories are removed once the group is dead.
 //!
 //! # Session
 //!
@@ -72,14 +73,14 @@ use super::refusals::{Navigation, RefusalCheck, RefusalLog, url_host_key};
 use command_fds::{CommandFdExt, FdMapping};
 use nix::fcntl::{FcntlArg, OFlag, fcntl};
 use nix::sys::signal::{Signal, killpg};
-use nix::unistd::Pid;
+use nix::unistd::{Pid, Uid};
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::fmt;
 use std::io::{self, PipeReader, PipeWriter, Read, Write};
 use std::net::SocketAddr;
 use std::os::fd::OwnedFd;
-use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -304,6 +305,9 @@ const PROFILE_PREFIX: &str = "dnstwist-chrome-";
 const PROFILE_DOWNLOADS: &str = "Downloads";
 /// Chrome's temporary directory, in the profile (see `prepare_profile`).
 const PROFILE_TMP: &str = "tmp";
+/// Where Chrome's temporary directory goes when the profile's is too long
+/// (see [`ChromeDirs`]).
+const SHORT_TMP_BASE: &str = "/tmp";
 
 const NOT_FOUND: &str = "Chrome or Chromium not found (set ScanOptions::chrome_path or --chrome)";
 
@@ -461,7 +465,7 @@ pub fn standard_locations() -> Vec<PathBuf> {
 // ---------------------------------------------------------------- registry
 
 /// The live browsers of one scan or run: each one's process group and
-/// profile directory, so that [`kill_all`](Self::kill_all) can end them
+/// directories, so that [`kill_all`](Self::kill_all) can end them
 /// from any thread (a signal handler's, say). Cloning shares it. Callers
 /// that need no such cleanup pass `&BrowserRegistry::default()`: every
 /// browser is killed and removed when dropped anyway.
@@ -481,7 +485,57 @@ struct Registry {
 struct Entry {
     /// Chrome, the leader of its process group (pgid = pid).
     child: Child,
+    dirs: ChromeDirs,
+}
+
+/// The directories of one browser, removed together once it is dead.
+///
+/// Chrome's temporary directory is the profile's `tmp` (see
+/// `prepare_profile`), unless its singleton socket would not fit there
+/// (`singleton_socket_fits`: Linux with a long `TMPDIR`). Then it is
+/// `short_tmp`, a directory of its own in `/tmp` with a random name and
+/// mode 0700, as the profile is ([`make_private_dir`]). Where that cannot
+/// be made safely, Chrome keeps the system temporary directory and leaves
+/// its singleton directory there.
+struct ChromeDirs {
     profile: PathBuf,
+    short_tmp: Option<PathBuf>,
+    /// What Chrome gets as its temporary directory; `None`: the system's.
+    tmp: Option<PathBuf>,
+}
+
+impl ChromeDirs {
+    fn create() -> io::Result<ChromeDirs> {
+        ChromeDirs::create_with(singleton_socket_fits, Path::new(SHORT_TMP_BASE))
+    }
+
+    /// [`create`](Self::create) with its test for a temporary directory
+    /// that is short enough and the base of `short_tmp`.
+    fn create_with(fits: impl Fn(&Path) -> bool, short_base: &Path) -> io::Result<ChromeDirs> {
+        let profile = make_profile()?;
+        let tmp = profile.join(PROFILE_TMP);
+        if fits(&tmp) {
+            return Ok(ChromeDirs {
+                profile,
+                short_tmp: None,
+                tmp: Some(tmp),
+            });
+        }
+        let short_tmp = make_short_tmp(short_base);
+        Ok(ChromeDirs {
+            profile,
+            tmp: short_tmp.clone(),
+            short_tmp,
+        })
+    }
+
+    /// Removes them; Chrome's group must be dead (or never started).
+    fn remove(&self) {
+        remove_dir(&self.profile);
+        if let Some(dir) = &self.short_tmp {
+            remove_dir(dir);
+        }
+    }
 }
 
 impl std::fmt::Debug for BrowserRegistry {
@@ -499,18 +553,18 @@ impl BrowserRegistry {
     }
 
     /// Kills every registered browser's process group, reaps it and removes
-    /// its profile directory. Afterwards the registry is closed: launches
+    /// its directories. Afterwards the registry is closed: launches
     /// fail. Safe to call from any thread, the CLI's signal thread
     /// included, and more than once.
     pub fn kill_all(&self) {
-        let profiles: Vec<PathBuf> = {
+        let ended: Vec<ChromeDirs> = {
             let mut reg = self.lock();
             reg.closed = true;
             let entries: Vec<Entry> = reg.live.drain().map(|(_, e)| e).collect();
             entries.into_iter().map(end).collect()
         };
-        for profile in profiles {
-            remove_profile(&profile);
+        for dirs in ended {
+            dirs.remove();
         }
     }
 
@@ -520,8 +574,8 @@ impl BrowserRegistry {
     }
 
     /// Deregisters, kills and reaps browser `id` (the race rule); `None` if
-    /// `kill_all` came first. Returns the profile directory to remove.
-    fn end(&self, id: u64) -> Option<PathBuf> {
+    /// `kill_all` came first. Returns the directories to remove.
+    fn end(&self, id: u64) -> Option<ChromeDirs> {
         let mut reg = self.lock();
         let entry = reg.live.remove(&id)?;
         Some(end(entry))
@@ -530,21 +584,21 @@ impl BrowserRegistry {
 
 /// Kills the group of a deregistered entry and reaps its leader (the
 /// caller holds the registry lock). `ECHILD` and `ESRCH` are tolerated.
-fn end(mut entry: Entry) -> PathBuf {
+fn end(mut entry: Entry) -> ChromeDirs {
     let pgid = Pid::from_raw(entry.child.id() as i32);
     let _ = killpg(pgid, Signal::SIGKILL);
     // Should the group kill fail, the leader still dies, so the reap below
     // cannot block (std never signals a child it has reaped).
     let _ = entry.child.kill();
     let _ = entry.child.wait();
-    entry.profile
+    entry.dirs
 }
 
-/// Removes a profile directory once its group is dead, retrying briefly
+/// Removes a browser's directory once its group is dead, retrying briefly
 /// (5 x 20 ms) while the file system still reports it busy or not empty.
-fn remove_profile(profile: &Path) {
+fn remove_dir(dir: &Path) {
     for attempt in 0..5 {
-        match std::fs::remove_dir_all(profile) {
+        match std::fs::remove_dir_all(dir) {
             Err(e)
                 if attempt < 4
                     && matches!(
@@ -571,6 +625,18 @@ fn make_profile() -> io::Result<PathBuf> {
             base.display()
         )));
     }
+    let dir = make_private_dir(&base)?;
+    if let Err(e) = prepare_profile(&dir) {
+        remove_dir(&dir);
+        return Err(e);
+    }
+    Ok(dir)
+}
+
+/// Makes `<base>/dnstwist-chrome-<16 random hex>` with mode 0700. `mkdir`
+/// fails if the name exists in any form (a symlink included), so the
+/// directory is always new and ours.
+fn make_private_dir(base: &Path) -> io::Result<PathBuf> {
     let mut last = None;
     for _ in 0..8 {
         let mut bytes = [0u8; 8];
@@ -578,18 +644,38 @@ fn make_profile() -> io::Result<PathBuf> {
         let name: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
         let dir = base.join(format!("{PROFILE_PREFIX}{name}"));
         match std::fs::DirBuilder::new().mode(0o700).create(&dir) {
-            Ok(()) => {
-                if let Err(e) = prepare_profile(&dir) {
-                    remove_profile(&dir);
-                    return Err(e);
-                }
-                return Ok(dir);
-            }
+            Ok(()) => return Ok(dir),
             Err(e) if e.kind() == io::ErrorKind::AlreadyExists => last = Some(e),
             Err(e) => return Err(e),
         }
     }
-    Err(last.unwrap_or_else(|| io::Error::other("no profile directory")))
+    Err(last.unwrap_or_else(|| io::Error::other("no unused directory name")))
+}
+
+/// A private directory in `base` for Chrome's temporary files, or `None`
+/// when `base` is not [`safe_parent`], the directory cannot be made, or
+/// its path is too long as well.
+fn make_short_tmp(base: &Path) -> Option<PathBuf> {
+    if !safe_parent(base) {
+        return None;
+    }
+    let dir = make_private_dir(base).ok()?;
+    if !socket_path_fits(&dir) {
+        remove_dir(&dir);
+        return None;
+    }
+    Some(dir)
+}
+
+/// Whether no other user (root aside) can rename or replace a directory
+/// of ours in `base`: `base` is a directory of root's or ours, and either
+/// only its owner can write to it or it is sticky, as `/tmp` is.
+fn safe_parent(base: &Path) -> bool {
+    std::fs::metadata(base).is_ok_and(|m| {
+        m.is_dir()
+            && (m.uid() == 0 || m.uid() == Uid::effective().as_raw())
+            && (m.mode() & 0o022 == 0 || m.mode() & 0o1000 != 0)
+    })
 }
 
 /// Whether Chrome's singleton socket fits a Unix socket path when its
@@ -598,10 +684,15 @@ fn make_profile() -> io::Result<PathBuf> {
 /// `com.google.Chrome.XXXXXX` is shorter), and on Linux a path longer than
 /// `sun_path` (107 bytes and the NUL) makes Chrome exit at startup; Chrome
 /// on macOS binds longer ones (measured: 126 bytes). When it does not fit,
-/// Chrome keeps the system temporary directory, as before.
+/// Chrome gets a shorter one (see [`ChromeDirs`]).
 fn singleton_socket_fits(tmp: &Path) -> bool {
+    cfg!(target_os = "macos") || socket_path_fits(tmp)
+}
+
+/// [`singleton_socket_fits`] by Linux's limit, on any system.
+fn socket_path_fits(tmp: &Path) -> bool {
     const SUFFIX: usize = "/org.chromium.Chromium.XXXXXX/SingletonSocket".len();
-    cfg!(target_os = "macos") || tmp.as_os_str().len() + SUFFIX <= 107
+    tmp.as_os_str().len() + SUFFIX <= 107
 }
 
 /// Fills a new profile: `Downloads`, `tmp` and `Default/Preferences`.
@@ -625,7 +716,7 @@ fn singleton_socket_fits(tmp: &Path) -> bool {
 /// read on macOS, `MAC_CHROMIUM_TMPDIR` in its environment): Chrome creates its process-singleton directory
 /// (`com.google.Chrome.XXXXXX`, `org.chromium.Chromium.XXXXXX`) there,
 /// which a killed Chrome leaves behind; in the profile it goes with it.
-/// (Unless the socket path would be too long: `singleton_socket_fits`.)
+/// (Unless the socket path would be too long: see [`ChromeDirs`].)
 fn prepare_profile(profile: &Path) -> io::Result<()> {
     let downloads = profile.join(PROFILE_DOWNLOADS);
     let default = profile.join("Default");
@@ -825,6 +916,8 @@ pub struct Browser {
     id: u64,
     pid: u32,
     profile: PathBuf,
+    /// Chrome's temporary directory (`ChromeDirs::tmp`).
+    tmp: Option<PathBuf>,
     commands: PipeWriter,
     inbox: Arc<Inbox>,
     next_id: u64,
@@ -904,15 +997,15 @@ impl Browser {
         if reg.closed {
             return Err(error("browsers were shut down"));
         }
-        let profile = make_profile()
+        let dirs = ChromeDirs::create()
             .map_err(|e| error(format!("unable to create a Chrome profile directory: {e}")))?;
+        let (profile, tmp) = (dirs.profile.clone(), dirs.tmp.clone());
         command.args(chrome_arguments(cfg, &profile));
-        let tmp = profile.join(PROFILE_TMP);
-        if singleton_socket_fits(&tmp) {
+        if let Some(tmp) = &tmp {
             // `MAC_CHROMIUM_TMPDIR`: Chrome on macOS reads it instead of
             // `TMPDIR` (base's `GetTempDir`).
             for var in ["TMPDIR", "TMP", "TEMP", "MAC_CHROMIUM_TMPDIR"] {
-                command.env(var, &tmp);
+                command.env(var, tmp);
             }
         }
         let spawned = command.spawn();
@@ -922,7 +1015,7 @@ impl Browser {
         let child = match spawned {
             Ok(child) => child,
             Err(e) => {
-                remove_profile(&profile);
+                dirs.remove();
                 return Err(error(format!(
                     "unable to launch {}: {e}",
                     cfg.chrome.display()
@@ -932,13 +1025,7 @@ impl Browser {
         let pid = child.id();
         let id = reg.next;
         reg.next += 1;
-        reg.live.insert(
-            id,
-            Entry {
-                child,
-                profile: profile.clone(),
-            },
-        );
+        reg.live.insert(id, Entry { child, dirs });
         drop(reg);
 
         let inbox = Arc::new(Inbox::default());
@@ -947,6 +1034,7 @@ impl Browser {
             id,
             pid,
             profile,
+            tmp,
             commands,
             inbox: inbox.clone(),
             next_id: 0,
@@ -1103,6 +1191,12 @@ impl Browser {
     /// The profile directory (removed on drop).
     pub fn profile_dir(&self) -> &Path {
         &self.profile
+    }
+
+    /// Chrome's temporary directory (removed on drop); `None` when it
+    /// keeps the system's, which is not removed.
+    pub fn temp_dir(&self) -> Option<&Path> {
+        self.tmp.as_deref()
     }
 
     /// `WEBDRIVER_PAGELOAD_TIMEOUT`, for navigation.
@@ -1902,8 +1996,8 @@ pub(crate) enum Wait {
 
 impl Drop for Browser {
     fn drop(&mut self) {
-        if let Some(profile) = self.registry.end(self.id) {
-            remove_profile(&profile);
+        if let Some(dirs) = self.registry.end(self.id) {
+            dirs.remove();
         }
     }
 }
@@ -1921,6 +2015,95 @@ mod tests {
         )));
         assert!(singleton_socket_fits(&tmp(62)));
         assert_eq!(singleton_socket_fits(&tmp(63)), cfg!(target_os = "macos"));
+        assert!(socket_path_fits(&tmp(62)) && !socket_path_fits(&tmp(63)));
+    }
+
+    /// The directory Chrome gets on Linux when `TMPDIR` is long, made here
+    /// on any system.
+    #[test]
+    fn short_tmp_is_private_random_and_short() {
+        let base = Path::new(SHORT_TMP_BASE);
+        assert!(safe_parent(base));
+        let dirs = [(); 2].map(|()| make_short_tmp(base).expect("a directory"));
+        assert_ne!(dirs[0], dirs[1]);
+        for dir in &dirs {
+            let meta = std::fs::symlink_metadata(dir).unwrap();
+            assert!(meta.is_dir());
+            assert_eq!(meta.mode() & 0o7777, 0o700);
+            assert_eq!(meta.uid(), Uid::effective().as_raw());
+            assert_eq!(dir.parent(), Some(base));
+            let name = dir.file_name().unwrap().to_str().unwrap();
+            let hex = name.strip_prefix(PROFILE_PREFIX).unwrap();
+            assert!(hex.len() == 16 && hex.bytes().all(|b| b.is_ascii_hexdigit()));
+            assert!(socket_path_fits(dir), "{dir:?}");
+            remove_dir(dir);
+            assert!(!dir.exists());
+        }
+    }
+
+    /// A parent where another user could replace the directory is not
+    /// used, nor is one that is missing or not a directory.
+    #[test]
+    fn short_tmp_needs_a_safe_parent() {
+        let dir = make_private_dir(&std::env::temp_dir()).unwrap();
+        let base = dir.join("base");
+        std::fs::create_dir(&base).unwrap();
+        for (mode, safe) in [
+            (0o700, true),
+            (0o755, true),
+            (0o1777, true),
+            (0o777, false),
+            (0o775, false),
+            (0o757, false),
+        ] {
+            std::fs::set_permissions(&base, PermissionsExt::from_mode(mode)).unwrap();
+            assert_eq!(safe_parent(&base), safe, "{mode:o}");
+            if !safe {
+                assert_eq!(make_short_tmp(&base), None, "{mode:o}");
+            }
+        }
+        let file = dir.join("file");
+        std::fs::write(&file, "").unwrap();
+        assert_eq!(make_short_tmp(&file), None);
+        assert_eq!(make_short_tmp(&dir.join("missing")), None);
+        // Nothing was left in it.
+        assert_eq!(std::fs::read_dir(&base).unwrap().count(), 0);
+        // Without one, Chrome keeps the system temporary directory.
+        let dirs = ChromeDirs::create_with(|_| false, &dir.join("missing")).unwrap();
+        assert_eq!((&dirs.short_tmp, &dirs.tmp), (&None, &None));
+        dirs.remove();
+        assert!(!dirs.profile.exists());
+        remove_dir(&dir);
+    }
+
+    /// A browser that ends (`Drop`) and `kill_all` remove both directories,
+    /// with what Chrome left in them.
+    #[test]
+    fn short_tmp_goes_with_the_browser() {
+        for kill_all in [false, true] {
+            let registry = BrowserRegistry::default();
+            let dirs = ChromeDirs::create_with(|_| false, Path::new(SHORT_TMP_BASE)).unwrap();
+            let short = dirs.short_tmp.clone().expect("a short directory");
+            assert_eq!(dirs.tmp.as_ref(), Some(&short));
+            let profile = dirs.profile.clone();
+            let left = short.join("org.chromium.Chromium.AbCdEf");
+            std::fs::create_dir(&left).unwrap();
+            std::fs::write(left.join("SingletonSocket"), "").unwrap();
+            let child = Command::new("sleep")
+                .arg("60")
+                .process_group(0)
+                .spawn()
+                .unwrap();
+            registry.lock().live.insert(7, Entry { child, dirs });
+            if kill_all {
+                registry.kill_all();
+            } else {
+                registry.end(7).expect("still registered").remove();
+            }
+            assert_eq!(registry.live(), 0);
+            assert!(!short.exists(), "{short:?}, kill_all {kill_all}");
+            assert!(!profile.exists(), "{profile:?}, kill_all {kill_all}");
+        }
     }
 
     fn attached() -> Inbox {
