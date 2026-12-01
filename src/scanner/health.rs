@@ -57,9 +57,13 @@
 //!
 //! While every resolver is Down, resolutions wait at the seam (in slices
 //! of 50 ms that check the cancel token) and the caller hears
-//! `Progress { paused: true, .. }`. The time spent so is summed over the
-//! scan; past `dns_outage_budget` the scan stops and every unfinished row
-//! becomes `NotScanned`.
+//! `Progress { paused: true, .. }`.
+//!
+//! The outage budget is wall-clock time: it runs from the moment the last
+//! resolver goes Down until one comes back, whether or not any worker is
+//! waiting (one may be busy with a banner or rendering a page). These
+//! outages are summed over the scan; past `dns_outage_budget` the scan
+//! stops and every unfinished row becomes `NotScanned`.
 
 use super::dns::resolver::{AttemptOutcome, Resolver, name_from_text};
 use super::dns::transport::TransportError;

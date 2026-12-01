@@ -1115,17 +1115,30 @@ fn cancel_during_warm_retry() {
     let scanner = Scanner::new(o, &Url::parse(ORIGIN).unwrap()).unwrap();
     let cancel = CancelToken::new();
     let mut rows = rows_for(&names);
-    // The first resolution ends at 0.4 s; cancel half-way through the retry.
-    let cancelled_at = thread::scope(|s| {
+    // The first resolution makes two attempts (0.2 s each, 0.4 s in all),
+    // so the third NS query is the retry's first attempt: cancel then.
+    let finished = AtomicBool::new(false);
+    let (cancelled_at, returned) = thread::scope(|s| {
         let canceller = s.spawn(|| {
-            thread::sleep(Duration::from_millis(600));
+            let give_up = Instant::now() + Duration::from_secs(5);
+            let retrying = || {
+                let asked = fake.queries();
+                asked.iter().filter(|(_, k)| k == "dead.test NS").count() >= 3
+            };
+            while !retrying() && Instant::now() < give_up {
+                thread::sleep(Duration::from_millis(5));
+            }
+            let running = retrying() && !finished.load(Ordering::SeqCst);
             cancel.cancel();
-            Instant::now()
+            (running, Instant::now())
         });
         scanner.scan(&mut rows, &cancel, ScanCallbacks::default());
-        canceller.join().unwrap()
+        let returned = Instant::now();
+        finished.store(true, Ordering::SeqCst);
+        let (running, cancelled_at) = canceller.join().unwrap();
+        assert!(running, "the cancel came during the retry");
+        (cancelled_at, returned)
     });
-    let returned = Instant::now();
     assert!(
         returned.saturating_duration_since(cancelled_at) < Duration::from_millis(150),
         "returned {:?} after cancel",

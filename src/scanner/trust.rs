@@ -23,11 +23,16 @@ use super::health::random_label;
 use super::{CancelToken, Cancelled, Debug, DnsLane, debug};
 use std::collections::HashMap;
 use std::fmt;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread;
 
 /// Probes per parent before a parent without a verdict is left alone.
 const WILDCARD_TRIES: u8 = 2;
+
+/// The most threads the resolver check uses: enough to ask the default
+/// resolvers (at most eight, two questions each) everything at once.
+const MAX_CHECK_THREADS: usize = 16;
 
 /// The parent of `domain`: everything after its first label, or `None`
 /// for a single label.
@@ -81,9 +86,10 @@ impl WildcardCache {
             return Ok(entry.verdict);
         }
         let name = format!("{}.{parent}", random_label());
-        // The probe's verdict tags are not the row's: a failed probe only
-        // leaves the field out.
-        let (result, _) = lane.resolve(&name, RType::A, cancel);
+        // A failed probe only leaves the field out. It may be the parent
+        // zone that does not answer, so it says nothing about the row's
+        // lookups or the resolvers' health.
+        let result = lane.resolve_unobserved(&name, RType::A, cancel);
         let verdict = match result {
             Ok(_) | Err(ResolveError::NoAnswer) => Some(true),
             Err(ResolveError::NxDomain) => Some(false),
@@ -166,10 +172,10 @@ enum Question {
 }
 
 /// The resolver check (see the module docs) for every nameserver of
-/// `template`, with `tld` the origin's public suffix. All questions run
-/// at once (one thread each, or in turn when none can be spawned), each
-/// through a copy of `template` limited to its nameserver, with upstream's
-/// timeout and lifetime. Warnings come in nameserver order, the random
+/// `template`, with `tld` the origin's public suffix. Up to
+/// [`MAX_CHECK_THREADS`] questions run at once (in turn when no thread can
+/// be spawned), each through a copy of `template` limited to its
+/// nameserver, with upstream's timeout and lifetime. Warnings come in nameserver order, the random
 /// name first. A cancel ends it early, with what was found by then.
 pub(crate) fn check_resolvers(
     template: &Resolver,
@@ -225,30 +231,48 @@ pub(crate) fn check_resolvers(
             problem,
         })
     };
+    let next = AtomicUsize::new(0);
+    let found = Mutex::new(Vec::new());
+    let work = || {
+        loop {
+            let job = next.fetch_add(1, Ordering::Relaxed);
+            let Some(&(index, question)) = jobs.get(job) else {
+                return;
+            };
+            if let Some(warning) = ask(index, question) {
+                found
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .push((job, warning));
+            }
+        }
+    };
     thread::scope(|s| {
-        let handles: Vec<_> = jobs
-            .iter()
-            .map(|&(index, question)| {
-                let ask = &ask;
+        let handles: Vec<_> = (0..jobs.len().min(MAX_CHECK_THREADS))
+            .filter_map(|_| {
                 thread::Builder::new()
                     .name("dnstwist-resolver-check".to_string())
-                    .spawn_scoped(s, move || ask(index, question))
+                    .spawn_scoped(s, work)
+                    .ok()
             })
             .collect();
-        handles
-            .into_iter()
-            .zip(&jobs)
-            .filter_map(|(handle, &(index, question))| match handle {
-                Ok(h) => h.join().ok().flatten(),
-                Err(_) => ask(index, question),
-            })
-            .collect()
-    })
+        if handles.is_empty() {
+            work();
+        }
+        for handle in handles {
+            let _ = handle.join();
+        }
+    });
+    let mut found = found.into_inner().unwrap_or_else(PoisonError::into_inner);
+    found.sort_by_key(|&(job, _)| job);
+    found.into_iter().map(|(_, warning)| warning).collect()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use hickory_proto::op::{Message, OpCode};
+    use std::time::Duration;
 
     #[test]
     fn parent_drops_the_first_label() {
@@ -257,6 +281,45 @@ mod tests {
         assert_eq!(parent("x.y.example.com."), Some("y.example.com"));
         assert_eq!(parent("localhost"), None);
         assert_eq!(parent("a."), None);
+    }
+
+    /// 40 nameservers make 80 questions; they share a fixed number of
+    /// threads, and the warnings still come in nameserver order, the
+    /// random name first.
+    #[test]
+    fn resolver_check_bounds_its_threads() {
+        let addr = |n: u16| NsAddr::Udp(std::net::SocketAddr::from(([127, 0, 0, 1], n)));
+        let mut resolver = Resolver::with_nameservers((1..=40).map(addr).collect());
+        // (questions being asked, the most at any moment)
+        let load = Arc::new(Mutex::new((0usize, 0usize)));
+        let seen = load.clone();
+        resolver.set_exchange(Arc::new(move |_, query: &Message, _, _, _| {
+            {
+                let mut load = seen.lock().unwrap();
+                load.0 += 1;
+                load.1 = load.1.max(load.0);
+            }
+            thread::sleep(Duration::from_millis(20));
+            seen.lock().unwrap().0 -= 1;
+            // NODATA: the random name exists and the apex has no NS.
+            let mut reply = Message::response(query.metadata.id, OpCode::Query);
+            reply.add_query(query.queries[0].clone());
+            Ok(reply)
+        }));
+        let warnings = check_resolvers(&resolver, "test", &CancelToken::new());
+        let got: Vec<(String, bool)> = warnings
+            .into_iter()
+            .map(|w| {
+                let missing = matches!(w.problem, ResolverProblem::AnswersMissingName { .. });
+                (w.nameserver, missing)
+            })
+            .collect();
+        let want: Vec<(String, bool)> = (1..=40)
+            .flat_map(|n| [true, false].map(|missing| (format!("127.0.0.1:{n}"), missing)))
+            .collect();
+        assert_eq!(got, want);
+        let most = load.lock().unwrap().1;
+        assert!((2..=MAX_CHECK_THREADS).contains(&most), "{most} at once");
     }
 
     #[test]

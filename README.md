@@ -688,7 +688,8 @@ use the `ScanCallbacks` methods).
     `8.8.4.4`), plus `2606:4700:4700::1111`, `2606:4700:4700::1001`,
     `2001:4860:4860::8888` and `2001:4860:4860::8844` when the host has a
     usable IPv6 route: a UDP `connect` towards `2606:4700:4700::1111`
-    (which sends nothing) picks a global unicast source address. Upstream
+    (which sends nothing) picks a global unicast source address that is
+    not a 6to4 or Teredo tunnel's. Upstream
     reads `/etc/resolv.conf`; the port does that with `--nameservers
     system` (library: `Resolvers::System`). `system` is a keyword only on
     its own; in a list it is an invalid nameserver. `--strict-parity`
@@ -730,7 +731,9 @@ use the `ScanCallbacks` methods).
 29. **Wildcard probe** (opt-in). `--wildcard-check` (library:
     `ScanOptions::wildcard_check`) marks each registered row with
     `wildcard`: whether `<16 random hex>.<parent> A` gets NOERROR, probed
-    once per parent per scan. The field is printed in `-f json` and
+    once per parent per scan (a second time if the first probe got
+    neither NOERROR nor NXDOMAIN). Probes do not affect the DNS health
+    handling (deviation 20). The field is printed in `-f json` and
     `-f csv` only with the flag (`Format::with_wildcard`); rows are never
     dropped.
 30. **Resolver check** (opt-in). `--resolver-check` (library:

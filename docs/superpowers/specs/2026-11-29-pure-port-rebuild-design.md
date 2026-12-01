@@ -1357,7 +1357,8 @@ Kept short and listed in the README:
       nothing; the kernel only picks a route and a source address. The
       IPv6 addresses are added when it succeeds and the source is global
       unicast: not unspecified, loopback, link-local, site-local,
-      unique-local (`fc00::/7`), IPv4-mapped, documentation or multicast.
+      unique-local (`fc00::/7`), IPv4-mapped, documentation or multicast,
+      nor a tunnel address (6to4 `2002::/16` or Teredo `2001::/32`).
       A route that exists but drops packets is not caught here; the
       health layer (deviation 20) then sees timeouts, probes those four
       resolvers, marks them down and leaves them out. Until then a lookup
@@ -1512,8 +1513,11 @@ Kept short and listed in the README:
       MX answer; not `!ServFail`). Its parent is the domain without its
       first label (`com` for `githubg.com`, `eople.com` for
       `pentestp.eople.com`, `ph` for `github.ph`). The probe resolves
-      `<16 random hex>.<parent> A` on the row's worker lane, through the
-      health layer and warm retry like any lookup. NOERROR (an answer, or
+      `<16 random hex>.<parent> A` on the row's worker lane. It waits out
+      a pause, leaves out down resolvers and gets the warm retry like any
+      lookup, but the health layer never sees its attempts: a parent zone
+      that does not answer must not make a working resolver Suspect or
+      Down, nor its answers clear a streak. NOERROR (an answer, or
       NODATA: the name exists) gives `wildcard: true`; NXDOMAIN gives
       `false`; anything else leaves the field out (with a `DEBUG` line)
       and the parent is probed again for the next row under it, at most
@@ -1544,8 +1548,9 @@ Kept short and listed in the README:
       answer. NOERROR for the random name is
       `ResolverProblem::AnswersMissingName` (with its A records: the
       block page), any other failure `MissingNameFailed`, and no NS answer
-      `NoNs`. All questions run at once, so the check takes at most one
-      lifetime.
+      `NoNs`. Up to 16 questions run at once, two per resolver, so the
+      check takes at most one lifetime for the default resolvers and one
+      more for every further eight.
     - **CLI.** Before the scan (after the banner on a terminal), one
       `warning: DNS resolver <ns>: <finding>` line per finding on stderr,
       then `warning: the DNS resolvers may filter or rewrite answers, so

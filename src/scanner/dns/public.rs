@@ -7,9 +7,11 @@
 //! usable when that succeeds and the source address is global unicast,
 //! that is, not unspecified, loopback, link-local (`fe80::/10`),
 //! unique-local (`fc00::/7`), site-local (`fec0::/10`), IPv4-mapped,
-//! documentation (`2001:db8::/32`) or multicast. A host with only
-//! link-local or ULA addresses, no default IPv6 route, or IPv6 turned off
-//! gets the four IPv4 addresses. A route that exists but drops packets is
+//! documentation (`2001:db8::/32`), multicast, 6to4 (`2002::/16`) or
+//! Teredo (`2001::/32`). Those last two tunnel IPv6 over IPv4 through
+//! relays, most of which are gone, and the IPv4 addresses reach the same
+//! providers. A host with only such addresses, no default IPv6 route, or
+//! IPv6 turned off gets the four IPv4 addresses. A route that exists but drops packets is
 //! not detected here: the DNS health layer (deviation 20) marks those
 //! resolvers down after their probe fails, and the scan carries on with
 //! the rest.
@@ -59,9 +61,9 @@ pub(crate) fn host_has_ipv6_route() -> bool {
 }
 
 /// Whether `addr`, the source address the kernel picked, can reach the
-/// public internet.
+/// public internet without an IPv6-over-IPv4 tunnel.
 pub(crate) fn global_ipv6_source(addr: &Ipv6Addr) -> bool {
-    let first = addr.segments()[0];
+    let [first, second, ..] = addr.segments();
     !(addr.is_unspecified()
         || addr.is_loopback()
         || addr.is_multicast()
@@ -69,7 +71,9 @@ pub(crate) fn global_ipv6_source(addr: &Ipv6Addr) -> bool {
         || (first & 0xffc0) == 0xfe80 // link-local
         || (first & 0xffc0) == 0xfec0 // site-local (deprecated)
         || (first & 0xfe00) == 0xfc00 // unique-local
-        || (first == 0x2001 && addr.segments()[1] == 0x0db8)) // documentation
+        || (first == 0x2001 && second == 0x0db8) // documentation
+        || first == 0x2002 // 6to4
+        || (first == 0x2001 && second == 0)) // Teredo
 }
 
 #[cfg(test)]
@@ -92,6 +96,12 @@ mod tests {
             ("ff02::1", false),
             ("::ffff:192.0.2.1", false),
             ("2001:db8::1", false),
+            // 6to4, over a public IPv4 address, and Teredo.
+            ("2002:808:808::1", false),
+            ("2002:808:808:1:2:3:4:5", false),
+            ("2001:0:4136:e378:8000:63bf:3fff:fdd2", false),
+            ("2003::1", true),
+            ("2001:1::1", true),
         ] {
             let addr: Ipv6Addr = text.parse().unwrap();
             assert_eq!(global_ipv6_source(&addr), want, "{text}");

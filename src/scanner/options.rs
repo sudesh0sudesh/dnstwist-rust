@@ -129,7 +129,8 @@ pub enum Resolvers {
     /// `2606:4700:4700::1001`, `2001:4860:4860::8888` and
     /// `2001:4860:4860::8844` when the host has a usable IPv6 route (a UDP
     /// `connect` towards `2606:4700:4700::1111` picks a global unicast
-    /// source address; nothing is sent). Upstream uses the system's
+    /// source address that is not a 6to4 or Teredo tunnel's; nothing is
+    /// sent). Upstream uses the system's
     /// resolvers instead; filtering ISP resolvers hide 12-23 % of the
     /// registered rows behind a block page.
     #[default]

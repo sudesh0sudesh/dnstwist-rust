@@ -10,10 +10,13 @@ mod support;
 use dnstwist::cli::{run, run_with_hooks};
 use dnstwist::testing::TestHooks;
 use dnstwist::{
-    CancelToken, Format, Permutation, ResolverProblem, ScanCallbacks, ScanOptions, Scanner, Url,
+    CancelToken, DnsStatus, Format, Permutation, ResolverProblem, ScanCallbacks, ScanOptions,
+    Scanner, Url,
 };
 use serde_json::Value;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
 use support::fakes::{DnsControls, DnsEntry, DnsTable, FakeDns, Rr};
 
 /// The origin: its public suffix is `example`, so the DNS health probes
@@ -83,20 +86,23 @@ fn row<'a>(rows: &'a [Permutation], domain: &str) -> &'a Permutation {
     rows.iter().find(|r| r.domain == domain).unwrap()
 }
 
+/// The random 16-hex siblings asked for under `parent`, once per query
+/// (each probe makes its own name; its retries repeat it).
+fn sibling_names(fake: &FakeDns, parent: &str) -> Vec<String> {
+    fake.queries()
+        .into_iter()
+        .filter_map(|(_, key)| Some(key.strip_suffix(" A")?.to_string()))
+        .filter(|name| {
+            name.split_once('.').is_some_and(|(label, rest)| {
+                rest == parent && label.len() == 16 && label.bytes().all(|b| b.is_ascii_hexdigit())
+            })
+        })
+        .collect()
+}
+
 /// Queries for a random 16-hex sibling under `parent`.
 fn sibling_queries(fake: &FakeDns, parent: &str) -> usize {
-    fake.queries()
-        .iter()
-        .filter(|(_, key)| {
-            key.strip_suffix(" A")
-                .and_then(|n| n.split_once('.'))
-                .is_some_and(|(label, rest)| {
-                    rest == parent
-                        && label.len() == 16
-                        && label.bytes().all(|b| b.is_ascii_hexdigit())
-                })
-        })
-        .count()
+    sibling_names(fake, parent).len()
 }
 
 const DOMAINS: [&str; 4] = ["a.wild.test", "b.wild.test", "real.test", "gone.test"];
@@ -182,43 +188,74 @@ fn wildcard_marks_registered_rows_and_drops_none() {
     assert!(!marked.is_registered());
 }
 
-#[test]
-fn wildcard_probe_without_an_answer_leaves_the_field_out() {
-    // A cache-only resolver: names it does not list get no reply, so the
-    // sibling probe times out (twice per probe: the warm retry).
+/// Rows under one parent, for the tests where its probe gets no reply.
+const SLOW: [&str; 4] = ["a.slow.test", "b.slow.test", "c.slow.test", "d.slow.test"];
+
+/// A cache-only resolver: it answers everything the scan asks about
+/// [`SLOW`] and the origin, and nothing else, so every sibling probe
+/// times out.
+fn slow_parent_fake() -> FakeDns {
     let mut t = BTreeMap::new();
-    live(&mut t, "a.slow.test", "192.0.2.30");
-    live(&mut t, "b.slow.test", "192.0.2.31");
-    live(&mut t, ORIGIN, "192.0.2.1");
-    t.insert("brand.example AAAA".to_string(), DnsEntry::default());
-    for n in ["a.slow.test", "b.slow.test"] {
-        t.insert(format!("{n} AAAA"), DnsEntry::default());
-        t.insert(format!("{n} MX"), DnsEntry::default());
+    for name in SLOW.iter().chain([&ORIGIN]) {
+        live(&mut t, name, "192.0.2.30");
+        t.insert(format!("{name} AAAA"), DnsEntry::default());
+        t.insert(format!("{name} MX"), DnsEntry::default());
     }
-    t.insert("brand.example MX".to_string(), DnsEntry::default());
-    let fake = FakeDns::start_with(
+    FakeDns::start_with(
         DnsTable(t),
         DnsControls {
             drop_unknown: true,
             ..DnsControls::default()
         },
-    );
-    let mut rows = rows(&["a.slow.test", "b.slow.test"]);
+    )
+}
+
+#[test]
+fn wildcard_probe_without_an_answer_leaves_the_field_out() {
+    let fake = slow_parent_fake();
+    let mut rows = rows(&SLOW);
     let mut o = options(&[&fake], 1);
     o.wildcard_check = true;
-    o.strict_parity = true; // no health probes to the dropping resolver
+    o.strict_parity = true;
     let report = scan(o, &mut rows);
-    assert_eq!(rows.len(), 3);
-    for d in ["a.slow.test", "b.slow.test"] {
+    assert_eq!(rows.len(), SLOW.len() + 1);
+    for d in SLOW {
         let r = row(&rows, d);
         assert!(r.is_registered(), "{d} kept");
         assert_eq!(r.wildcard, None, "{d}: no verdict, no field");
     }
     // The probe's timeouts are not the row's.
     assert_eq!(report.timeouts, 0);
-    // A parent whose probe got no answer is tried for at most two rows.
-    let probes = sibling_queries(&fake, "slow.test");
-    assert!((1..=4).contains(&probes), "{probes} sibling queries");
+    // A parent whose probe got no answer is probed for two of its rows
+    // (`WILDCARD_TRIES`), each time with a new name.
+    let names: HashSet<String> = sibling_names(&fake, "slow.test").into_iter().collect();
+    assert_eq!(names.len(), 2, "{names:?}");
+}
+
+/// A parent zone that does not answer says nothing about the resolver: a
+/// probe's timeouts must not make it Suspect, so no health probe, pause or
+/// re-queue may follow. (This resolver would fail its health probe.)
+#[test]
+fn wildcard_probe_timeouts_do_not_feed_resolver_health() {
+    let fake = slow_parent_fake();
+    let mut rows = rows(&SLOW);
+    let mut o = options(&[&fake], 1);
+    let log = Arc::new(Mutex::new(Vec::new()));
+    o.wildcard_check = true;
+    o.dns_outage_budget = Duration::from_millis(500);
+    o.test_hooks.health_backoff_unit = Some(Duration::from_millis(50));
+    o.test_hooks.health_log = Some(log.clone());
+    let report = scan(o, &mut rows);
+    assert_eq!(*log.lock().unwrap(), Vec::<String>::new());
+    assert!(!report.outage_exceeded);
+    assert_eq!((report.not_scanned, report.timeouts), (0, 0));
+    for r in &rows {
+        assert_eq!(r.dns_status, Some(DnsStatus::Resolved), "{}", r.domain);
+        assert_eq!(r.wildcard, None, "{}", r.domain);
+    }
+    // The probes did run and time out.
+    assert!(sibling_queries(&fake, "slow.test") >= 3);
+    assert!(!fake.queries().iter().any(|(_, key)| key == ". NS"));
 }
 
 #[test]

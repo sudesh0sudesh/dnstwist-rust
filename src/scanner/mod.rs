@@ -364,14 +364,38 @@ impl DnsLane {
         rdtype: RType,
         cancel: &CancelToken,
     ) -> (Result<Answer, ResolveError>, Vec<Tag>) {
+        self.resolve_as(qname, rdtype, cancel, true)
+    }
+
+    /// [`resolve`](Self::resolve) for a question that says nothing about
+    /// the resolvers, such as a wildcard probe (deviation 29): the
+    /// resolvers are chosen the same way, but the outcomes of its attempts
+    /// do not reach the health layer, so neither its timeouts nor its
+    /// answers change a resolver's state.
+    fn resolve_unobserved(
+        &self,
+        qname: &str,
+        rdtype: RType,
+        cancel: &CancelToken,
+    ) -> Result<Answer, ResolveError> {
+        self.resolve_as(qname, rdtype, cancel, false).0
+    }
+
+    fn resolve_as(
+        &self,
+        qname: &str,
+        rdtype: RType,
+        cancel: &CancelToken,
+        observe: bool,
+    ) -> (Result<Answer, ResolveError>, Vec<Tag>) {
         let Some(health) = &self.health else {
             return (self.resolver.resolve(qname, rdtype, cancel), Vec::new());
         };
-        let (result, mut tags) = self.resolve_once(health, qname, rdtype, cancel);
+        let (result, mut tags) = self.resolve_once(health, qname, rdtype, cancel, observe);
         if !matches!(result, Err(ResolveError::LifetimeTimeout)) || cancel.is_cancelled() {
             return (result, tags);
         }
-        let (retry, more) = self.resolve_once(health, qname, rdtype, cancel);
+        let (retry, more) = self.resolve_once(health, qname, rdtype, cancel, observe);
         // `more` is empty unless the retry failed so too.
         tags.extend(more);
         if !matches!(
@@ -384,12 +408,15 @@ impl DnsLane {
     }
 
     /// One resolution through the health layer (see [`DnsLane::resolve`]).
+    /// Its attempts are reported to that layer, and tagged, only when
+    /// `observe` is set.
     fn resolve_once(
         &self,
         health: &Arc<Health>,
         qname: &str,
         rdtype: RType,
         cancel: &CancelToken,
+        observe: bool,
     ) -> (Result<Answer, ResolveError>, Vec<Tag>) {
         let Ok(allowed) = health.wait_allowed(cancel) else {
             return (Err(ResolveError::Cancelled), Vec::new());
@@ -398,7 +425,9 @@ impl DnsLane {
         let result =
             self.resolver
                 .resolve_with(qname, rdtype, cancel, allowed, &mut |index, outcome| {
-                    tags.extend(health.observe(index, outcome));
+                    if observe {
+                        tags.extend(health.observe(index, outcome));
+                    }
                 });
         if !matches!(
             result,
@@ -849,8 +878,8 @@ impl Scanner {
     /// which must be NXDOMAIN, and for the NS records of the suffix's last
     /// label (the TLD apex: `com` for `github.com`, `uk` for
     /// `example.co.uk`), which must answer. Each question has upstream's
-    /// timeout and lifetime, and all run at once, so this takes at most
-    /// one lifetime (5 s by default). Returns a warning per failed
+    /// timeout and lifetime (5 s by default), and up to 16 run at once, so
+    /// this takes at most one lifetime per eight resolvers. Returns a warning per failed
     /// question, in nameserver order; a resolver that rewrites NXDOMAIN
     /// (as filtering resolvers do) answers the random name with its block
     /// page. A cancel ends it early.
