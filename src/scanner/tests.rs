@@ -493,3 +493,101 @@ fn empty_rows_scan_nothing() {
     let report = scanner.scan(&mut [], &CancelToken::new(), ScanCallbacks::default());
     assert_eq!(report, ScanReport::default());
 }
+
+/// A CAA rdata decoded from its wire form, as the resolver gets it.
+fn caa_rdata(flags: u8, tag: &str, value: &[u8]) -> RData {
+    use hickory_proto::serialize::binary::{BinDecoder, Restrict};
+    let mut wire = vec![flags, u8::try_from(tag.len()).unwrap()];
+    wire.extend_from_slice(tag.as_bytes());
+    wire.extend_from_slice(value);
+    let len = u16::try_from(wire.len()).unwrap();
+    RData::read(
+        &mut BinDecoder::new(&wire),
+        RecordType::CAA,
+        Restrict::new(len),
+    )
+    .unwrap()
+}
+
+/// Scans `x.ok.test` alone with `extra_dns` on (strict parity), on a
+/// stub that answers NS, A, TXT (SPF at the domain, DMARC at `_dmarc.`)
+/// and CAA: the row and, per TXT or CAA query, `"<TYPE> <name> on
+/// <thread>"`.
+fn scan_extra(no_dns_helpers: bool) -> (Permutation, Vec<String>) {
+    use hickory_proto::rr::rdata::TXT;
+    let log = Arc::new(Mutex::new(Vec::<String>::new()));
+    let mut scanner = stub_scanner(1, None);
+    scanner.panic_on = None;
+    scanner.options.strict_parity = true;
+    scanner.options.extra_dns = true;
+    scanner.no_dns_helpers = no_dns_helpers;
+    let seen = log.clone();
+    scanner
+        .pool
+        .template
+        .set_exchange(Arc::new(move |_, query: &Message, _, _, _| {
+            let q = query.queries[0].clone();
+            let name = q.name().to_string();
+            let rtype = q.query_type();
+            let mut reply = Message::response(query.metadata.id, OpCode::Query);
+            reply.add_query(q.clone());
+            let txt = |s: &str| {
+                Some(RData::TXT(
+                    TXT::try_new([s.as_bytes()].into_iter()).unwrap(),
+                ))
+            };
+            let rdata = match rtype {
+                RecordType::NS => Some(RData::NS(NS(Name::from_ascii("ns.stub.test.").unwrap()))),
+                RecordType::A => Some(RData::A(A(Ipv4Addr::new(192, 0, 2, 1)))),
+                RecordType::TXT if name == "_dmarc.x.ok.test." => txt("v=DMARC1; p=none"),
+                RecordType::TXT => txt("v=spf1 -all"),
+                RecordType::CAA => Some(caa_rdata(0, "issue", b"ca.test")),
+                _ => None,
+            };
+            if matches!(rtype, RecordType::TXT | RecordType::CAA) {
+                let on = thread::current().name().unwrap_or("?").to_string();
+                seen.lock().unwrap().push(format!("{rtype} {name} on {on}"));
+            }
+            if let Some(rdata) = rdata {
+                reply.add_answer(Record::from_rdata(q.name().clone(), 300, rdata));
+            }
+            Ok(reply)
+        }));
+    let mut rows = vec![Permutation::new("addition", "x.ok.test")];
+    scanner.scan(&mut rows, &CancelToken::new(), ScanCallbacks::default());
+    let log = log.lock().unwrap().clone();
+    (rows.pop().unwrap(), log)
+}
+
+#[test]
+fn extra_dns_spawn_failure_falls_back_to_this_thread() {
+    let (parallel, p_log) = scan_extra(false);
+    let (sequential, s_log) = scan_extra(true);
+    assert_eq!(parallel.dns_spf, Some(vec!["v=spf1 -all".to_string()]));
+    assert_eq!(
+        parallel.dns_dmarc,
+        Some(vec!["v=DMARC1; p=none".to_string()])
+    );
+    assert_eq!(
+        parallel.dns_caa,
+        Some(vec![r#"0 issue "ca.test""#.to_string()])
+    );
+    assert_eq!(parallel, sequential);
+    // With helpers, DMARC and CAA run on their own threads; without,
+    // all three run on the worker, SPF first, then DMARC, then CAA.
+    assert!(
+        p_log.iter().any(|e| e.ends_with(" on dnstwist-dmarc"))
+            && p_log.iter().any(|e| e.ends_with(" on dnstwist-caa")),
+        "{p_log:?}"
+    );
+    let worker = s_log[0].rsplit(" on ").next().unwrap().to_string();
+    assert!(!worker.starts_with("dnstwist-dmarc") && !worker.starts_with("dnstwist-caa"));
+    assert_eq!(
+        s_log,
+        [
+            format!("TXT x.ok.test. on {worker}"),
+            format!("TXT _dmarc.x.ok.test. on {worker}"),
+            format!("CAA x.ok.test. on {worker}"),
+        ]
+    );
+}

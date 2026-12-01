@@ -79,7 +79,9 @@ User decisions (2026-12-01):
   Rows that become NotScanned lose the three fields with the other `dns_*`
   fields. `--all` truncation does not apply to them (all records are kept).
 - **Output:** JSON and the library's serde include the three fields only
-  when present. CSV gets three extra columns only when the option is on.
+  when present. CSV gets a column for each of the three fields that some
+  row has, like every `dns_*` column upstream (so none with the option
+  off, and fewer than three when no row has a field).
   The terminal (`cli`) format shows them after MX, in the same style.
   In CSV and the terminal format, several records in one field are joined
   with ` | ` (not upstream's `;`), because DMARC records contain `;`.

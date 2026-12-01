@@ -154,7 +154,7 @@ impl Scanner {
         // Deviation 36: registered rows get their SPF, DMARC and CAA
         // records, unobserved by DNS health.
         if self.options.extra_dns && (dns_ns || dns_a || dns_aaaa || dns_mx) {
-            extra_dns::lookup_extra(lanes, row, cancel, on_debug)?;
+            extra_dns::lookup_extra(lanes, row, self.no_dns_helpers(), cancel, on_debug)?;
         }
 
         if self.options.mxcheck
@@ -231,16 +231,8 @@ impl Scanner {
         mx: bool,
         cancel: &CancelToken,
     ) -> (Looking, Looking, Option<Looking>) {
-        #[cfg(test)]
-        let no_helpers = self.no_dns_helpers;
-        #[cfg(not(test))]
-        let no_helpers = false;
-        let builder = |name: &str| {
-            if no_helpers {
-                return Err(std::io::Error::other("no helper thread"));
-            }
-            Ok(thread::Builder::new().name(name.into()))
-        };
+        let no_helpers = self.no_dns_helpers();
+        let builder = |name: &str| helper_thread(no_helpers, name);
         thread::scope(|s| {
             let aaaa = builder("dnstwist-aaaa").and_then(|b| {
                 b.spawn_scoped(s, || lookup(&lanes.aaaa, domain, RType::AAAA, cancel))
@@ -263,6 +255,15 @@ impl Scanner {
             let mx = mx.map(|helper| join(helper, &lanes.mx, RType::MX));
             (a, aaaa, mx)
         })
+    }
+
+    /// Whether DNS helper threads are off, as when none can be had
+    /// (tests only; always `false` otherwise).
+    fn no_dns_helpers(&self) -> bool {
+        #[cfg(test)]
+        return self.no_dns_helpers;
+        #[cfg(not(test))]
+        false
     }
 
     fn net_cx<'a>(&'a self, cancel: &'a CancelToken) -> NetCx<'a> {
@@ -291,4 +292,14 @@ impl Scanner {
     fn banner_smtp(&self, mx: &str, cancel: &CancelToken) -> Option<String> {
         banner::banner_smtp(mx, &self.net_cx(cancel))
     }
+}
+
+/// A builder for the DNS helper thread `name`; with `no_helpers` (tests
+/// only), the error a failed spawn gives, so the lookup runs on the
+/// calling thread instead.
+pub(super) fn helper_thread(no_helpers: bool, name: &str) -> std::io::Result<thread::Builder> {
+    if no_helpers {
+        return Err(std::io::Error::other("no helper thread"));
+    }
+    Ok(thread::Builder::new().name(name.into()))
 }

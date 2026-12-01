@@ -25,6 +25,7 @@
 //! fine. They never change `dns_status` and never make a row registered.
 
 use super::dns::resolver::{Answer, RType, ResolveError};
+use super::pipeline::helper_thread;
 use super::{CancelToken, Cancelled, Debug, DnsLane, Lanes, debug};
 use crate::fuzzer::Permutation;
 use hickory_proto::rr::RData;
@@ -42,21 +43,22 @@ type Asked = Result<Answer, ResolveError>;
 /// by DNS health. A field is set only when its answer holds a record of
 /// its kind; any other error leaves it out and goes to `on_debug`, as the
 /// upstream lookups' errors do. A cancel ends the row with no field set.
+/// `no_helpers` (tests only) makes every helper spawn fail, as when no
+/// thread can be had.
 pub(super) fn lookup_extra(
     lanes: &Lanes,
     row: &mut Permutation,
+    no_helpers: bool,
     cancel: &CancelToken,
     on_debug: Debug<'_>,
 ) -> Result<(), Cancelled> {
     let domain = row.domain.clone();
     let dmarc_name = format!("_dmarc.{domain}");
     let (spf, dmarc, caa) = thread::scope(|s| {
-        let dmarc = thread::Builder::new()
-            .name("dnstwist-dmarc".into())
-            .spawn_scoped(s, || ask(&lanes.aaaa, &dmarc_name, RType::TXT, cancel));
-        let caa = thread::Builder::new()
-            .name("dnstwist-caa".into())
-            .spawn_scoped(s, || ask(&lanes.mx, &domain, RType::CAA, cancel));
+        let dmarc = helper_thread(no_helpers, "dnstwist-dmarc")
+            .and_then(|b| b.spawn_scoped(s, || ask(&lanes.aaaa, &dmarc_name, RType::TXT, cancel)));
+        let caa = helper_thread(no_helpers, "dnstwist-caa")
+            .and_then(|b| b.spawn_scoped(s, || ask(&lanes.mx, &domain, RType::CAA, cancel)));
         let spf = ask(&lanes.main, &domain, RType::TXT, cancel);
         let join = |helper: io::Result<thread::ScopedJoinHandle<'_, Asked>>,
                     lane: &DnsLane,

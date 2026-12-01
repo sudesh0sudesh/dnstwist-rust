@@ -546,6 +546,35 @@ fn serde_matches_upstream_json() {
     }
 }
 
+#[cfg(feature = "serde")]
+#[test]
+fn serde_extra_dns_fields_are_optional_arrays_after_mx() {
+    // Deviation 36: absent while unset.
+    let mut row = Permutation::new("addition", "a.test");
+    row.dns_mx = Some(vec!["mx.a.test".into()]);
+    row.geoip = Some("Nowhere".into());
+    assert_eq!(
+        serde_json::to_string(&row).unwrap(),
+        r#"{"fuzzer":"addition","domain":"a.test","dns_mx":["mx.a.test"],"geoip":"Nowhere"}"#
+    );
+    // Arrays when set, in struct order: after dns_mx, before geoip.
+    row.dns_spf = Some(vec!["v=spf1 -all".into()]);
+    row.dns_dmarc = Some(vec!["v=DMARC1; p=none".into()]);
+    row.dns_caa = Some(vec![
+        r#"0 issue "ca.test""#.into(),
+        r#"0 iodef "mailto:x@a.test""#.into(),
+    ]);
+    assert_eq!(
+        serde_json::to_string(&row).unwrap(),
+        concat!(
+            r#"{"fuzzer":"addition","domain":"a.test","dns_mx":["mx.a.test"],"#,
+            r#""dns_spf":["v=spf1 -all"],"dns_dmarc":["v=DMARC1; p=none"],"#,
+            r#""dns_caa":["0 issue \"ca.test\"","0 iodef \"mailto:x@a.test\""],"#,
+            r#""geoip":"Nowhere"}"#
+        )
+    );
+}
+
 /// No DNS answers and no connection allowed.
 fn offline(o: &mut Options) {
     o.scan.test_hooks.dns_servers = vec![closed_port()];
