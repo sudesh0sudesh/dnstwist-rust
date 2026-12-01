@@ -26,7 +26,7 @@ route), not to the system's resolvers as in upstream (deviation 25):
 filtering ISP resolvers answer many lookalikes with a block page.
 `--nameservers system` uses `/etc/resolv.conf` as upstream does, and
 `--nameservers LIST` any servers you choose; whichever you pick should not
-filter (see [Use an unfiltered resolver](#choosing-dictionaries) below).
+filter (see "Use an unfiltered resolver" under [Choosing dictionaries](#choosing-dictionaries) below).
 `--strict-parity` does not change the resolvers.
 
 Scanning sends real DNS queries (and with `-b`, `-m`, `-w` HTTP, SMTP and

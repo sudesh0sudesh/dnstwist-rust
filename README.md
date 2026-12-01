@@ -5,9 +5,12 @@ A Rust port of [dnstwist](https://github.com/elceef/dnstwist) (revision
 crate `dnstwist` and the command line tool `dnstwist-rust`. There is one
 code path and no profiles or modes. The goal is output that matches
 upstream byte for byte, apart from the small, listed deviations below.
-Everything upstream does is live, including DNS (DoH too), GeoIP, banners,
-`mx_spy`, RDAP and WHOIS, LSH (ssdeep, TLSH) and pHash through a local
-Chrome, with all four output formats and the one-call `run(Options)`.
+Everything is live: domain splitting, IDNA, all permutation generators and
+dictionary readers, the scanner (DNS with dnspython's resolver semantics
+including DoH, GeoIP, HTTP and SMTP banners, `mx_spy`, RDAP and WHOIS, LSH
+with ssdeep or TLSH, and pHash through a local Chrome), the `json`, `csv`,
+`list` and `cli` formats, the argparse-compatible command line, and the
+library's one-call `run(Options)`.
 
 ## Build
 
