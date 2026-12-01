@@ -255,7 +255,9 @@ src/
   `ScanOptions::phash_reference_self_score`, `phash_reference_checked`
   (`PhashReference`), `PageReferences::reference_self_score`,
   `RunOutput::reference_self_score`, `PHash::from_png_with`,
-  `PHash::is_blank` and `PHash::score_checked` (deviation 31). The warm
+  `PHash::is_blank` and `PHash::score_checked` (deviation 31);
+  `ScanOptions::extra_dns` and `Permutation::dns_spf`, `dns_dmarc` and
+  `dns_caa` (deviation 36). The warm
   DNS retry (deviation 26) has no option of its own: it follows
   `ScanOptions::strict_parity`.
 
@@ -310,9 +312,10 @@ nothing unless given:
   (deviation 20), `--allow-private-targets` (deviation 21), `--chrome
   PATH` and `--phash-settle` (deviation 23), `--wildcard-check`
   (deviation 29) and `--resolver-check` (deviation 30);
-- listed in `--help` (the only two help deviations; upstream's help with
-  `--strict-parity`): `--homoglyph-mode {normal,fast}` (deviation 28)
-  and `--phash-algo {ahash,dct}` (deviation 31);
+- listed in `--help` (the only three help deviations; upstream's help
+  with `--strict-parity`): `--homoglyph-mode {normal,fast}` (deviation
+  28), `--phash-algo {ahash,dct}` (deviation 31) and `--extra-dns`
+  (deviation 36);
 - `--nameservers system`, a keyword for upstream's `/etc/resolv.conf`
   resolvers (deviation 25);
 - `--fuzzers` also takes the opt-in names `tld-typo` and `brand-tld`
@@ -324,8 +327,9 @@ Argument handling reproduces upstream's argparse behaviour (L1255-1464):
   argv, prints the bold header line followed by argparse-formatted help,
   and exits 0. The help text is reproduced byte for byte, including the
   machine-dependent default User-Agent (`(<platform> <bits>-bit)`) and
-  thread count, except for two added entries, `--homoglyph-mode`
-  (deviation 28) and `--phash-algo` (deviation 31); with
+  thread count, except for three added entries, `--homoglyph-mode`
+  (deviation 28), `--phash-algo` (deviation 31) and `--extra-dns`
+  (deviation 36); with
   `--strict-parity` in argv it is upstream's byte for byte.
 - **Unique long-option prefixes are accepted,** as with argparse
   `allow_abbrev`, for example `--reg --form list`.
@@ -1653,14 +1657,55 @@ Kept short and listed in the README:
       variants) are the public entry points; `Scanner` drives the
       per-worker browsers.
     - `Permutation` is a fixed struct with upstream's 15 fields plus
-      `dns_status` and `wildcard` (both printed only on request), not an
-      open dict that accepts any key.
+      `dns_status` and `wildcard` (both printed only on request) and
+      `dns_spf`, `dns_dmarc` and `dns_caa` (set only on request,
+      deviation 36), not an open dict that accepts any key.
 35. **Binary name** (Plan 4 fix-plan Task 12; parity review K5). The
     binary is `dnstwist-rust`, not `dnstwist` (`python -m dnstwist`).
     `--version`, the help header and the TTY banner still print
     `dnstwist 20250130`, and the default User-Agent carries
     `dnstwist/20250130`, on purpose, for output parity (see "Version
     string" below). The `usage:` line shows `argv[0]`, as upstream's does.
+36. **Extra DNS records** (opt-in; user decision 2026-12-01; design
+    `docs/superpowers/specs/2026-12-01-extra-dns-records-design.md`).
+    `--extra-dns` (library: `ScanOptions::extra_dns`, off by default;
+    listed in `--help` as `--homoglyph-mode` is, not under
+    `--strict-parity`, but it works with `--strict-parity`) adds the raw
+    records `dns_spf`, `dns_dmarc` and `dns_caa` (`Option<Vec<String>>`,
+    sorted) to registered rows.
+    - **Which rows.** Only rows where NS, A, AAAA or MX answered (the
+      wildcard probe's rule, deviation 29). Unregistered, NXDOMAIN,
+      NoData, timed-out, ServFail-only and NotScanned rows get no extra
+      query; with the option off no extra query is sent at all.
+    - **Queries.** TXT at `<domain>`, kept when the text starts with
+      `v=spf1` (ASCII case-insensitive) followed by a space or the end
+      (RFC 7208 4.5); TXT at `_dmarc.<domain>`, kept when it matches RFC
+      7489's `v` `*WSP` `=` `*WSP` `DMARC1` then the end or `*WSP` `;`;
+      CAA at `<domain>`, shown as `<flags> <tag> "<value>"`, for example
+      `0 issue "letsencrypt.org"`. The three run at once on the worker's
+      three lanes once the row is known to be registered. No SPF
+      `include:` expansion, DMARC organisational-domain fallback or CAA
+      tree climbing.
+    - **Text.** The character-strings of one TXT record are joined with
+      no separator; bytes outside 0x20-0x7E become `\ddd` (decimal, as
+      dnspython). In a CAA value `"` and `\` are also backslash-escaped;
+      in TXT text they are not.
+    - **Status and health.** The lookups never change `dns_status`, never
+      add a `!ServFail` marker and never make a row registered
+      (`Permutation::is_registered`, `-r`, `-u`). Like the wildcard
+      probes they do not feed resolver health (`_dmarc.` NXDOMAIN and TXT
+      timeouts are common and must not make a resolver suspect or cause
+      rescans). A lookup error (NXDOMAIN, no answer, timeout, failure) or
+      no matching record leaves the field out. A row the health layer
+      turns into NotScanned loses the three fields with the other `dns_*`
+      fields. `--all` truncation does not apply to them.
+    - **Output.** JSON and serde include the fields only when present.
+      CSV gets a column for each field some row has (none with the option
+      off). The `cli` format shows `SPF:`, `DMARC:` and `CAA:` after the
+      MX entry, with control characters escaped (deviation 15). In CSV
+      and `cli`, several records of one field are joined with ` | `, not
+      upstream's `;`, because DMARC records contain `;`. `-f list` does
+      no DNS and is unchanged.
 
 **Minor choices, not numbered** (Plan 4 fix-plan Task 12). The default
 thread count uses `available_parallelism` where upstream uses

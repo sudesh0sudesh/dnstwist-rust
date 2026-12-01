@@ -52,9 +52,20 @@ enum Val<'a> {
     Int(i64),
 }
 
+/// The fields of the opt-in extra records (deviation 36), joined with
+/// ` | ` in `csv` and `cli` because DMARC records contain `;`.
+const EXTRA_DNS: [&str; 3] = ["dns_caa", "dns_dmarc", "dns_spf"];
+
+/// The separator for several values of list field `key` in `csv` and `cli`:
+/// upstream's `;`, or ` | ` for the extra records (deviation 36).
+fn list_sep(key: &str) -> &'static str {
+    if EXTRA_DNS.contains(&key) { " | " } else { ";" }
+}
+
 /// Present fields of a row, sorted by key (matches `sort_keys=True`), with
 /// `dns_status` only when `status` is set and `wildcard` only when
-/// `wildcard` is.
+/// `wildcard` is. The extra records (deviation 36) are there whenever the
+/// row has them.
 fn fields(p: &Permutation, status: bool, wildcard: bool) -> Vec<(&'static str, Val<'_>)> {
     let mut v: Vec<(&'static str, Val<'_>)> = vec![
         ("domain", Val::Str(&p.domain)),
@@ -79,8 +90,11 @@ fn fields(p: &Permutation, status: bool, wildcard: bool) -> Vec<(&'static str, V
     string("banner_smtp", &p.banner_smtp, &mut v);
     list("dns_a", &p.dns_a, &mut v);
     list("dns_aaaa", &p.dns_aaaa, &mut v);
+    list("dns_caa", &p.dns_caa, &mut v);
+    list("dns_dmarc", &p.dns_dmarc, &mut v);
     list("dns_mx", &p.dns_mx, &mut v);
     list("dns_ns", &p.dns_ns, &mut v);
+    list("dns_spf", &p.dns_spf, &mut v);
     if status && let Some(s) = p.dns_status {
         v.push(("dns_status", Val::Str(s.as_str())));
     }
@@ -232,8 +246,9 @@ impl<'a> Format<'a> {
     }
 
     /// CSV with a `fuzzer,domain,...` header and one column per field
-    /// present in any row; lists are `;`-joined. Quoting follows deviation
-    /// 12. No trailing newline.
+    /// present in any row; lists are `;`-joined, except the extra records
+    /// (`dns_spf`, `dns_dmarc`, `dns_caa`; deviation 36), which are
+    /// ` | `-joined. Quoting follows deviation 12. No trailing newline.
     pub fn csv(&self) -> String {
         let mut extra: BTreeSet<&'static str> = BTreeSet::new();
         if self.dns_status {
@@ -260,7 +275,7 @@ impl<'a> Format<'a> {
                 .map(|c| match f.iter().find(|(k, _)| k == c) {
                     None => String::new(),
                     Some((_, Val::Str(s))) => csv_str(s),
-                    Some((_, Val::List(l))) => csv_str(&l.join(";")),
+                    Some((k, Val::List(l))) => csv_str(&l.join(list_sep(k))),
                     Some((_, Val::Bool(b))) => (if *b { "True" } else { "False" }).to_string(),
                     Some((_, Val::Int(i))) => i.to_string(),
                 })
@@ -288,9 +303,10 @@ impl<'a> Format<'a> {
     }
 
     /// Upstream's aligned table: fuzzer, Unicode domain, then the present
-    /// scanner fields (`-` if none), coloured with `style`. Control
-    /// characters in server-supplied text are escaped (deviation 15). No
-    /// trailing newline.
+    /// scanner fields (`-` if none), coloured with `style`. The extra
+    /// records (deviation 36) follow MX as `SPF:`, `DMARC:` and `CAA:`,
+    /// ` | `-joined. Control characters in server-supplied text are
+    /// escaped (deviation 15). No trailing newline.
     pub fn cli(&self, style: &CliStyle) -> String {
         if self.rows.is_empty() {
             return String::new();
@@ -339,6 +355,16 @@ impl<'a> Format<'a> {
                     "MX:"
                 };
                 inf.push(kv(k, &a.join(";")));
+            }
+            // Deviation 36: the extra records, when the scan looked them up.
+            for (k, key, v) in [
+                ("SPF:", "dns_spf", &r.dns_spf),
+                ("DMARC:", "dns_dmarc", &r.dns_dmarc),
+                ("CAA:", "dns_caa", &r.dns_caa),
+            ] {
+                if let Some(v) = v {
+                    inf.push(kv(k, &escape_ctrl(&v.join(list_sep(key)))));
+                }
             }
             for (k, v) in [
                 ("HTTP:", &r.banner_http),
@@ -408,6 +434,100 @@ mod tests {
         assert_eq!(
             Format::new(&rows).cli(&CliStyle::PLAIN),
             "addition  example.com  HTTP:\\x1b[31mX\\x07\\x85"
+        );
+    }
+
+    fn strings(v: &[&str]) -> Option<Vec<String>> {
+        Some(v.iter().map(|s| (*s).to_string()).collect())
+    }
+
+    /// Deviation 36: the extra records sort in with the other keys and are
+    /// JSON arrays.
+    #[test]
+    fn json_lists_extra_records_in_sorted_key_order() {
+        let rows = [row_with(|p| {
+            p.dns_a = strings(&["192.0.2.1"]);
+            p.dns_mx = strings(&["mx.example.com"]);
+            p.dns_spf = strings(&["v=spf1 -all"]);
+            p.dns_dmarc = strings(&["v=DMARC1; p=none", "v=DMARC1; p=reject"]);
+            p.dns_caa = strings(&[r#"0 issue "ca.test""#]);
+        })];
+        assert_eq!(
+            Format::new(&rows).json(),
+            r#"[
+    {
+        "dns_a": [
+            "192.0.2.1"
+        ],
+        "dns_caa": [
+            "0 issue \"ca.test\""
+        ],
+        "dns_dmarc": [
+            "v=DMARC1; p=none",
+            "v=DMARC1; p=reject"
+        ],
+        "dns_mx": [
+            "mx.example.com"
+        ],
+        "dns_spf": [
+            "v=spf1 -all"
+        ],
+        "domain": "example.com",
+        "fuzzer": "addition"
+    }
+]"#
+        );
+    }
+
+    /// Deviation 36: the columns appear only when a row has the field, and
+    /// several records join with ` | ` (DMARC records contain `;`).
+    #[test]
+    fn csv_adds_columns_only_when_present_and_joins_with_pipe() {
+        let plain = [row_with(|p| p.dns_a = strings(&["192.0.2.1", "192.0.2.2"]))];
+        assert_eq!(
+            Format::new(&plain).csv(),
+            "fuzzer,domain,dns_a\naddition,example.com,192.0.2.1;192.0.2.2"
+        );
+        let rows = [
+            row_with(|p| {
+                p.dns_a = strings(&["192.0.2.1", "192.0.2.2"]);
+                p.dns_dmarc = strings(&["v=DMARC1; p=none", "v=DMARC1; p=reject"]);
+                p.dns_caa = strings(&[r#"0 issue "a.test""#, r#"0 iodef "mailto:x@a.test""#]);
+            }),
+            row_with(|p| p.dns_spf = strings(&["v=spf1 ip4:192.0.2.1,x -all"])),
+        ];
+        assert_eq!(
+            Format::new(&rows).csv(),
+            "fuzzer,domain,dns_a,dns_caa,dns_dmarc,dns_spf\n\
+             addition,example.com,192.0.2.1;192.0.2.2,\
+             \"0 issue \"\"a.test\"\" | 0 iodef \"\"mailto:x@a.test\"\"\",\
+             v=DMARC1; p=none | v=DMARC1; p=reject,\n\
+             addition,example.com,,,,\"v=spf1 ip4:192.0.2.1,x -all\""
+        );
+    }
+
+    /// Deviation 36: `SPF:`, `DMARC:` and `CAA:` follow `MX:`, joined with
+    /// ` | `, with control characters escaped.
+    #[test]
+    fn cli_shows_extras_after_mx_escaped() {
+        let rows = [row_with(|p| {
+            p.dns_a = strings(&["192.0.2.1"]);
+            p.dns_mx = strings(&["mx.example.com"]);
+            p.dns_spf = strings(&["v=spf1 \x1b[31m-all"]);
+            p.dns_dmarc = strings(&["v=DMARC1; p=none", "v=DMARC1; p=reject"]);
+            p.dns_caa = strings(&[r#"0 issue "ca.test""#]);
+            p.banner_http = Some("nginx".into());
+        })];
+        assert_eq!(
+            Format::new(&rows).cli(&CliStyle::PLAIN),
+            "addition  example.com  192.0.2.1 MX:mx.example.com \
+             SPF:v=spf1 \\x1b[31m-all DMARC:v=DMARC1; p=none | v=DMARC1; p=reject \
+             CAA:0 issue \"ca.test\" HTTP:nginx"
+        );
+        let tty = Format::new(&rows).cli(&CliStyle::TTY);
+        assert!(
+            tty.contains("\x1b[33mSPF:\x1b[36mv=spf1 \\x1b[31m-all\x1b[39m"),
+            "{tty:?}"
         );
     }
 

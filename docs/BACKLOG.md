@@ -31,7 +31,8 @@ Open review notes from Plans 3 and 4, triaged on 2026-12-01. They used to exist 
 - **Start a CHANGELOG before the first release.** It should include these breaking changes:
   - `ScanOptions::nameservers` became `resolvers` (P5.6);
   - `Permutation::wildcard` and `ScanReport::resolver_warnings` are new (A4.5);
-  - `PHash::is_blank` returns `Option<bool>`.
+  - `PHash::is_blank` returns `Option<bool>`;
+  - `Permutation::dns_spf`, `dns_dmarc` and `dns_caa` and `ScanOptions::extra_dns` are new (deviation 36).
 - **Opt-in fuzzers** are listed only in the README (A2.5).
 - **Debug output** of the test-only `TestHooks::proxies` prints raw proxy URLs (L-P18).
 

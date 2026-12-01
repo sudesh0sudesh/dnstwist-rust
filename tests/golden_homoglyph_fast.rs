@@ -214,9 +214,9 @@ fn cli_rejects_bad_mode_and_abbreviations() {
 }
 
 /// The option is listed in `--help` with its warning (U-D4); removing
-/// its entry and `--phash-algo`'s (deviation 31) gives upstream's help
-/// byte for byte, at every width, and `--strict-parity` prints upstream's
-/// help.
+/// its entry, `--phash-algo`'s (deviation 31) and `--extra-dns`'s
+/// (deviation 36) gives upstream's help byte for byte, at every width, and
+/// `--strict-parity` prints upstream's help.
 #[test]
 fn help_lists_the_option_with_its_warning() {
     for cols in [60usize, 80, 120] {
@@ -238,6 +238,7 @@ fn help_lists_the_option_with_its_warning() {
         let homoglyph = entry(&port, "--homoglyph-mode");
         let stripped = port.replacen(&homoglyph, "", 1);
         let stripped = stripped.replacen(&entry(&stripped, "--phash-algo"), "", 1);
+        let stripped = stripped.replacen(&entry(&stripped, "--extra-dns"), "", 1);
         assert_eq!(stripped, upstream, "cols {cols}");
         let flat = homoglyph.split_whitespace().collect::<Vec<_>>().join(" ");
         assert_eq!(

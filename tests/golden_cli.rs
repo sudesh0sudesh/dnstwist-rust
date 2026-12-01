@@ -74,8 +74,9 @@ fn cli_matches_python() {
         if want_out.starts_with(HEADER) {
             // Help depends on the machine; compare through help_text.
             // The fixture is upstream's help; the port's adds
-            // `--homoglyph-mode` (deviation 28, golden_homoglyph_fast.rs)
-            // and `--phash-algo` (deviation 31).
+            // `--homoglyph-mode` (deviation 28, golden_homoglyph_fast.rs),
+            // `--phash-algo` (deviation 31) and `--extra-dns` (deviation
+            // 36).
             let cols: usize = env["COLUMNS"].parse().unwrap();
             let machine = &case["machine"];
             let recorded = upstream_help_text(
@@ -550,8 +551,9 @@ fn phash_algo_option_reaches_the_scan_options() {
 }
 
 /// The port's `--help` lists `--phash-algo` with its warning; removing
-/// it and `--homoglyph-mode` gives upstream's help byte for byte at every
-/// width, and `--strict-parity --help` prints upstream's.
+/// it, `--homoglyph-mode` and `--extra-dns` (deviation 36) gives upstream's
+/// help byte for byte at every width, and `--strict-parity --help` prints
+/// upstream's.
 #[test]
 fn help_lists_phash_algo() {
     for cols in [60usize, 80, 120] {
@@ -560,7 +562,7 @@ fn help_lists_phash_algo() {
         assert!(!upstream.contains("phash-algo"));
         let mut stripped = port.clone();
         let mut entries = Vec::new();
-        for option in ["--homoglyph-mode", "--phash-algo"] {
+        for option in ["--homoglyph-mode", "--phash-algo", "--extra-dns"] {
             let lines: Vec<&str> = stripped.lines().collect();
             let start = lines
                 .iter()

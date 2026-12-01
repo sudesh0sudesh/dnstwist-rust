@@ -5,10 +5,13 @@
 
 mod support;
 
+use dnstwist::cli::{help_text, run, run_with_hooks, upstream_help_text};
+use dnstwist::testing::TestHooks;
 use dnstwist::{
     CancelToken, DnsStatus, Permutation, ScanCallbacks, ScanOptions, Scanner, Url, permutations,
 };
-use std::collections::BTreeMap;
+use serde_json::Value;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -327,4 +330,173 @@ fn extra_dns_works_with_strict_parity() {
     assert_eq!(r.dns_caa, strings(&[r#"0 issue "letsencrypt.org""#]));
     assert!(rows.iter().all(|r| r.dns_status.is_none()));
     assert!(no_extras(row(&rows, "gone.test")));
+}
+
+struct Cli {
+    code: i32,
+    stdout: String,
+    stderr: String,
+}
+
+/// Runs the CLI against `fake` with `candidates` as the permutations.
+fn cli(args: &[&str], fake: &FakeDns, candidates: &[&str]) -> Cli {
+    let env: HashMap<String, String> =
+        [("REQUEST_TIMEOUT_DNS", "0.3"), ("REQUEST_RETRIES_DNS", "2")]
+            .into_iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect();
+    let hooks = TestHooks {
+        dns_servers: vec![fake.addr],
+        connect_map: Some(Vec::new()),
+        shuffle_seed: Some(7),
+        candidates: Some(
+            candidates
+                .iter()
+                .map(|d| ("addition".to_string(), (*d).to_string()))
+                .collect(),
+        ),
+        ..TestHooks::default()
+    };
+    let mut argv: Vec<String> = args.iter().map(|s| (*s).to_string()).collect();
+    argv.push(ORIGIN.to_string());
+    let (mut out, mut err) = (Vec::new(), Vec::new());
+    let code = run_with_hooks("dnstwist", &argv, &env, &mut out, &mut err, false, hooks);
+    Cli {
+        code,
+        stdout: String::from_utf8(out).unwrap(),
+        stderr: String::from_utf8(err).unwrap(),
+    }
+}
+
+/// `--extra-dns` fills the fields in JSON (arrays), CSV and the terminal
+/// format; without it the output has none of them and no extra query is
+/// sent. It works with `--strict-parity`.
+#[test]
+fn cli_extra_dns_flag_fills_fields_in_json() {
+    let fake = FakeDns::start(table());
+    let json = cli(
+        &["-t", "2", "-f", "json", "--extra-dns"],
+        &fake,
+        &["reg.test", "gone.test"],
+    );
+    assert_eq!((json.code, json.stderr.as_str()), (0, ""));
+    let rows: Value = serde_json::from_str(&json.stdout).unwrap();
+    let reg = rows
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["domain"] == "reg.test")
+        .unwrap();
+    assert_eq!(reg["dns_spf"], serde_json::json!(["v=spf1 -all"]));
+    assert_eq!(reg["dns_dmarc"], serde_json::json!(["v=DMARC1; p=reject"]));
+    assert_eq!(
+        reg["dns_caa"],
+        serde_json::json!([r#"0 issue "letsencrypt.org""#])
+    );
+    let gone = rows
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["domain"] == "gone.test");
+    assert!(gone.is_none_or(|r| r.get("dns_spf").is_none()));
+
+    let csv = cli(
+        &["-t", "2", "-f", "csv", "--extra-dns"],
+        &fake,
+        &["reg.test"],
+    );
+    let header = csv.stdout.lines().next().unwrap();
+    for col in ["dns_caa", "dns_dmarc", "dns_spf"] {
+        assert!(header.split(',').any(|c| c == col), "{header}");
+    }
+    let terminal = cli(
+        &["-t", "2", "-f", "cli", "--extra-dns"],
+        &fake,
+        &["reg.test"],
+    );
+    assert!(
+        terminal
+            .stdout
+            .contains(r#"SPF:v=spf1 -all DMARC:v=DMARC1; p=reject CAA:0 issue "letsencrypt.org""#),
+        "{}",
+        terminal.stdout
+    );
+
+    let strict = cli(
+        &["-t", "2", "-f", "json", "--strict-parity", "--extra-dns"],
+        &fake,
+        &["reg.test"],
+    );
+    assert_eq!(strict.code, 0);
+    assert!(strict.stdout.contains("\"dns_spf\""), "{}", strict.stdout);
+
+    let off = FakeDns::start(table());
+    for format in ["json", "csv", "cli"] {
+        let plain = cli(&["-t", "2", "-f", format], &off, &["reg.test"]);
+        assert_eq!(plain.code, 0);
+        for word in ["dns_spf", "dns_dmarc", "dns_caa", "SPF:", "DMARC:", "CAA:"] {
+            assert!(!plain.stdout.contains(word), "{format}: {}", plain.stdout);
+        }
+    }
+    assert!(!keys(&off).iter().any(|k| is_extra(k)), "{:?}", keys(&off));
+}
+
+/// `--extra-dns` is listed in the port's `--help` (after `--phash-algo`),
+/// not in upstream's (`--strict-parity --help`), and refuses abbreviations.
+#[test]
+fn help_lists_extra_dns_but_upstream_help_does_not() {
+    for cols in [60usize, 80, 120] {
+        let port = help_text("dnstwist", cols, "darwin", 16);
+        let upstream = upstream_help_text("dnstwist", cols, "darwin", 16);
+        assert!(!upstream.contains("extra-dns"));
+        let lines: Vec<&str> = port.lines().collect();
+        let start = lines
+            .iter()
+            .position(|l| l.trim_start().starts_with("--extra-dns"))
+            .unwrap();
+        let algo = lines
+            .iter()
+            .position(|l| l.trim_start().starts_with("--phash-algo"))
+            .unwrap();
+        assert!(algo < start, "cols {cols}");
+        let end = lines[start + 1..]
+            .iter()
+            .position(|l| !l.starts_with("    "))
+            .map_or(lines.len(), |n| start + 1 + n);
+        let entry = lines[start..end].join(" ");
+        assert_eq!(
+            entry.split_whitespace().collect::<Vec<_>>().join(" "),
+            "--extra-dns Look up SPF, DMARC and CAA records of registered domains",
+            "cols {cols}"
+        );
+    }
+    let env = HashMap::from([("COLUMNS".to_string(), "80".to_string())]);
+    let invoke = |args: &[&str]| {
+        let argv: Vec<String> = args.iter().map(|s| (*s).to_string()).collect();
+        let (mut out, mut err) = (Vec::new(), Vec::new());
+        let code = run("dnstwist", &argv, &env, &mut out, &mut err, false);
+        (
+            code,
+            String::from_utf8(out).unwrap(),
+            String::from_utf8(err).unwrap(),
+        )
+    };
+    assert!(invoke(&["--help"]).1.contains("--extra-dns"));
+    assert!(
+        !invoke(&["--strict-parity", "--help"])
+            .1
+            .contains("extra-dns")
+    );
+    // No DNS for `-f list`: the flag changes nothing there.
+    let list = invoke(&["-f", "list", "x.com"]);
+    assert_eq!(list.0, 0);
+    assert_eq!(invoke(&["--extra-dns", "-f", "list", "x.com"]), list);
+    let abbrev = invoke(&["--extra", "-f", "list", "x.com"]);
+    assert_eq!(
+        (abbrev.0, abbrev.2.as_str()),
+        (
+            2,
+            "usage: dnstwist [OPTION]... DOMAIN\ndnstwist: error: unrecognized arguments: --extra\n"
+        )
+    );
 }

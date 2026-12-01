@@ -284,7 +284,8 @@ DNS health handling with its warm retry (deviations 20 and 26), which
 (`ScanOptions`) holds the threads, resolvers (`ScanOptions::resolvers`:
 `Resolvers::Public` by default, `Resolvers::System` or
 `Resolvers::Custom(list)`), GeoIP database, banners, mxcheck, timeouts, DNS health
-settings and the opt-in `wildcard_check` and `resolver_check`. `RunOutput`
+settings and the opt-in `wildcard_check`, `resolver_check` and
+`extra_dns` (deviation 36). `RunOutput`
 has the sorted `rows` and a `report` (`ScanReport`: `timeouts`,
 `not_scanned`, `outage_exceeded`, `servfail_outage`, `resolver_warnings`).
 
@@ -734,8 +735,9 @@ use the `ScanCallbacks` methods).
     it has at most one non-ASCII character; first-pass results are all
     kept. It can miss registered domains. The default, `normal`, is
     upstream's output. Unlike the other port options it is listed in
-    `--help` (with `--phash-algo`, deviation 31, the only help
-    deviations), with the warning that fast mode
+    `--help` (with `--phash-algo`, deviation 31, and `--extra-dns`,
+    deviation 36, the only help deviations), with the warning that fast
+    mode
     can miss registered domains; with `--strict-parity` on the command
     line, `--help` prints upstream's help byte for byte.
 29. **Wildcard probe** (opt-in). `--wildcard-check` (library:
@@ -769,10 +771,26 @@ use the `ScanCallbacks` methods).
     library fills `whois_registrar` and `whois_created` only), there is no
     public browser handle (`probe_browser` and `phash_reference` only), and
     `Permutation` is a fixed struct with upstream's fields plus
-    `dns_status` and `wildcard`, not an open dict.
+    `dns_status`, `wildcard` and the opt-in `dns_spf`, `dns_dmarc` and
+    `dns_caa` (deviation 36), not an open dict.
 35. **Binary name.** The binary is `dnstwist-rust`, but `--version`, the
     help header and the TTY banner say `dnstwist 20250130` (the default
     User-Agent `dnstwist/20250130`), on purpose, for output parity.
+36. **Extra DNS records** (opt-in). `--extra-dns` (library:
+    `ScanOptions::extra_dns`; listed in `--help`, works with
+    `--strict-parity`) adds the raw SPF (TXT at the domain, `v=spf1`),
+    DMARC (TXT at `_dmarc.<domain>`, `v=DMARC1`) and CAA records, as
+    `dns_spf`, `dns_dmarc` and `dns_caa`, to rows where NS, A, AAAA or MX
+    answered; other rows get no extra query. CAA reads
+    `0 issue "letsencrypt.org"`; bytes outside printable ASCII become
+    `\ddd`. The lookups never change `dns_status`, never make a row
+    registered and do not feed the DNS health handling (deviation 20);
+    a failed lookup or no matching record leaves the field out. JSON
+    lists them as arrays; CSV adds their columns only when a row has
+    them; `cli` shows `SPF:`, `DMARC:` and `CAA:` after MX. In CSV and
+    `cli` several records are joined with ` | ` (DMARC records contain
+    `;`). Without the flag, output is unchanged and no extra query is
+    sent.
 
 Two minor choices are not numbered: the default thread count uses
 `available_parallelism` where upstream uses `os.cpu_count()` (they can

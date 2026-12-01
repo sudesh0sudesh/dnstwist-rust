@@ -64,6 +64,9 @@ pub struct Args {
     pub phash_settle: bool,
     /// `--phash-algo {ahash,dct}` (deviation 31): the pHash algorithm.
     pub phash_algo: PhashAlgorithm,
+    /// `--extra-dns` (deviation 36; listed in `--help`): look up SPF,
+    /// DMARC and CAA records of registered domains.
+    pub extra_dns: bool,
 }
 
 /// What a successful parse asks for.
@@ -144,6 +147,7 @@ enum Dest {
     ResolverCheck,
     PhashSettle,
     PhashAlgo,
+    ExtraDns,
 }
 
 struct Opt {
@@ -157,7 +161,8 @@ struct Opt {
     /// The options that are not upstream's (`--psl-file`, deviation 14,
     /// the hidden health, SSRF and Chrome flags, deviations 20, 21
     /// and 23, `--homoglyph-mode`, deviation 28, the scan-trust
-    /// flags, deviations 29 and 30, and `--phash-algo`, deviation 31) refuse
+    /// flags, deviations 29 and 30, `--phash-algo`, deviation 31, and
+    /// `--extra-dns`, deviation 36) refuse
     /// abbreviations, so every upstream command line keeps its meaning.
     abbrev: bool,
 }
@@ -203,7 +208,7 @@ const fn port(
 
 /// Upstream L1259-1286, in order, then the port's hidden options.
 #[rustfmt::skip]
-const OPTS: [Opt; 34] = [
+const OPTS: [Opt; 35] = [
     opt(Dest::All, Some("-a"), "--all", Kind::Flag, None,
         Some("Print all DNS records instead of the first ones")),
     opt(Dest::Banners, Some("-b"), "--banners", Kind::Flag, None,
@@ -260,6 +265,8 @@ const OPTS: [Opt; 34] = [
     hidden(Dest::PhashSettle, "--phash-settle", Kind::Flag, None),
     port(Dest::PhashAlgo, "--phash-algo", Kind::Value, Some("{ahash,dct}"),
         Some("pHash algorithm (default: ahash); dct ranks clones better, no score for blank pages")),
+    port(Dest::ExtraDns, "--extra-dns", Kind::Flag, None,
+        Some("Look up SPF, DMARC and CAA records of registered domains")),
 ];
 
 const DESCRIPTION: &str = "Domain name permutation engine for detecting homograph phishing attacks, \
@@ -441,6 +448,7 @@ pub fn parse(args: &[String], threads: i64, useragent: &str) -> Result<Parsed, S
         phash_algo: PhashAlgorithm::Ahash,
         resolver_check: false,
         phash_settle: false,
+        extra_dns: false,
     };
 
     // Classify: 'O' option, 'A' argument, '-' for the first `--`.
@@ -656,6 +664,7 @@ fn take_action(o: &Opt, values: Vec<String>, ns: &mut Args) -> Result<bool, Stri
                 Dest::WildcardCheck => &mut ns.wildcard_check,
                 Dest::ResolverCheck => &mut ns.resolver_check,
                 Dest::PhashSettle => &mut ns.phash_settle,
+                Dest::ExtraDns => &mut ns.extra_dns,
                 d => unreachable!("{d:?} is not a flag"),
             };
             *flag = true;
@@ -925,8 +934,8 @@ pub fn version_text(columns: usize) -> String {
 }
 
 /// `parser.format_help()` for the port's parser: upstream's help plus the
-/// port options that have help (`--homoglyph-mode`, deviation 28, and
-/// `--phash-algo`, deviation 31).
+/// port options that have help (`--homoglyph-mode`, deviation 28,
+/// `--phash-algo`, deviation 31, and `--extra-dns`, deviation 36).
 pub fn help_text(argv0: &str, columns: usize, platform: &str, threads: usize) -> String {
     format_help(argv0, columns, platform, threads, true)
 }

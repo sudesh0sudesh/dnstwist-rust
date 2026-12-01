@@ -278,6 +278,7 @@ pub fn options_from_args(args: &Args, env: &HashMap<String, String>) -> Options 
     scan.resolver_check = args.resolver_check;
     scan.phash_settle_animations = args.phash_settle;
     scan.phash_algorithm = args.phash_algo;
+    scan.extra_dns = args.extra_dns;
     scan.chrome_path = given(&args.chrome).map(PathBuf::from);
     o
 }
