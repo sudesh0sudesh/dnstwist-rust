@@ -360,8 +360,10 @@ fn too_long_for_alabel(label: &str) -> bool {
 
 /// The `tld-typo` suffixes for `tld`: each edit of its last label that
 /// is an ICANN TLD (single-label `tld`) or makes an ICANN public suffix
-/// (longer `tld`), once each, in edit order.
-fn tld_typos(list: &SuffixList, tld: &str) -> Vec<String> {
+/// (longer `tld`), once each, in edit order. An edit under which `domain`
+/// (the registrable label) would itself be a public suffix is left out:
+/// `*.er` makes `example.er` one, so nobody can register it.
+fn tld_typos(list: &SuffixList, domain: &str, tld: &str) -> Vec<String> {
     let (head, last) = match tld.rsplit_once('.') {
         Some((head, last)) => (Some(head), last),
         None => (None, tld),
@@ -389,7 +391,8 @@ fn tld_typos(list: &SuffixList, tld: &str) -> Vec<String> {
             Some(_) => list.is_icann_suffix(&suffix),
             None => list.is_icann_tld(&suffix),
         };
-        if real && !out.contains(&suffix) {
+        let registrable = !list.is_icann_suffix(&format!("{domain}.{suffix}"));
+        if real && registrable && !out.contains(&suffix) {
             out.push(suffix);
         }
     }
@@ -459,7 +462,7 @@ impl Fuzzer {
     ) -> Result<Fuzzer, FuzzerError> {
         let parts = domain_tld_with(list, domain);
         let label = idna::decode(&parts.domain).map_err(|_| FuzzerError::InvalidDomain)?;
-        let tld_typos = tld_typos(list, &parts.tld);
+        let tld_typos = tld_typos(list, &parts.domain, &parts.tld);
         Ok(Fuzzer {
             subdomain: parts.subdomain,
             domain: label,

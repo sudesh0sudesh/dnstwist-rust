@@ -11,7 +11,6 @@ Open review notes from Plans 3 and 4, triaged on 2026-12-01. They used to exist 
 ### Can change results or leave resources behind
 - [ ] **A refused host can render when the guard is full** (P1.2). While the guard proxy is at its connection cap, new connections wait unread and are not in the refusal log. If Chrome's HTTPS upgrade times out first, `net::ERR_BLOCKED_BY_CLIENT` renders a blank page and gets a score. Nothing is fetched from the private host, so this is not an SSRF hole, but the result is wrong. Treat a full guard, or an accepted connection that has not been parsed yet, as saturated, so the check fails closed.
 - [ ] **Chrome's temporary directories leak on Linux when `TMPDIR` is long** (follow-ups review). When the base temporary directory is longer than about 25 bytes, Chrome falls back to the system temporary directory and leaves `org.chromium.Chromium.*` behind. `killed_chrome_leaves_nothing_in_the_temp_dir` also fails in that setup.
-- [ ] **`tld-typo` can generate a name under a wildcard-only TLD** (A2.3), such as `.ck` or `.er`. That name is itself a public suffix, not a domain anyone can register.
 - [ ] **The reference debug line is printed too early** (P2.3). "Scores compare against it" appears even when decoding the PNG then fails.
 
 ### Tests that pass even if the feature is removed

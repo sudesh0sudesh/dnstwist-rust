@@ -184,7 +184,6 @@
    "foo.www.cm",
    "foo.www.co",
    "foo.www.dk",
-   "foo.www.fk",
    "foo.www.sk"
   ],
   "brand-tld": [
@@ -193,6 +192,71 @@
    "foo.www-ck.org",
    "foo.wwwck.net",
    "foo.wwwck.org"
+  ]
+ },
+ {
+  "domain": "example.ee",
+  "tld-typo": [
+   "example.ae",
+   "example.de",
+   "example.eg",
+   "example.es",
+   "example.eu",
+   "example.ge",
+   "example.ie",
+   "example.me",
+   "example.re",
+   "example.se"
+  ],
+  "brand-tld": [
+   "example-ee.com",
+   "example-ee.net",
+   "example-ee.org",
+   "exampleee.net",
+   "exampleee.org"
+  ]
+ },
+ {
+  "domain": "shop.example.cl",
+  "tld-typo": [
+   "shop.example.al",
+   "shop.example.cd",
+   "shop.example.ch",
+   "shop.example.cm",
+   "shop.example.cn",
+   "shop.example.co",
+   "shop.example.gl",
+   "shop.example.lc",
+   "shop.example.sl"
+  ],
+  "brand-tld": [
+   "shop.example-cl.com",
+   "shop.example-cl.net",
+   "shop.example-cl.org",
+   "shop.examplecl.net",
+   "shop.examplecl.org"
+  ]
+ },
+ {
+  "domain": "www.cl",
+  "tld-typo": [
+   "www.al",
+   "www.cd",
+   "www.ch",
+   "www.ck",
+   "www.cm",
+   "www.cn",
+   "www.co",
+   "www.gl",
+   "www.lc",
+   "www.sl"
+  ],
+  "brand-tld": [
+   "www-cl.com",
+   "www-cl.net",
+   "www-cl.org",
+   "wwwcl.net",
+   "wwwcl.org"
   ]
  }
 ]

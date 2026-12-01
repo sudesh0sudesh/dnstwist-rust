@@ -714,7 +714,9 @@ use the `ScanCallbacks` methods).
     upstream only by rows upstream loses on a cold cache.
 27. **Opt-in fuzzers.** `--fuzzers` (and `Fuzzer::generate`) also take
     `tld-typo` (typos of the last suffix label that are real ICANN TLDs:
-    `github.co`, `github.cm`, `github.om`, `github.cam`, `github.bom`) and
+    `github.co`, `github.cm`, `github.om`, `github.cam`, `github.bom`;
+    never a name that is itself a public suffix, such as `example.er`
+    under `*.er`) and
     `brand-tld` (`github-com.{com,net,org}`, `githubcom.{net,org}`). They
     run only when named, so default output is upstream's; the `--fuzzers`
     error message still lists only upstream's names. `OPT_IN_FUZZERS`

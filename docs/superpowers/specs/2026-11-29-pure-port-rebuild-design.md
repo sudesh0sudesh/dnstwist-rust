@@ -1448,7 +1448,11 @@ Kept short and listed in the README:
       bitsquatting, vowel swap, repetition, keyboard insertion: the set the
       review measured) and keeps an edit only when it is an ICANN TLD of
       the suffix list (single-label suffix) or makes an ICANN public suffix
-      (multi-label suffix: `com.au` gives `com.ai`). Membership comes from
+      (multi-label suffix: `com.au` gives `com.ai`). An edit that makes
+      the registrable name itself an ICANN public suffix is dropped:
+      under a wildcard rule such as `*.er` nobody can register
+      `example.er` (an exception, such as `!www.ck`, keeps its name).
+      Membership comes from
       the PSL's ICANN section (`SuffixList::is_icann_tld`,
       `SuffixList::is_icann_suffix`, and `tld::is_icann_tld`/
       `is_icann_suffix` on the embedded list); a `--psl-file` without the

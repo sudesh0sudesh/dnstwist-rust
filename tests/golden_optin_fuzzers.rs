@@ -113,7 +113,7 @@ fn icann_section_is_tracked_per_list() {
 fn optin_fuzzers_match_oracle() {
     let cases = golden::json(&golden::dir("").join("optin_fuzzers.json"));
     let cases = cases.as_array().unwrap();
-    assert!(cases.len() >= 13);
+    assert!(cases.len() >= 16);
     let mut failures = Vec::new();
     for case in cases {
         let domain = case["domain"].as_str().unwrap();

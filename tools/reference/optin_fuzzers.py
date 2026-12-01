@@ -15,7 +15,10 @@ The oracle is independent of the Rust code:
   repetition, insertion: the edit set the algorithm review measured), and
   keeps an edit only when it is a TLD of the ICANN section of the embedded
   Public Suffix List (single-label suffix), or when the edited suffix is an
-  ICANN public suffix (multi-label suffix, e.g. com.au -> com.ai);
+  ICANN public suffix (multi-label suffix, e.g. com.au -> com.ai); an edit
+  whose registrable name would itself be an ICANN public suffix is dropped
+  (`*.er` makes `example.er` one, so nobody can register it; `!www.ck`
+  keeps `www.ck`);
 - `brand-tld` writes `label-suffix.{com,net,org}` and
   `labelsuffix.{net,org}`, with the suffix's dots turned into `-` or
   dropped, under the original subdomain.
@@ -30,6 +33,7 @@ DOMAINS = [
     "github.com", "microsoft.com", "x.y.example.com",
     "xn--caf-dma.example.com", "www.a.co.uk", "shop.example.com.au",
     "example.xn--fiqs8s", "foo.example.ck", "foo.www.ck",
+    "example.ee", "shop.example.cl", "www.cl",
 ]
 EDITS = ("_omission", "_transposition", "_replacement", "_bitsquatting",
          "_vowel_swap", "_repetition", "_insertion")
@@ -88,7 +92,8 @@ def main():
             edits |= set(getattr(f, m)())
         edits.discard(last)
         keep = sorted(e for e in edits
-                      if (is_suffix(head + e) if head else e in tlds))
+                      if (is_suffix(head + e) if head else e in tlds)
+                      and not is_suffix(f"{dom}.{head}{e}"))
         return [".".join(p for p in (sub, dom, head + e) if p) for e in keep]
 
     def brand_tld(sub, dom, tld):
