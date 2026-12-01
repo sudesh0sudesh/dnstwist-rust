@@ -217,6 +217,17 @@ pub struct ScanOptions {
     /// Warnings only: the rows are the same. Off by default; independent
     /// of `strict_parity`.
     pub resolver_check: bool,
+    /// The extra DNS records (deviation 36; CLI `--extra-dns`): each row
+    /// that is registered after upstream's lookups (NS, A, AAAA or MX
+    /// answered) also asks for TXT at the domain and at `_dmarc.<domain>`
+    /// and for CAA, and gets
+    /// [`Permutation::dns_spf`](crate::Permutation::dns_spf),
+    /// [`dns_dmarc`](crate::Permutation::dns_dmarc) and
+    /// [`dns_caa`](crate::Permutation::dns_caa) when such records exist.
+    /// Any lookup error leaves the field out. The lookups never change
+    /// `dns_status` and do not feed the DNS health handling. Off by
+    /// default; independent of `strict_parity`.
+    pub extra_dns: bool,
     /// The animation settle wait for pHash (deviation 23; hidden CLI flag
     /// `--phash-settle`; Plan 4 user decision U-D3): before each
     /// screenshot (the reference's too), wait until the page's running
@@ -256,7 +267,7 @@ impl Default for ScanOptions {
     /// threads, the public resolvers (deviation 25), no GeoIP, banners or mxcheck, upstream's User-Agent and
     /// the default tunables (not read from the environment); DNS health
     /// handling on, with a 60 s outage budget; no wildcard probe,
-    /// resolver check or animation settle wait; upstream's pHash, without
+    /// resolver check, extra DNS records or animation settle wait; upstream's pHash, without
     /// a reference self-score.
     fn default() -> ScanOptions {
         ScanOptions {
@@ -273,6 +284,7 @@ impl Default for ScanOptions {
             dns_outage_budget: DEFAULT_DNS_OUTAGE_BUDGET,
             wildcard_check: false,
             resolver_check: false,
+            extra_dns: false,
             phash_settle_animations: false,
             phash_algorithm: PhashAlgorithm::Ahash,
             phash_reference_self_score: false,

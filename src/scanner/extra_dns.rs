@@ -24,13 +24,77 @@
 //! could mark a healthy resolver as suspect and rescan rows that were
 //! fine. They never change `dns_status` and never make a row registered.
 
-// The pipeline step that calls these comes with the scan option.
-#![cfg_attr(not(test), allow(dead_code))]
-
-use crate::scanner::dns::resolver::Answer;
+use super::dns::resolver::{Answer, RType, ResolveError};
+use super::{CancelToken, Cancelled, Debug, DnsLane, Lanes, debug};
+use crate::fuzzer::Permutation;
 use hickory_proto::rr::RData;
 use hickory_proto::rr::rdata::{CAA, TXT};
 use std::fmt::Write as _;
+use std::{io, panic, thread};
+
+/// One extra lookup's result.
+type Asked = Result<Answer, ResolveError>;
+
+/// The pipeline step (deviation 36) for a registered `row`: SPF (TXT at
+/// the domain) on the main lane, DMARC (TXT at `_dmarc.<domain>`) on the
+/// AAAA lane and CAA on the MX lane, all at the same time; a lookup
+/// without a spare thread runs on this one. The lookups are unobserved
+/// by DNS health. A field is set only when its answer holds a record of
+/// its kind; any other error leaves it out and goes to `on_debug`, as the
+/// upstream lookups' errors do. A cancel ends the row with no field set.
+pub(super) fn lookup_extra(
+    lanes: &Lanes,
+    row: &mut Permutation,
+    cancel: &CancelToken,
+    on_debug: Debug<'_>,
+) -> Result<(), Cancelled> {
+    let domain = row.domain.clone();
+    let dmarc_name = format!("_dmarc.{domain}");
+    let (spf, dmarc, caa) = thread::scope(|s| {
+        let dmarc = thread::Builder::new()
+            .name("dnstwist-dmarc".into())
+            .spawn_scoped(s, || ask(&lanes.aaaa, &dmarc_name, RType::TXT, cancel));
+        let caa = thread::Builder::new()
+            .name("dnstwist-caa".into())
+            .spawn_scoped(s, || ask(&lanes.mx, &domain, RType::CAA, cancel));
+        let spf = ask(&lanes.main, &domain, RType::TXT, cancel);
+        let join = |helper: io::Result<thread::ScopedJoinHandle<'_, Asked>>,
+                    lane: &DnsLane,
+                    qname: &str,
+                    rdtype: RType| match helper {
+            Ok(handle) => handle
+                .join()
+                .unwrap_or_else(|payload| panic::resume_unwind(payload)),
+            Err(_) => ask(lane, qname, rdtype, cancel),
+        };
+        let dmarc = join(dmarc, &lanes.aaaa, &dmarc_name, RType::TXT);
+        let caa = join(caa, &lanes.mx, &domain, RType::CAA);
+        (spf, dmarc, caa)
+    });
+    if [&spf, &dmarc, &caa]
+        .iter()
+        .any(|r| matches!(r, Err(ResolveError::Cancelled)))
+    {
+        return Err(Cancelled);
+    }
+    let pick = |asked: Asked, qname: &str, rdtype: RType, select: fn(&Answer) -> Vec<String>| {
+        match asked {
+            Ok(answer) => Some(select(&answer)).filter(|v| !v.is_empty()),
+            Err(e) => {
+                debug(on_debug, || format!("{qname} {rdtype}: {e}"));
+                None
+            }
+        }
+    };
+    row.dns_spf = pick(spf, &domain, RType::TXT, spf_records);
+    row.dns_dmarc = pick(dmarc, &dmarc_name, RType::TXT, dmarc_records);
+    row.dns_caa = pick(caa, &domain, RType::CAA, caa_records);
+    Ok(())
+}
+
+fn ask(lane: &DnsLane, qname: &str, rdtype: RType, cancel: &CancelToken) -> Asked {
+    lane.resolve_unobserved(qname, rdtype, cancel)
+}
 
 /// The SPF records of a TXT answer, as text, sorted.
 pub(crate) fn spf_records(a: &Answer) -> Vec<String> {

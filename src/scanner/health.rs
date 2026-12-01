@@ -966,6 +966,9 @@ pub(crate) fn not_scanned(original: &Permutation) -> Permutation {
     row.dns_aaaa = None;
     row.dns_ns = None;
     row.dns_mx = None;
+    row.dns_spf = None;
+    row.dns_dmarc = None;
+    row.dns_caa = None;
     row.dns_status = Some(DnsStatus::NotScanned);
     row
 }

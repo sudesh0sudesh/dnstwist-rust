@@ -127,3 +127,29 @@ fn servfail_cause_only_from_the_recursion_check() {
         assert_eq!(health.outcome(), (false, servfail), "{kind:?} {verdict:?}");
     }
 }
+
+/// A row the health layer gives up on loses every DNS field, the extra
+/// records (deviation 36) included, even when the extras had run.
+#[test]
+fn not_scanned_clears_the_extra_fields() {
+    let mut row = Permutation::new("addition", "a.test");
+    row.dns_a = Some(vec!["192.0.2.1".to_string()]);
+    row.dns_spf = Some(vec!["v=spf1 -all".to_string()]);
+    row.dns_dmarc = Some(vec!["v=DMARC1; p=none".to_string()]);
+    row.dns_caa = Some(vec!["0 issue \"ca.test\"".to_string()]);
+    let cleared = not_scanned(&row);
+    assert_eq!(cleared.dns_status, Some(DnsStatus::NotScanned));
+    assert_eq!(
+        (
+            &cleared.dns_a,
+            &cleared.dns_spf,
+            &cleared.dns_dmarc,
+            &cleared.dns_caa
+        ),
+        (&None, &None, &None, &None)
+    );
+    assert_eq!(
+        (cleared.fuzzer.as_str(), cleared.domain.as_str()),
+        ("addition", "a.test")
+    );
+}

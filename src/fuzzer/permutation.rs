@@ -80,9 +80,10 @@ impl DnsStatus {
 ///
 /// With the `serde` feature, `Permutation` is `Serialize` as upstream's
 /// dict: the field names as here and absent (`None`) fields left out.
-/// `dns_status` and `wildcard`, which upstream does not have, are left out
-/// too unless set (`dns_status` never with `strict_parity`, `wildcard` only
-/// with `ScanOptions::wildcard_check`). Key order follows the struct, not upstream's sorted
+/// `dns_status`, `wildcard`, `dns_spf`, `dns_dmarc` and `dns_caa`, which
+/// upstream does not have, are left out too unless set (`dns_status` never
+/// with `strict_parity`, `wildcard` only with `ScanOptions::wildcard_check`,
+/// the last three only with `ScanOptions::extra_dns`). Key order follows the struct, not upstream's sorted
 /// `json.dumps`; [`Format::json`](crate::Format::json) remains the
 /// byte-exact rendering.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -105,6 +106,22 @@ pub struct Permutation {
     /// Mail exchangers (MX records).
     #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none"))]
     pub dns_mx: Option<Vec<String>>,
+    /// SPF records (TXT at the domain starting with `v=spf1`), as text,
+    /// sorted (deviation 36): set only by
+    /// [`ScanOptions::extra_dns`](crate::ScanOptions::extra_dns), on
+    /// registered rows that have one. Not an upstream field: it does not
+    /// count for [`is_registered`](Self::is_registered) and `--all`'s
+    /// truncation leaves it whole.
+    #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none"))]
+    pub dns_spf: Option<Vec<String>>,
+    /// DMARC records (TXT at `_dmarc.<domain>`), as text, sorted
+    /// (deviation 36); set like [`dns_spf`](Self::dns_spf).
+    #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none"))]
+    pub dns_dmarc: Option<Vec<String>>,
+    /// CAA records, as `<flags> <tag> "<value>"`, sorted (deviation 36);
+    /// set like [`dns_spf`](Self::dns_spf).
+    #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none"))]
+    pub dns_caa: Option<Vec<String>>,
     /// GeoIP country of the first A record.
     #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none"))]
     pub geoip: Option<String>,

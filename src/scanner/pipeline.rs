@@ -8,7 +8,8 @@
 //! on the order, and the fields and debug lines follow upstream's order).
 //! `NoNameservers` gives `['!ServFail']`; every other error leaves the
 //! field absent and goes to `on_debug`. With `wildcard_check`, a row whose
-//! DNS answered gets its parent's wildcard verdict (see `trust`). Then
+//! DNS answered gets its parent's wildcard verdict (see `trust`), and with
+//! `extra_dns` its SPF, DMARC and CAA records (see `extra_dns`). Then
 //! mxcheck, GeoIP and banners, in upstream's order, and then, with
 //! [`PageReferences`](super::PageReferences), pHash and LSH (see `page`).
 
@@ -16,7 +17,7 @@ use super::banner::{self, NetCx};
 use super::dns::resolver::{RType, ResolveError, answer_to_list};
 use super::health::{RowOutcome, Tag};
 use super::page::{PageRun, WorkerBrowser};
-use super::{CancelToken, Cancelled, Debug, DnsLane, Lanes, Scanner, debug, trust};
+use super::{CancelToken, Cancelled, Debug, DnsLane, Lanes, Scanner, debug, extra_dns, trust};
 use crate::fuzzer::{DnsStatus, Permutation};
 use std::net::Ipv4Addr;
 use std::panic;
@@ -148,6 +149,12 @@ impl Scanner {
             && (dns_ns || dns_a || dns_aaaa || dns_mx)
         {
             row.wildcard = cache.check(&lanes.main, &domain, cancel, on_debug)?;
+        }
+
+        // Deviation 36: registered rows get their SPF, DMARC and CAA
+        // records, unobserved by DNS health.
+        if self.options.extra_dns && (dns_ns || dns_a || dns_aaaa || dns_mx) {
+            extra_dns::lookup_extra(lanes, row, cancel, on_debug)?;
         }
 
         if self.options.mxcheck
