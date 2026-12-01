@@ -226,6 +226,10 @@ pub enum RrData {
     Ns(Vec<Vec<u8>>),
     Cname(Vec<Vec<u8>>),
     Mx(u16, Vec<Vec<u8>>),
+    /// The character-strings, in order.
+    Txt(Vec<Vec<u8>>),
+    /// Flags, tag and value.
+    Caa(u8, String, Vec<u8>),
 }
 
 impl Rr {
@@ -248,6 +252,23 @@ impl Rr {
                     parse_name(exchange.trim()),
                 )
             }
+            "TXT" => RrData::Txt(parse_quoted(rdata)),
+            "CAA" => {
+                let mut fields = rdata.splitn(3, ' ');
+                let (Some(flags), Some(tag), Some(value)) =
+                    (fields.next(), fields.next(), fields.next())
+                else {
+                    panic!("bad CAA text {rdata:?}");
+                };
+                let [value] = &parse_quoted(value)[..] else {
+                    panic!("CAA value is one quoted string: {rdata:?}");
+                };
+                RrData::Caa(
+                    flags.parse().expect("CAA flags"),
+                    tag.to_string(),
+                    value.clone(),
+                )
+            }
             other => panic!("RR type {other} not supported by the Rust fake yet"),
         };
         Rr {
@@ -263,9 +284,55 @@ impl Rr {
             RrData::Ns(_) => 2,
             RrData::Cname(_) => 5,
             RrData::Mx(..) => 15,
+            RrData::Txt(_) => 16,
             RrData::Aaaa(_) => 28,
+            RrData::Caa(..) => 257,
         }
     }
+}
+
+/// One or more double-quoted master-file strings separated by spaces,
+/// with `\"`, `\\` and `\DDD` escapes, to their bytes.
+pub fn parse_quoted(text: &str) -> Vec<Vec<u8>> {
+    let bytes = text.trim().as_bytes();
+    let mut strings = Vec::new();
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i].is_ascii_whitespace() {
+            i += 1;
+            continue;
+        }
+        assert_eq!(bytes[i], b'"', "strings are double-quoted: {text:?}");
+        i += 1;
+        let mut s = Vec::new();
+        loop {
+            match bytes.get(i) {
+                None => panic!("unterminated string in {text:?}"),
+                Some(b'"') => {
+                    i += 1;
+                    break;
+                }
+                Some(b'\\') => {
+                    let digits = bytes.get(i + 1..i + 4);
+                    if let Some(d) = digits.filter(|d| d.iter().all(u8::is_ascii_digit)) {
+                        let value: u16 = std::str::from_utf8(d).unwrap().parse().unwrap();
+                        s.push(u8::try_from(value).expect("\\DDD escape > 255"));
+                        i += 4;
+                    } else {
+                        s.push(*bytes.get(i + 1).expect("dangling backslash"));
+                        i += 2;
+                    }
+                }
+                Some(&c) => {
+                    s.push(c);
+                    i += 1;
+                }
+            }
+        }
+        strings.push(s);
+    }
+    assert!(!strings.is_empty(), "no string in {text:?}");
+    strings
 }
 
 /// Absolute master-file name text to labels (`\.` and `\DDD` escapes).
@@ -520,6 +587,20 @@ impl Encoder {
             RrData::Mx(pref, n) => {
                 self.u16(*pref);
                 self.name(n);
+            }
+            RrData::Txt(strings) => {
+                for s in strings {
+                    self.buf
+                        .push(u8::try_from(s.len()).expect("TXT string > 255"));
+                    self.buf.extend_from_slice(s);
+                }
+            }
+            RrData::Caa(flags, tag, value) => {
+                self.buf.push(*flags);
+                self.buf
+                    .push(u8::try_from(tag.len()).expect("CAA tag > 255"));
+                self.buf.extend_from_slice(tag.as_bytes());
+                self.buf.extend_from_slice(value);
             }
         }
         let len = u16::try_from(self.buf.len() - len_at - 2).unwrap();

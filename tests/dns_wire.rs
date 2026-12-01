@@ -224,6 +224,44 @@ fn duplicate_rrsets_scenario_merges_over_the_wire() {
 // ------------------------------------------------------------- the fake itself
 
 #[test]
+fn fake_txt_and_caa_round_trip() {
+    let q = query("x.test.", RecordType::TXT).to_vec().unwrap();
+    let wire = reply_to(
+        &q,
+        &[
+            r#"x.test. 60 IN TXT "v=spf1 " "a\"b\\c\195\000""#,
+            r#"x.test. 60 IN TXT """#,
+            r#"x.test. 60 IN CAA 128 issue "letsencrypt.org; x=\"y\"""#,
+            r#"x.test. 60 IN CAA 0 iodef """#,
+        ],
+        |_| {},
+    );
+    let msg = Message::from_vec(&wire).unwrap();
+    let data: Vec<&RData> = msg.answers.iter().map(|r| &r.data).collect();
+    let [
+        RData::TXT(spf),
+        RData::TXT(empty),
+        RData::CAA(issue),
+        RData::CAA(iodef),
+    ] = data[..]
+    else {
+        panic!("unexpected answers {data:?}");
+    };
+    let strings: Vec<&[u8]> = spf.txt_data.iter().map(|s| &s[..]).collect();
+    assert_eq!(strings, [&b"v=spf1 "[..], &b"a\"b\\c\xc3\x00"[..]]);
+    let strings: Vec<&[u8]> = empty.txt_data.iter().map(|s| &s[..]).collect();
+    assert_eq!(strings, [&b""[..]]);
+    assert_eq!(
+        (issue.flags(), issue.tag.as_str(), &issue.value[..]),
+        (128, "issue", &b"letsencrypt.org; x=\"y\""[..])
+    );
+    assert_eq!(
+        (iodef.flags(), iodef.tag.as_str(), &iodef.value[..]),
+        (0, "iodef", &b""[..])
+    );
+}
+
+#[test]
 fn fake_dns_encodes_like_dnspython() {
     // (query, udp reply, tcp reply) recorded from tools/reference/fakes.py
     // `FakeDns._reply` under dnspython 2.9.2, scenario duplicate_rrsets.

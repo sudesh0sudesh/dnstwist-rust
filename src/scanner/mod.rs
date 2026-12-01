@@ -42,6 +42,7 @@ pub(crate) mod banner;
 pub(crate) mod browser;
 mod callbacks;
 pub(crate) mod dns;
+mod extra_dns;
 pub(crate) mod geoip;
 pub(crate) mod guard_proxy;
 pub(crate) mod health;
