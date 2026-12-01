@@ -1,10 +1,14 @@
+use super::pool::dispatch_order;
 use super::*;
-use crate::fuzzer::DnsStatus;
+use crate::fuzzer::{DnsStatus, Permutation};
 use crate::scanner::options::TestHooks;
 use hickory_proto::op::{Message, OpCode, ResponseCode};
 use hickory_proto::rr::rdata::{A, NS};
 use hickory_proto::rr::{Name, RData, Record, RecordType};
+use std::panic::{self, AssertUnwindSafe};
 use std::sync::Mutex;
+use std::thread;
+use std::time::Duration;
 use std::time::Instant;
 
 /// A scanner whose resolver answers NS and A for every name from a
