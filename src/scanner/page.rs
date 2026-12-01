@@ -236,12 +236,12 @@ pub(crate) fn phash_reference_with(
     let cfg = unguarded_config(options, Some(options.useragent.clone()), proxies)?;
     let mut b = Browser::launch(&cfg, registry, cancel)?;
     let png = capture(&mut b, url, settle, cancel)?;
+    let hash = PHash::from_png_with(&png, algorithm).map_err(|e| browser::error(e.to_string()))?;
     if let Some(text) = b.last_error_page() {
         debug(on_debug, || {
             format!("reference rendered Chrome's error page: {text}; scores compare against it")
         });
     }
-    let hash = PHash::from_png_with(&png, algorithm).map_err(|e| browser::error(e.to_string()))?;
     if hash.is_blank() == Some(true) {
         debug(on_debug, || {
             "reference is blank; DCT scores are off".to_string()

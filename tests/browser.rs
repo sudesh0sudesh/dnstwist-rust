@@ -18,8 +18,8 @@ use dnstwist::testing::{
     phash_from_bits, tunables_from_lookup,
 };
 use dnstwist::{
-    PHash, PageReferences, Permutation, ScanCallbacks, ScanOptions, Scanner, Url, phash_reference,
-    probe_browser,
+    Options, PHash, PageReferences, Permutation, ScanCallbacks, ScanOptions, Scanner, Url,
+    phash_reference, phash_reference_debug, probe_browser, run,
 };
 use nix::errno::Errno;
 use nix::sys::signal::{Signal, kill, killpg};
@@ -715,8 +715,8 @@ fn html(body: &str) -> HttpReply {
 /// - `/onload-replace`: `location.replace('/slowimg?ms=500')` run
 ///   synchronously in `onload`;
 /// - `/chain`: `location.href = '/chain-b'` in a 0 ms timer started in
-///   `onload`; `/chain-b` runs `location.replace('/slowimg?ms=500')` in
-///   its head;
+///   `onload`; `/chain-b` runs `location.replace('/held')` in its head;
+/// - `/held`: a page whose load never comes (its image is `/silent`);
 /// - `/e404-empty` and `/e500-empty`: an error status with an empty body
 ///   (`net::ERR_HTTP_RESPONSE_CODE_FAILURE` in Chrome);
 /// - `/e204` and `/dl`: a 204 and an attachment (`net::ERR_ABORTED`);
@@ -786,9 +786,10 @@ fn page_server() -> FakeHttp {
                  chain</body></html>",
             ),
             "/chain-b" => html(
-                "<html><head><script>location.replace('/slowimg?ms=500')</script></head>\
+                "<html><head><script>location.replace('/held')</script></head>\
                  <body>chain b</body></html>",
             ),
+            "/held" => html("<html><body>held<img src=\"/silent\"></body></html>"),
             "/meta-redirect" => html(
                 "<html><head><meta http-equiv=\"refresh\" content=\"0;url=/fast\"></head>\
                  <body>first page</body></html>",
@@ -1584,7 +1585,8 @@ fn navigation_in_onload_waits_for_its_load() {
 /// A navigation after the load ends `get` at its commit; when that page
 /// navigates again from its head, the screenshot follows it through the
 /// retry on a capture lost to a navigation (R19), with no "kept
-/// navigating" error.
+/// navigating" error. The chain's last page never finishes loading, so a
+/// `get` that waited for it would time out.
 #[test]
 fn chain_after_load_is_captured() {
     let Some(chrome) = chrome() else { return };
@@ -1838,6 +1840,17 @@ fn fake_chrome_main() {
                 "http://error.test/" => send(reply(json!({
                     "frameId": "F1", "loaderId": "L5",
                     "errorText": "net::ERR_NAME_NOT_RESOLVED"}))),
+                // `http://rendered.test/<ERR>`: the error `net::<ERR>`,
+                // whose error document loads. From `rendered-png.test`
+                // the next capture is a real PNG; otherwise it is not one.
+                url if url.starts_with("http://rendered") => {
+                    let name = url.rsplit('/').next().unwrap();
+                    send(reply(json!({"frameId": "F1", "loaderId": "L51",
+                                      "errorText": format!("net::{name}")})));
+                    send(lifecycle("init", "F1", "L51"));
+                    send(lifecycle("load", "F1", "L51"));
+                    real_png = url.starts_with("http://rendered-png.test/");
+                }
                 // Same document: no loader.
                 _ => send(reply(json!({"frameId": "F1"}))),
             },
@@ -2059,12 +2072,14 @@ fn blocked_by_client_renders_blank() {
         },
     );
     let registry = BrowserRegistry::default();
+    // Kept in a variable: it must still run when Chrome connects.
+    let proxy = refusing_proxy();
     for cfg in [
         guarded(chrome.clone(), &g, Duration::from_secs(12)),
         // Without the guard (the reference browser): Chrome connects
         // itself, through a proxy that answers every `CONNECT` 502.
         BrowserConfig {
-            proxy_server: Some(format!("--proxy-server=http://{}", refusing_proxy().addr)),
+            proxy_server: Some(format!("--proxy-server=http://{}", proxy.addr)),
             ..config(chrome.clone(), None)
         },
     ] {
@@ -2333,6 +2348,120 @@ fn http_class_errors_render() {
         get(b, &url).unwrap_or_else(|e| panic!("{url}: {e}"));
         assert_eq!(b.last_error_page(), None, "{url}");
     }
+}
+
+/// A port Chrome blocks (1, tcpmux): nothing is connected to, and its
+/// error document renders, through the guard and directly.
+#[test]
+fn unsafe_port_renders() {
+    let Some(chrome) = chrome() else { return };
+    let web = page_server();
+    let g = page_guard(&web);
+    let registry = BrowserRegistry::default();
+    for (cfg, url) in [
+        (
+            guarded(chrome.clone(), &g, Duration::from_secs(12)),
+            "http://page.test:1/",
+        ),
+        (config(chrome.clone(), None), "http://127.0.0.1:1/"),
+    ] {
+        let mut b = launch(&cfg, &registry);
+        get(&mut b, url).unwrap_or_else(|e| panic!("{url}: {e}"));
+        assert_eq!(b.last_error_page(), Some("net::ERR_UNSAFE_PORT"), "{url}");
+        println!("{url}: pHash {}", phash_text(&mut b, url));
+    }
+    assert!(web.requests().is_empty());
+}
+
+/// Without Chrome: `ERR_UNSAFE_PORT` renders with and without the guard,
+/// and `ERR_BLOCKED_BY_CLIENT` without it. Through a guard that has no
+/// refusal log, `ERR_BLOCKED_BY_CLIENT` fails (closed).
+#[test]
+fn rendered_errors_against_a_scripted_chrome() {
+    let dir = scratch("rendered");
+    let _cleanup = Cleanup(dir.clone());
+    let registry = BrowserRegistry::default();
+    let direct = config(scripted_chrome(&dir), Some("ua"));
+    let guarded = BrowserConfig {
+        guard: Some(closed_port()),
+        ..direct.clone()
+    };
+    for (cfg, name, renders) in [
+        (&direct, "ERR_UNSAFE_PORT", true),
+        (&direct, "ERR_BLOCKED_BY_CLIENT", true),
+        (&guarded, "ERR_UNSAFE_PORT", true),
+        (&guarded, "ERR_BLOCKED_BY_CLIENT", false),
+        (&direct, "ERR_EMPTY_RESPONSE", false),
+    ] {
+        let mut b = launch(cfg, &registry);
+        let text = format!("net::{name}");
+        let got = get(&mut b, &format!("http://rendered.test/{name}"));
+        let what = format!("{name}, guard {:?}", cfg.guard);
+        if renders {
+            assert_eq!(got, Ok(()), "{what}");
+            assert_eq!(b.last_error_page(), Some(text.as_str()), "{what}");
+        } else {
+            assert_eq!(got, Err(text), "{what}");
+            assert_eq!(b.last_error_page(), None, "{what}");
+        }
+    }
+    assert_eq!(registry.live(), 0);
+}
+
+/// What the reference's debug callback hears when Chrome renders an error
+/// page for it.
+const ERROR_PAGE_LINE: &str = "reference rendered Chrome's error page: \
+     net::ERR_TOO_MANY_REDIRECTS; scores compare against it";
+
+/// No score compares against a reference whose screenshot does not
+/// decode, so the line is not printed for it.
+#[test]
+fn error_page_line_needs_a_decoded_reference() {
+    let dir = scratch("ref-line");
+    let _cleanup = Cleanup(dir.clone());
+    let o = scripted_options(&dir);
+    let registry = BrowserRegistry::default();
+    for (host, want) in [
+        ("rendered.test", None),
+        ("rendered-png.test", Some(ERROR_PAGE_LINE)),
+    ] {
+        let lines = Mutex::new(Vec::<String>::new());
+        let on_debug = |m: &str| lines.lock().unwrap().push(m.to_string());
+        let got = phash_reference_debug(
+            &format!("http://{host}/ERR_TOO_MANY_REDIRECTS"),
+            &o,
+            &registry,
+            &CancelToken::new(),
+            &on_debug,
+        );
+        assert_eq!(got.is_ok(), want.is_some(), "{host}: {got:?}");
+        let lines = lines.into_inner().unwrap();
+        assert_eq!(lines, want.into_iter().collect::<Vec<_>>(), "{host}");
+    }
+}
+
+/// `run` forwards the reference's debug line to its `on_debug`.
+#[test]
+fn run_forwards_the_reference_debug_line() {
+    let dir = scratch("run-line");
+    let _cleanup = Cleanup(dir.clone());
+    let dns = FakeDns::start(DnsTable::default());
+    let mut o = Options::new("ref.test");
+    o.fuzzers = Some("*original".into());
+    o.phash = true;
+    o.phash_url = Some("http://rendered-png.test/ERR_TOO_MANY_REDIRECTS".into());
+    o.scan = scripted_options(&dir);
+    o.scan.threads = 1;
+    o.scan.strict_parity = true;
+    o.scan.test_hooks.dns_servers = vec![dns.addr];
+    o.scan.test_hooks.connect_map = Some(Vec::new());
+    let lines = Mutex::new(Vec::<String>::new());
+    let on_debug = |m: &str| lines.lock().unwrap().push(m.to_string());
+    let callbacks = ScanCallbacks::new().on_debug(&on_debug);
+    run(&o, &CancelToken::new(), callbacks).expect("the run ends");
+    let lines = lines.into_inner().unwrap();
+    let found = lines.iter().filter(|l| *l == ERROR_PAGE_LINE).count();
+    assert_eq!(found, 1, "{lines:?}");
 }
 
 // ------------------------------------------- fix-plan Task 6: kill, not close
