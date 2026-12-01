@@ -26,6 +26,10 @@ Open review notes from Plans 3 and 4, triaged on 2026-12-01. They used to exist 
 - **`--strict-parity` in help:** it is detected by scanning the raw arguments, so it also matches another option's value (A3.3). Port options are recognised by their `abbrev` setting; an explicit flag would be clearer (A3.4).
 - **`--phash-settle` without `--phash`** silently does nothing (A5.4).
 - **Non-Rust hosts:** writing to a dead Chrome relies on `SIGPIPE` being ignored (L-P19).
+- **Large TXT answers on networks that block DNS over TCP** (`--extra-dns`, measured 2026-12-01). The SPF of big originals such as microsoft.com and github.com needs a TCP retry, because the TXT answer is truncated over UDP. On the test network, TCP/53 queries to Cloudflare, Google and the ISP resolver all time out (the connect succeeds), and DoH to Cloudflare is blocked; `dig` fails the same way. `dns_spf` is then absent for the original, though lookalikes (small TXT sets) are barely affected. Upstream would hit the same. Possible later: a debug or warning line when a TXT lookup fails after truncation.
+
+### Ideas (from measurements)
+- **Ownership signal for lookalikes** (follows `--extra-dns`; the user deferred labels on 2026-12-01). On the reference scans (467 registered lookalikes, 2026-12-01), exact matches with the original's records were almost never useful: of microsoft.com's lookalikes, 72 have CAA naming `caarecordaware@microsoft.com` and 71 send DMARC reports to `dmarc.microsoft`, yet none is identical to microsoft.com's own records. A future check should look for records that mention the owner's domains (DMARC `rua`/`ruf`, CAA `iodef`/`contactemail`, SPF `include`/`redirect`, shared name servers), not identical text. Other counts: SPF 229 (79 are `v=spf1 -all`), DMARC 121 (90 `p=reject`), CAA 103.
 
 ### Library and release
 - **Start a CHANGELOG before the first release.** It should include these breaking changes:
