@@ -1629,7 +1629,7 @@ Kept short and listed in the README:
       and still ranks below DCT), the strict and text-only LSH
       normalisers (`--lsh-normalize`): both scored below upstream's
       normaliser on live data (TLSH AUC 0.919 and 0.865 against 0.974).
-      The README recommends `--lsh tlsh` with S1's thresholds instead.
+      `docs/GUIDE.md` recommends `--lsh tlsh` with S1's thresholds instead.
 32. **Progress line** (Plan 4 fix-plan Task 12; parity review G7). The
     terminal progress line has upstream's format and arithmetic
     (`permutations: x% of N | found | eta | speed qps`, every 0.2 s), but

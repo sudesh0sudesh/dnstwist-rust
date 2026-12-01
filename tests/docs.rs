@@ -53,7 +53,7 @@ fn readme_deviations() -> BTreeSet<u32> {
     numbered(section(
         &readme,
         "## Deviations from upstream",
-        "## Reference harness",
+        "## Bundled dictionaries",
     ))
 }
 
