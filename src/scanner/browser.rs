@@ -2076,6 +2076,29 @@ mod tests {
         remove_dir(&dir);
     }
 
+    /// The fallback: when the profile's `tmp` is too long and the base of
+    /// `short_tmp` is an existing directory that another user could write
+    /// to (short enough that a directory in it would fit), nothing is made
+    /// in it and Chrome keeps the system temporary directory.
+    #[test]
+    fn unsafe_short_tmp_base_keeps_the_system_temp_dir() {
+        let base = nix::unistd::mkdtemp("/tmp/dt-XXXXXX").unwrap();
+        std::fs::set_permissions(&base, PermissionsExt::from_mode(0o777)).unwrap();
+        assert!(!safe_parent(&base));
+        // A directory of ours in it would be short enough.
+        assert!(socket_path_fits(
+            &base.join("dnstwist-chrome-0123456789abcdef")
+        ));
+        let dirs = ChromeDirs::create_with(|_| false, &base).unwrap();
+        let made = std::fs::read_dir(&base).unwrap().count();
+        let got = (dirs.short_tmp.clone(), dirs.tmp.clone());
+        dirs.remove();
+        remove_dir(&base);
+        assert_eq!(got, (None, None));
+        assert_eq!(made, 0);
+        assert!(!dirs.profile.exists());
+    }
+
     /// A browser that ends (`Drop`) and `kill_all` remove both directories,
     /// with what Chrome left in them.
     #[test]

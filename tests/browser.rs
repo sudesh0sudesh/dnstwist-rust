@@ -507,21 +507,68 @@ fn killed_chrome_leaves_nothing_in_the_temp_dir() {
     let temp = std::env::temp_dir();
     let before = singleton_dirs(&temp);
     let registry = BrowserRegistry::default();
+    let mut fallback = false;
     for _ in 0..2 {
         let b = launch(&config(chrome.clone(), None), &registry);
-        let tmp = b.temp_dir().expect("its own directory").to_path_buf();
-        assert_temp_dir(&tmp, b.profile_dir());
+        let profile = b.profile_dir().to_path_buf();
+        let Some(tmp) = b.temp_dir().map(Path::to_path_buf) else {
+            assert_system_temp_fallback(&profile);
+            fallback = true;
+            drop(b);
+            assert!(!profile.exists(), "{profile:?} left behind");
+            continue;
+        };
+        assert_temp_dir(&tmp, &profile);
         let inside = singleton_dirs(&tmp);
         println!("in {}: {inside:?}", tmp.display());
         assert!(!inside.is_empty(), "Chrome did not use {tmp:?}");
-        let profile = b.profile_dir().to_path_buf();
         drop(b);
         assert!(!profile.exists(), "{profile:?} left behind");
         assert!(!tmp.exists(), "{tmp:?} left behind");
     }
     let after = singleton_dirs(&temp);
     let new: Vec<_> = after.difference(&before).collect();
-    assert!(new.is_empty(), "left in {}: {new:?}", temp.display());
+    if fallback {
+        // Documented: Chrome leaves its singleton directory there.
+        println!(
+            "system temporary directory kept; left in {}: {new:?}",
+            temp.display()
+        );
+    } else {
+        assert!(new.is_empty(), "left in {}: {new:?}", temp.display());
+    }
+}
+
+/// Checks that a browser with this profile may keep the system temporary
+/// directory (`temp_dir` is `None`): only on Linux, when the path of
+/// Chrome's singleton socket would be too long in the profile's `tmp` and
+/// `/tmp` is not a safe parent for a short one (another user could
+/// replace a directory of ours in it).
+fn assert_system_temp_fallback(profile: &Path) {
+    use std::os::unix::fs::MetadataExt;
+    assert_eq!(
+        std::env::consts::OS,
+        "linux",
+        "no temporary directory of its own"
+    );
+    let in_profile = profile.join("tmp");
+    assert!(
+        in_profile.as_os_str().len() > 62,
+        "{in_profile:?} is short enough"
+    );
+    let meta = fs::metadata("/tmp").expect("/tmp");
+    let owner_ok = meta.uid() == 0 || meta.uid() == nix::unistd::Uid::effective().as_raw();
+    let mode_ok = meta.mode() & 0o022 == 0 || meta.mode() & 0o1000 != 0;
+    assert!(
+        !(meta.is_dir() && owner_ok && mode_ok),
+        "/tmp is a safe parent, mode {:o}, owner {}",
+        meta.mode(),
+        meta.uid()
+    );
+    println!(
+        "{}: the system temporary directory (fallback)",
+        profile.display()
+    );
 }
 
 /// Checks the temporary directory of a browser with this profile: mode
@@ -551,13 +598,12 @@ const LONG_TMPDIR: &str = "DNSTWIST_RUST_LONG_TMPDIR";
 /// with a path of more than 25 bytes, in `/tmp`, and checks that nothing
 /// is left in it. The path is short enough for Chrome on macOS.
 fn with_long_tmpdir(test: &str, tag: &str) {
-    let long = PathBuf::from(format!(
-        "/tmp/dnstwist-test-long-tmpdir-{tag}-{}",
-        std::process::id()
-    ));
-    assert!(long.as_os_str().len() > 25);
-    fs::create_dir(&long).unwrap();
+    // mkdtemp: a random name, made with mode 0700 (never one that exists).
+    let long =
+        nix::unistd::mkdtemp(format!("/tmp/dnstwist-test-long-tmpdir-{tag}-XXXXXX").as_str())
+            .expect("mkdtemp");
     let _cleanup = Cleanup(long.clone());
+    assert!(long.as_os_str().len() > 25);
     let out = std::process::Command::new(std::env::current_exe().unwrap())
         .args(["--exact", test, "--nocapture"])
         .env("TMPDIR", &long)
@@ -1022,6 +1068,20 @@ fn page_state(b: &mut Browser) -> Value {
         "({href: location.href, ready: document.readyState, \
           text: document.body ? document.body.innerText : ''})",
     )
+}
+
+/// [`page_state`] once the document's `readyState` is `complete`, polled
+/// until `limit`; the last state when it never is (the caller's
+/// assertions then report it).
+fn loaded_page_state(b: &mut Browser, limit: Duration) -> Value {
+    let deadline = Instant::now() + limit;
+    loop {
+        let state = page_state(b);
+        if state["ready"] == "complete" || Instant::now() >= deadline {
+            return state;
+        }
+        thread::sleep(Duration::from_millis(20));
+    }
 }
 
 #[test]
@@ -1589,6 +1649,11 @@ fn redirect_during_load_is_followed() {
         let state = page_state(&mut b);
         println!("{url}: Ok after {elapsed:?}; page {state}");
         assert!(elapsed < Duration::from_secs(2), "{url}: {elapsed:?}");
+        assert_eq!(state["href"], "http://page.test/fast", "{url}");
+        // A 0 s meta refresh announced after the first page's load ends
+        // get() at the target's commit (as chromedriver's does), so the
+        // target may still be loading: wait for it before reading it.
+        let state = loaded_page_state(&mut b, Duration::from_secs(5));
         assert_eq!(state["href"], "http://page.test/fast", "{url}");
         assert_eq!(state["text"], "fast page", "{url}");
         assert_eq!(state["ready"], "complete", "{url}");

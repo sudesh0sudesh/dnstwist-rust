@@ -319,7 +319,8 @@ mod tests {
             .collect();
         assert_eq!(got, want);
         let most = load.lock().unwrap().1;
-        assert!((2..=MAX_CHECK_THREADS).contains(&most), "{most} at once");
+        // A fixed bound, not the constant: raising the cap must fail here.
+        assert!((2..=16).contains(&most), "{most} at once");
     }
 
     #[test]
